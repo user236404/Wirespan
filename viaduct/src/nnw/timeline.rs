@@ -56,6 +56,8 @@ mod imp {
         /// The bound node and its `notify::read` / `notify::starred`
         /// handlers, disconnected on unbind.
         pub handlers: RefCell<Option<(ArticleNode, Vec<glib::SignalHandlerId>)>>,
+        /// The shown icon's dominant color, for the sidebar glow.
+        pub glow: std::cell::Cell<Option<[u8; 3]>>,
     }
 
     impl Default for TimelineRow {
@@ -68,6 +70,7 @@ mod imp {
                 byline: gtk::Label::default(),
                 date: gtk::Label::default(),
                 handlers: RefCell::default(),
+                glow: std::cell::Cell::default(),
             }
         }
     }
@@ -148,9 +151,19 @@ impl TimelineRow {
         imp.star.set_visible(starred);
     }
 
+    /// The dominant color of the feed icon this row shows, if any: what
+    /// the sidebar glow paints beside it.
+    pub(crate) fn glow_color(&self) -> Option<[u8; 3]> {
+        self.imp().glow.get()
+    }
+
     fn show_icon(&self, icon: Option<&favicons::FeedIcon>) {
         let view = &self.imp().icon;
         view.set_texture(icon.map(|icon| &icon.texture));
+        let glow = icon.and_then(|icon| icon.color);
+        if self.imp().glow.replace(glow) != glow {
+            super::glow::invalidate();
+        }
         // `IconView.draw`: a backdrop shows where the image leaves the
         // box's height uncovered, and behind icons that would vanish
         // into the window (dark ones in dark mode, bright ones in light).

@@ -34,6 +34,7 @@
 //! the window title.
 
 pub mod favicons;
+pub mod glow;
 pub mod icon_view;
 pub mod icons;
 pub mod palette;
@@ -121,4 +122,8 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
 
     toolbar::install(window);
     statusbar::install(window);
+    glow::install(
+        &imp.sidebar_view.get(),
+        &imp.timeline_view.get().list_view(),
+    );
 }
