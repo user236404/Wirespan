@@ -22,12 +22,15 @@
 //! * `ui/preferences_dialog.rs::present` → [`prefs`].
 //! * `ui/timeline.rs::setup_timeline_list_view` → [`timeline::factory`]
 //!   (the row layout; at startup).
+//! * `ui/sidebar.rs::setup_sidebar_list_view` → [`sidebar::model`] and
+//!   [`sidebar::extend`] (account header, row layout; at startup).
 
 pub mod favicons;
 pub mod icon_view;
 pub mod palette;
 pub mod prefs;
 pub mod row_text;
+pub mod sidebar;
 pub mod style;
 pub mod timeline;
 

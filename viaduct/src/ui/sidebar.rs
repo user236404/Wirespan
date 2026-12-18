@@ -259,7 +259,7 @@ pub fn setup_sidebar_list_view(
         SidebarDataSource::create_child_model,
     );
 
-    let selection_model = gtk::SingleSelection::new(Some(tree_model));
+    let selection_model = gtk::SingleSelection::new(Some(crate::nnw::sidebar::model(tree_model)));
     list_view.set_model(Some(&selection_model));
 
     let factory = gtk::SignalListItemFactory::new();
@@ -587,6 +587,7 @@ pub fn setup_sidebar_list_view(
         }
     });
 
+    crate::nnw::sidebar::extend(list_view, &factory);
     list_view.set_factory(Some(&factory));
     selection_model
 }

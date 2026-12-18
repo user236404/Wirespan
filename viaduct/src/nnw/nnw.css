@@ -56,13 +56,66 @@ window.nnw paned > separator {
 }
 .nnw-sidebar listview label { color: var(--nnw-label-sidebar); }
 
-/* Section headers ("Smart Feeds", the account): small, semibold, gray. */
-.nnw-sidebar .viaduct-sidebar-heading {
+/* Rows (nnw/sidebar.rs) are 32pt apart. The selection is a 30pt pill
+ * inset 11pt from the sidebar's sides with 8pt corners, drawn on the
+ * row's expander so section headers never show one. */
+.nnw-sidebar listview > row {
+  margin: 0 11px;
+  padding: 0;
+  min-height: 0;
+  background: none;
+}
+.nnw-sidebar treeexpander.nnw-sidebar-row {
+  min-height: 30px;
+  margin: 1px 0;
+  border-radius: 8px;
+}
+
+/* Section headers ("Smart Feeds"): 21pt rows of small semibold gray
+ * text, 11pt of space above every group but the first. */
+.nnw-sidebar treeexpander.nnw-sidebar-row.nnw-group {
+  min-height: 21px;
+  margin: 0;
+}
+.nnw-sidebar treeexpander.nnw-group.nnw-group-spaced { margin-top: 11px; }
+.nnw-sidebar .nnw-group .nnw-sidebar-content > label { margin-left: 10px; }
+.nnw-sidebar .nnw-group .viaduct-unread-badge { opacity: 0; }
+.nnw-sidebar listview label.viaduct-sidebar-heading,
+.nnw-sidebar listview label.nnw-account-header {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0;
   color: var(--nnw-section);
 }
+
+/* The account header is a list section header. */
+.nnw-sidebar listview > header {
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  border: none;
+  background: none;
+}
+.nnw-account-header {
+  min-height: 21px;
+  margin: 11px 0 0 21px;
+}
+
+/* Disclosure chevrons and indentation: 13pt per level. */
+.nnw-sidebar treeexpander indent,
+.nnw-sidebar treeexpander expander {
+  -gtk-icon-size: 13px;
+  min-width: 13px;
+  min-height: 13px;
+  margin: 0;
+  padding: 0;
+  color: var(--nnw-chevron);
+}
+
+/* Symbol tints: Today's sun orange, the star yellow, the rest accent. */
+.nnw-sidebar .nnw-tint-today { color: var(--nnw-today); }
+.nnw-sidebar .nnw-tint-accent { color: var(--nnw-accent); }
+.nnw-sidebar .nnw-tint-star { color: var(--nnw-star); }
 
 /* UnreadCountView on macOS 26: no badge, 13pt regular tabular digits in
  * the secondary label color (white when selected, below). */
@@ -129,7 +182,6 @@ nnw-icon.nnw-icon-backdrop { background-color: var(--nnw-icon-bg); }
 .nnw-timeline listview > row:hover {
   background-color: transparent;
 }
-.nnw-sidebar listview > row:selected,
 .nnw-timeline listview > row:selected {
   background-color: var(--nnw-selection-unfocused);
   box-shadow: none;
@@ -137,13 +189,19 @@ nnw-icon.nnw-icon-backdrop { background-color: var(--nnw-icon-bg); }
 .nnw-timeline listview:focus-within > row:selected {
   background-color: var(--nnw-selection);
 }
-.nnw-sidebar listview:focus-within > row:selected {
+.nnw-sidebar listview > row:selected {
+  background: none;
+  box-shadow: none;
+}
+.nnw-sidebar listview > row:selected > treeexpander.nnw-sidebar-row:not(.nnw-group) {
+  background-color: var(--nnw-selection-unfocused);
+}
+.nnw-sidebar listview:focus-within > row:selected > treeexpander.nnw-sidebar-row:not(.nnw-group) {
   background-color: var(--nnw-selection-sidebar);
 }
-.nnw-sidebar listview > row:selected label { color: var(--nnw-label-sidebar); }
-.nnw-sidebar listview > row:selected .viaduct-unread-badge { color: var(--nnw-count); }
-.nnw-sidebar listview:focus-within > row:selected label,
-.nnw-sidebar listview:focus-within > row:selected .viaduct-unread-badge {
+.nnw-sidebar listview:focus-within > row:selected > treeexpander:not(.nnw-group) label,
+.nnw-sidebar listview:focus-within > row:selected > treeexpander:not(.nnw-group) image,
+.nnw-sidebar listview:focus-within > row:selected > treeexpander:not(.nnw-group) .viaduct-unread-badge {
   color: var(--nnw-on-selection);
 }
 /* A focused timeline selection turns the title white and the rest of the
