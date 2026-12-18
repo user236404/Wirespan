@@ -141,6 +141,28 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
         imp.article_pane.get().upcast_ref(),
     );
     empty_states(window);
+    clear_article_with_sidebar(window);
+}
+
+/// Choosing another feed, folder or smart feed empties the article pane
+/// until an article is chosen, as NetNewsWire's detail view follows the
+/// timeline's (now empty) selection. Viaduct kept showing the previous
+/// article, with its toolbar buttons dimmed. The toolbar's own re-sends
+/// of the selection (which report no changed rows) don't count.
+fn clear_article_with_sidebar(window: &crate::ui::window::ViaductWindow) {
+    let article = window.imp().article_pane.get().downgrade();
+    window
+        .imp()
+        .sidebar_view
+        .get()
+        .selection()
+        .connect_selection_changed(move |_, _, n_items| {
+            if n_items > 0
+                && let Some(article) = article.upgrade()
+            {
+                article.clear();
+            }
+        });
 }
 
 /// NetNewsWire's empty timeline: it shows nothing (no feed selected, or
