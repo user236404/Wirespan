@@ -373,6 +373,9 @@ pub fn install(window: &ViaductWindow) {
         }
         article_row.append(&entry);
         connect_search_title(&entry, &title, &subtitle, window);
+        // Escape clears the field, as in NSSearchField, which ends the
+        // search.
+        entry.connect_stop_search(|entry| entry.set_text(""));
     }
     if let Some(bar) = by_id(timeline_root, "search_bar") {
         // The entry lives in the toolbar now; the bar stays (it still
