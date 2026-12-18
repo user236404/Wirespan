@@ -241,6 +241,10 @@ struct Toolbar {
     subtitle: gtk::Label,
     read: gtk::Button,
     star: gtk::Button,
+    /// Reader View, Share and Open in Browser: like Mark Read and Star,
+    /// dimmed with no article selected.
+    article_buttons: Vec<gtk::Widget>,
+    mark_all_read: gtk::Button,
     article_handlers: RefCell<Vec<glib::SignalHandlerId>>,
     article: RefCell<Option<ArticleNode>>,
     node_handler: RefCell<Option<(TreeNode, glib::SignalHandlerId)>>,
@@ -309,11 +313,12 @@ pub fn install(window: &ViaductWindow) {
     titles.append(&subtitle);
     timeline_row.append(&titles);
     let timeline_group = capsule();
-    timeline_group.append(&capsule_button(
+    let mark_all_read = capsule_button(
         icons::MARK_ALL_READ,
         "Mark All as Read",
         "win.mark-all-read",
-    ));
+    );
+    timeline_group.append(&mark_all_read);
     let filter = filter_button(window);
     timeline_group.append(&filter);
     timeline_row.append(&timeline_group);
@@ -332,20 +337,25 @@ pub fn install(window: &ViaductWindow) {
         "win.next-unread",
     ));
     let article_root: &gtk::Widget = article.upcast_ref();
+    let mut article_buttons = Vec::new();
     if let Some(reader) = by_id(article_root, "reader_btn") {
         adopt_into_capsule(&reader, icons::READER_VIEW);
         article_group.append(&reader);
+        article_buttons.push(reader);
     }
     if let Some(share) = by_id(article_root, "share_btn") {
         adopt_into_capsule(&share, icons::SHARE);
         share.set_tooltip_text(Some("Share"));
         article_group.append(&share);
+        article_buttons.push(share);
     }
-    article_group.append(&capsule_button(
+    let open = capsule_button(
         icons::OPEN_IN_BROWSER,
         "Open in Browser",
         "win.open-in-browser",
-    ));
+    );
+    article_group.append(&open);
+    article_buttons.push(open.upcast());
     article_row.append(&article_group);
     if let Some(play) = by_id(article_root, "play_video_btn") {
         detach(&play);
@@ -393,6 +403,8 @@ pub fn install(window: &ViaductWindow) {
         subtitle,
         read,
         star,
+        article_buttons,
+        mark_all_read,
         article_handlers: RefCell::default(),
         article: RefCell::default(),
         node_handler: RefCell::default(),
@@ -573,13 +585,18 @@ impl Toolbar {
             (Some(name), Some(node)) => {
                 self.title.set_text(&name);
                 self.subtitle.set_text(&unread_text(node.unread_count()));
+                // `validateMarkAllAsRead`: only with unread articles.
+                self.mark_all_read.set_sensitive(node.unread_count() > 0);
                 let subtitle = self.subtitle.clone();
+                let mark_all_read = self.mark_all_read.clone();
                 let id = node.connect_notify_local(Some("unread-count"), move |node, _| {
                     subtitle.set_text(&unread_text(node.unread_count()));
+                    mark_all_read.set_sensitive(node.unread_count() > 0);
                 });
                 *self.node_handler.borrow_mut() = Some((node, id));
             }
             _ => {
+                self.mark_all_read.set_sensitive(false);
                 self.title.set_text(&app_name());
                 self.subtitle
                     .set_text(&window.imp().status_unread_label.get().text());
@@ -597,6 +614,9 @@ impl Toolbar {
         }
         self.read.set_sensitive(node.is_some());
         self.star.set_sensitive(node.is_some());
+        for button in &self.article_buttons {
+            button.set_sensitive(node.is_some());
+        }
         let Some(node) = node else {
             self.show_article_state(false, false);
             return;
