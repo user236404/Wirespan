@@ -51,7 +51,7 @@ source SVGs in `data/icons/hicolor/symbolic/actions/`):
 - The five `viaduct-*` symbolics installed at runtime (`viaduct/src/icons.rs`)
   are drawn in-repo.
 - **Phosphor Icons** v2.0.8 (`data/icons/nnw/`, aliased `nnw-*-symbolic`):
-  twenty-one glyphs from the `regular` and `fill` weights of
+  twenty-one glyphs from the `regular`, `bold` and `fill` weights of
   `phosphor-icons/core`, copied unmodified apart from the file names.
   Copyright (c) 2023 Phosphor Icons, MIT License (full text in
   `data/icons/nnw/LICENSE`). The NetNewsWire (macOS)

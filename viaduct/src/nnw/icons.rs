@@ -8,7 +8,10 @@
 //! `data/icons/nnw/`); the `nnw-` prefix keeps icon themes from
 //! overriding them.
 //!
-//! Each constant notes the SF Symbol it replaces.
+//! Each constant notes the SF Symbol it replaces. Most toolbar and status
+//! bar glyphs use Phosphor's bold weight, closest to the stroke of SF
+//! Symbols at toolbar size (1.5pt); the denser ones (the reader view page,
+//! the sidebar toggle) and the sidebar's use the regular and fill weights.
 
 /// `sidebar.left`
 pub const TOGGLE_SIDEBAR: &str = "nnw-sidebar-simple-symbolic";
