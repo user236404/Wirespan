@@ -92,7 +92,7 @@ mod imp {
             indicator.set_size_request(16, -1);
             self.dot.set_size_request(8, 8);
             self.dot.add_css_class("nnw-unread-dot");
-            self.star.set_icon_name(Some("viaduct-starred-symbolic"));
+            self.star.set_icon_name(Some(crate::nnw::icons::STAR_FILL));
             self.star.set_pixel_size(STAR_SIZE);
             self.star.add_css_class("nnw-star");
             indicator.put(&self.dot, 0.0, 6.0);

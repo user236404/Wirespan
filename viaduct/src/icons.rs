@@ -121,8 +121,10 @@ mod tests {
             let alias = format!("alias=\"{name}.svg\"");
             assert!(manifest.contains(&alias), "bundle must carry {name}");
         }
+        // The NetNewsWire appearance's own glyphs (`nnw-` aliases) are
+        // checked in `nnw::icons`.
         assert_eq!(
-            manifest.matches("alias=\"").count(),
+            manifest.matches("alias=\"").count() - manifest.matches("alias=\"nnw-").count(),
             BUNDLED_STOCK_NAMES.len(),
             "every manifest alias must be accounted for in BUNDLED_STOCK_NAMES"
         );

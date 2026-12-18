@@ -29,6 +29,7 @@ use gtk::subclass::prelude::*;
 
 use super::favicons;
 use super::icon_view::IconView;
+use super::icons;
 use crate::ui::sidebar::SidebarItem;
 use crate::ui::tree::TreeNode;
 
@@ -231,8 +232,10 @@ pub fn extend(list_view: &gtk::ListView, factory: &gtk::SignalListItemFactory) {
         parts.content.set_margin_end(13);
         parts.content.set_margin_top(0);
         parts.content.set_margin_bottom(0);
-        // The icon slot starts 4pt after the disclosure column.
+        // The icon slot starts 4pt after the disclosure column; symbols
+        // fill it as SF Symbols fill a 19pt image cell.
         parts.icon_stack.set_margin_start(4);
+        parts.symbol.set_pixel_size(ICON_SIZE);
         parts.icon_stack.set_size_request(ICON_SIZE, -1);
         let icon = IconView::new(ICON_SIZE);
         icon.set_valign(gtk::Align::Center);
@@ -294,6 +297,18 @@ pub fn extend(list_view: &gtk::ListView, factory: &gtk::SignalListItemFactory) {
         };
         if let Some(tint) = tint {
             parts.symbol.add_css_class(tint);
+        }
+        // NetNewsWire's symbols for the smart feeds and folders (Viaduct's
+        // bind set its own a moment ago).
+        let symbol = match &sidebar_item {
+            SidebarItem::SmartFeed(name) if name == "Today" => Some(icons::TODAY),
+            SidebarItem::SmartFeed(name) if name == "All Unread" => Some(icons::ALL_UNREAD),
+            SidebarItem::SmartFeed(name) if name == "Starred" => Some(icons::STAR_FILL),
+            SidebarItem::Folder(_) => Some(icons::FOLDER),
+            _ => None,
+        };
+        if let Some(symbol) = symbol {
+            parts.symbol.set_icon_name(Some(symbol));
         }
 
         let Some(icon) = parts

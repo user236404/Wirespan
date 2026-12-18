@@ -19,4 +19,30 @@
     <file alias="image-x-generic-symbolic.svg" preprocess="xml-stripblanks">hicolor/symbolic/actions/image-x-generic-symbolic.svg</file>
     <file alias="video-x-generic-symbolic.svg" preprocess="xml-stripblanks">hicolor/symbolic/actions/video-x-generic-symbolic.svg</file>
   </gresource>
+  <!-- The NetNewsWire (macOS) appearance's glyphs (viaduct/src/nnw):
+       Phosphor Icons v2.0.8, MIT; see ATTRIBUTIONS.md. The nnw- prefix
+       keeps themes from overriding them. -->
+  <gresource prefix="/io/github/virinvictus/Viaduct/icons/scalable/actions/">
+    <file alias="nnw-arrow-clockwise-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-arrow-clockwise-symbolic.svg</file>
+    <file alias="nnw-article-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-article-symbolic.svg</file>
+    <file alias="nnw-caret-circle-down-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-caret-circle-down-symbolic.svg</file>
+    <file alias="nnw-caret-down-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-caret-down-symbolic.svg</file>
+    <file alias="nnw-caret-right-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-caret-right-symbolic.svg</file>
+    <file alias="nnw-caret-up-down-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-caret-up-down-symbolic.svg</file>
+    <file alias="nnw-check-circle-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-check-circle-symbolic.svg</file>
+    <file alias="nnw-circle-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-circle-symbolic.svg</file>
+    <file alias="nnw-compass-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-compass-symbolic.svg</file>
+    <file alias="nnw-export-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-export-symbolic.svg</file>
+    <file alias="nnw-folder-simple-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-folder-simple-symbolic.svg</file>
+    <file alias="nnw-funnel-simple-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-funnel-simple-symbolic.svg</file>
+    <file alias="nnw-gear-fill-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-gear-fill-symbolic.svg</file>
+    <file alias="nnw-magnifying-glass-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-magnifying-glass-symbolic.svg</file>
+    <file alias="nnw-plus-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-plus-symbolic.svg</file>
+    <file alias="nnw-radio-button-fill-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-radio-button-fill-symbolic.svg</file>
+    <file alias="nnw-record-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-record-symbolic.svg</file>
+    <file alias="nnw-sidebar-simple-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-sidebar-simple-symbolic.svg</file>
+    <file alias="nnw-star-fill-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-star-fill-symbolic.svg</file>
+    <file alias="nnw-star-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-star-symbolic.svg</file>
+    <file alias="nnw-sun-fill-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-sun-fill-symbolic.svg</file>
+  </gresource>
 </gresources>

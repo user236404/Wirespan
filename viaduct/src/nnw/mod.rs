@@ -27,6 +27,7 @@
 
 pub mod favicons;
 pub mod icon_view;
+pub mod icons;
 pub mod palette;
 pub mod prefs;
 pub mod row_text;

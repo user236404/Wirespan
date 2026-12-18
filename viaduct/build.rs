@@ -25,6 +25,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../data/io.github.virinvictus.Viaduct.gschema.xml");
     println!("cargo:rerun-if-changed=../data/icons/viaduct.gresource.xml");
     println!("cargo:rerun-if-changed=../data/icons/hicolor");
+    println!("cargo:rerun-if-changed=../data/icons/nnw");
 
     if !data_dir.exists() {
         return;
