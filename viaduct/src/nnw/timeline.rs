@@ -354,14 +354,19 @@ pub(crate) fn byline(authors: &[Author], feed_name: &str) -> String {
 pub(crate) fn date_string(date: DateTime<Utc>, now: DateTime<Local>) -> String {
     let local = date.with_timezone(&Local);
     if local.date_naive() == now.date_naive() {
-        if uses_12_hour_clock() {
-            // macOS puts a narrow no-break space before AM/PM.
-            local.format("%-I:%M\u{202f}%p").to_string()
-        } else {
-            local.format("%H:%M").to_string()
-        }
+        short_time(&local)
     } else {
         local.format("%b %-d, %Y").to_string()
+    }
+}
+
+/// A time in `DateFormatter`'s `.short` style: "4:31 PM" or "16:31".
+pub(crate) fn short_time(local: &DateTime<Local>) -> String {
+    if uses_12_hour_clock() {
+        // macOS puts a narrow no-break space before AM/PM.
+        local.format("%-I:%M\u{202f}%p").to_string()
+    } else {
+        local.format("%H:%M").to_string()
     }
 }
 

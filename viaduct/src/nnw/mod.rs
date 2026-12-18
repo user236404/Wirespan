@@ -24,6 +24,14 @@
 //!   (the row layout; at startup).
 //! * `ui/sidebar.rs::setup_sidebar_list_view` → [`sidebar::model`] and
 //!   [`sidebar::extend`] (account header, row layout; at startup).
+//! * `ui/refresh.rs::format_last_refresh` and the refresh progress poll →
+//!   [`statusbar::last_refresh_text`] and [`statusbar::progress_text`]
+//!   (the status bar's wording).
+//!
+//! [`toolbar`] and [`statusbar`] also rearrange Viaduct's own widgets
+//! (found by their template ids) rather than replace them, and use
+//! `ui/sidebar_view.rs::display_name_for_feed`, made `pub(crate)` for
+//! the window title.
 
 pub mod favicons;
 pub mod icon_view;
@@ -32,8 +40,10 @@ pub mod palette;
 pub mod prefs;
 pub mod row_text;
 pub mod sidebar;
+pub mod statusbar;
 pub mod style;
 pub mod timeline;
+pub mod toolbar;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
@@ -108,4 +118,7 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
         status_bar.set_margin_top(0);
         status_bar.set_margin_bottom(0);
     }
+
+    toolbar::install(window);
+    statusbar::install(window);
 }

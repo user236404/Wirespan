@@ -708,7 +708,7 @@ impl SidebarView {
 /// Resolve a friendly display name for a feed. Mirrors NNW's
 /// `WebFeed.nameForDisplay` semantics for the local account: edited
 /// override → parsed name → URL host → raw URL.
-fn display_name_for_feed(feed: &crate::models::Feed) -> String {
+pub(crate) fn display_name_for_feed(feed: &crate::models::Feed) -> String {
     if let Some(edited) = feed.edited_name.as_deref()
         && !edited.is_empty()
     {

@@ -120,15 +120,43 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
         "rgba(255, 255, 255, 0.05)",
     ),
     // Toolbar glass: round buttons, capsule groups, the search field.
-    ("button-glass", "#f0f0f0", "#454545"),
+    // Each has a hairline rim (dark in both modes), a lighter top edge
+    // and a soft drop shadow; toolbar glyphs are full black or white.
+    ("button-glass", "#f0f0f0", "#454343"),
     ("capsule-glass", "#f9f9f9", "#3e3e3e"),
-    ("search-bg", "#fdfdfd", "#3d3d3d"),
+    ("search-bg", "#fdfdfd", "#3c3c3c"),
+    ("glass-border", "rgba(0, 0, 0, 0.12)", "rgba(0, 0, 0, 0.55)"),
     (
-        "glass-border",
-        "rgba(0, 0, 0, 0.06)",
-        "rgba(255, 255, 255, 0.08)",
+        "glass-highlight",
+        "rgba(255, 255, 255, 0.70)",
+        "rgba(255, 255, 255, 0.10)",
     ),
-    ("glass-shadow", "rgba(0, 0, 0, 0.12)", "rgba(0, 0, 0, 0.45)"),
+    ("glass-shadow", "rgba(0, 0, 0, 0.08)", "rgba(0, 0, 0, 0.35)"),
+    (
+        "glass-hover",
+        "rgba(0, 0, 0, 0.05)",
+        "rgba(255, 255, 255, 0.07)",
+    ),
+    (
+        "glass-pressed",
+        "rgba(0, 0, 0, 0.10)",
+        "rgba(255, 255, 255, 0.13)",
+    ),
+    ("toolbar-icon", "#000000", "#ffffff"),
+    // The search field's focus ring: the accent at 35 %.
+    (
+        "focus-ring",
+        "rgba(8, 106, 238, 0.35)",
+        "rgba(94, 158, 244, 0.35)",
+    ),
+    ("search-placeholder", "#7e7e7e", "#9d9d9d"),
+    // The line under the article toolbar (#E5E5E5 on white, #2E2E2E on
+    // the dark article).
+    (
+        "toolbar-line",
+        "rgba(0, 0, 0, 0.10)",
+        "rgba(255, 255, 255, 0.065)",
+    ),
     // Accents.
     ("accent", "#086aee", "#5e9ef4"),
     ("unread-dot", "#086aee", "#5e9ef4"),

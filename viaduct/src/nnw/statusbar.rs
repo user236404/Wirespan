@@ -1,0 +1,448 @@
+// Copyright (c) 2002-2026 Brent Simmons, Ranchero Software
+// Copyright (c) 2026 Viaduct contributors
+// Licensed under the MIT License. See LICENSE in the project root for details.
+
+//! NetNewsWire's status bar (`MainWindowStatusBarView`): the gear menu,
+//! progress and "Updated `<time>`" in a left section as wide as the
+//! sidebar, the link under the pointer (or the selected article's) from
+//! 13pt past the sidebar's edge, and the article theme menu at the right.
+//!
+//! Viaduct's own bar is rearranged rather than replaced: its refresh label
+//! and progress bar move into the left section, so `ui/refresh.rs` keeps
+//! updating them (in NetNewsWire's words, through
+//! [`last_refresh_text`] and [`progress_text`]).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use chrono::{DateTime, Local};
+use gtk::prelude::*;
+use gtk::subclass::prelude::ObjectSubclassIsExt;
+use gtk::{gio, glib};
+use webkit6::prelude::*;
+
+use super::icons;
+use super::toolbar::by_id;
+use crate::ui::timeline::ArticleNode;
+use crate::ui::window::ViaductWindow;
+
+/// `leadingMargin`: the status bar's left padding (nnw.css).
+const LEADING_MARGIN: i32 = 15;
+/// `countClickAreaTrailingInset`: the count stops this far before the
+/// sidebar's edge.
+const COUNT_TRAILING_INSET: i32 = 20;
+/// `spacingAfterDivider`, rounded: the link's text starts 13pt after it.
+const LINK_LEADING: i32 = 13;
+/// `leftSectionTrailingInsetWithoutSidebar`.
+const LEFT_INSET_WITHOUT_SIDEBAR: i32 = 6;
+
+/// The count label at rest (`countText()`, last-refresh mode): the time
+/// alone today, otherwise the numeric date and the time; "Not updated
+/// yet" before the first refresh.
+pub fn last_refresh_text(last: Option<DateTime<Local>>) -> String {
+    let Some(last) = last else {
+        return "Not updated yet".to_owned();
+    };
+    let time = super::timeline::short_time(&last);
+    if last.date_naive() == Local::now().date_naive() {
+        format!("Updated {time}")
+    } else {
+        format!("Updated {}, {time}", numeric_date(&last))
+    }
+}
+
+/// The count label during a refresh.
+pub fn progress_text(completed: usize, total: usize) -> String {
+    format!("{completed} of {total}")
+}
+
+/// The locale's numeric date ("12/17/26", "17.12.26").
+fn numeric_date(when: &DateTime<Local>) -> String {
+    glib::DateTime::from_unix_local(when.timestamp())
+        .ok()
+        .and_then(|d| d.format("%x").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| when.format("%Y-%m-%d").to_string())
+}
+
+/// The link as the bar shows it: without an http or https scheme.
+fn display_link(link: &str) -> &str {
+    link.strip_prefix("https://")
+        .or_else(|| link.strip_prefix("http://"))
+        .unwrap_or(link)
+}
+
+/// The article theme schema nick for a `THEMES` id.
+fn theme_nick(id: &str) -> String {
+    id.replace('_', "-")
+}
+
+/// The theme menu's title for a schema nick.
+fn theme_title(nick: &str) -> String {
+    if nick == "auto" || nick.is_empty() {
+        return "Automatic".to_owned();
+    }
+    let id = nick.replace('-', "_");
+    crate::ui::article_renderer::THEMES
+        .iter()
+        .find(|theme| theme.id == id)
+        .map(|theme| theme.display_name.to_owned())
+        .unwrap_or_else(|| nick.to_owned())
+}
+
+pub fn install(window: &ViaductWindow) {
+    let imp = window.imp();
+    let label = imp.refresh_progress_label.get();
+    let Some(bar) = label.parent().and_downcast::<gtk::Box>() else {
+        return;
+    };
+    bar.set_spacing(0);
+
+    // This appearance's own actions: `nnw.article-theme` (the GSetting)
+    // and `nnw.copy-link`.
+    let actions = gio::SimpleActionGroup::new();
+    window.insert_action_group("nnw", Some(&actions));
+    if let Some(settings) = crate::preferences::settings() {
+        actions.add_action(&settings.create_action(crate::preferences::keys::ARTICLE_THEME));
+    }
+
+    // ---- Left section: gear, progress, count.
+    let left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    left.add_css_class("nnw-status-left");
+    // The count label expands within the section, not the section itself.
+    left.set_hexpand(false);
+    left.append(&gear_button(window));
+    let progress = imp.refresh_progress_bar.get();
+    bar.remove(&progress);
+    progress.set_width_request(40);
+    progress.set_margin_end(6);
+    left.append(&progress);
+    bar.remove(&label);
+    label.set_margin_end(COUNT_TRAILING_INSET);
+    label.remove_css_class("dim-label");
+    label.remove_css_class("caption");
+    label.add_css_class("nnw-count");
+    left.append(&label);
+    bar.prepend(&left);
+    imp.status_unread_label.get().set_visible(false);
+
+    // ---- The link.
+    let link = gtk::Label::builder()
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .single_line_mode(true)
+        .margin_start(LINK_LEADING)
+        .build();
+    link.add_css_class("nnw-link");
+    link.insert_after(&bar, Some(&left));
+    let shown = Rc::new(LinkState::default());
+    install_link(window, &link, &shown, &actions);
+
+    // ---- The theme menu.
+    bar.append(&theme_button(window));
+
+    // The left section is as wide as the sidebar, or just its content
+    // when the sidebar is hidden.
+    let outer = imp.outer_split_view.get();
+    let sidebar = imp.sidebar_view.get();
+    let fit = {
+        let left = left.downgrade();
+        let outer = outer.downgrade();
+        let sidebar = sidebar.downgrade();
+        move || {
+            let (Some(left), Some(outer), Some(sidebar)) =
+                (left.upgrade(), outer.upgrade(), sidebar.upgrade())
+            else {
+                return;
+            };
+            if sidebar.get_visible() {
+                left.set_size_request((outer.position() - LEADING_MARGIN).max(0), -1);
+                left.set_margin_end(0);
+            } else {
+                left.set_size_request(-1, -1);
+                left.set_margin_end(LEFT_INSET_WITHOUT_SIDEBAR);
+            }
+        }
+    };
+    fit();
+    {
+        let fit = fit.clone();
+        outer.connect_position_notify(move |_| fit());
+    }
+    sidebar.connect_visible_notify(move |_| {
+        let fit = fit.clone();
+        glib::idle_add_local_once(fit);
+    });
+}
+
+/// The gear menu (`statusBarViewGearMenu`): Refresh and the sidebar
+/// toggle, New Feed and New Folder, then the commands Viaduct's main menu
+/// held (sorting, OPML, accounts, Preferences), since that menu's button
+/// is gone in this layout.
+fn gear_button(window: &ViaductWindow) -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+
+    let top = gio::Menu::new();
+    top.append(Some("Refresh"), Some("win.refresh"));
+    top.append(Some("Hide Sidebar"), Some("win.toggle-sidebar"));
+    menu.append_section(None, &top);
+    let sidebar = window.imp().sidebar_view.get();
+    sidebar.connect_visible_notify(move |sidebar| {
+        let label = if sidebar.get_visible() {
+            "Hide Sidebar"
+        } else {
+            "Show Sidebar"
+        };
+        top.remove(1);
+        top.insert(1, Some(label), Some("win.toggle-sidebar"));
+    });
+
+    let add = gio::Menu::new();
+    add.append(Some("New Feed…"), Some("win.add-feed"));
+    add.append(Some("New Folder…"), Some("win.new-folder"));
+    add.append(Some("New Smart Feed…"), Some("win.new-smart-feed"));
+    menu.append_section(None, &add);
+
+    let sort = gio::Menu::new();
+    for (label, target) in [
+        ("Newest First", "newest-first"),
+        ("Oldest First", "oldest-first"),
+        ("Title, A to Z", "title-ascending"),
+        ("Title, Z to A", "title-descending"),
+    ] {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some("win.timeline-sort"), Some(&target.to_variant()));
+        sort.append_item(&item);
+    }
+    let view = gio::Menu::new();
+    view.append_submenu(Some("Sort Articles"), &sort);
+    view.append(Some("Show Read Articles"), Some("win.show-read"));
+    menu.append_section(None, &view);
+
+    // Viaduct's main menu, less its first section (the three items above).
+    if let Some(primary) = by_id(sidebar.upcast_ref(), "menu_btn")
+        .and_downcast::<gtk::MenuButton>()
+        .and_then(|button| button.menu_model())
+    {
+        for index in 1..primary.n_items() {
+            if let Some(section) = primary.item_link(index, gio::MENU_LINK_SECTION) {
+                menu.append_section(None, &section);
+            }
+        }
+    }
+
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    content.append(&gtk::Image::from_icon_name(icons::GEAR));
+    let chevron = gtk::Image::from_icon_name(icons::CHEVRON_DOWN);
+    chevron.add_css_class("nnw-chevron");
+    content.append(&chevron);
+    let button = gtk::MenuButton::builder()
+        .child(&content)
+        .menu_model(&menu)
+        .tooltip_text("Actions")
+        .valign(gtk::Align::Center)
+        .margin_end(12)
+        .build();
+    button.add_css_class("nnw-gear");
+    button.update_property(&[gtk::accessible::Property::Label("Actions")]);
+    button
+}
+
+/// The theme pop-up button: the current theme's name with up-and-down
+/// chevrons, a menu of the themes, then Viaduct's text size and line
+/// spacing controls (the article pane's own button is gone here).
+fn theme_button(window: &ViaductWindow) -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    let themes = gio::Menu::new();
+    let add_theme = |title: &str, nick: &str| {
+        let item = gio::MenuItem::new(Some(title), None);
+        item.set_action_and_target_value(Some("nnw.article-theme"), Some(&nick.to_variant()));
+        themes.append_item(&item);
+    };
+    add_theme("Automatic", "auto");
+    for theme in crate::ui::article_renderer::THEMES {
+        add_theme(theme.display_name, &theme_nick(theme.id));
+    }
+    menu.append_section(None, &themes);
+
+    const APPEARANCE: &str = "nnw-article-appearance";
+    let appearance = by_id(
+        window.imp().article_pane.get().upcast_ref(),
+        "appearance_btn",
+    )
+    .and_downcast::<gtk::MenuButton>()
+    .and_then(|button| button.popover())
+    .and_then(|popover| {
+        let child = popover.child();
+        popover.set_child(None::<&gtk::Widget>);
+        child
+    });
+    if appearance.is_some() {
+        let item = gio::MenuItem::new(None, None);
+        item.set_attribute_value("custom", Some(&APPEARANCE.to_variant()));
+        let section = gio::Menu::new();
+        section.append_item(&item);
+        menu.append_section(None, &section);
+    }
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    if let Some(appearance) = appearance {
+        popover.add_child(&appearance, APPEARANCE);
+    }
+
+    let title = gtk::Label::new(None);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    content.append(&title);
+    let chevrons = gtk::Image::from_icon_name(icons::CHEVRON_UP_DOWN);
+    chevrons.add_css_class("nnw-chevron");
+    content.append(&chevrons);
+    let button = gtk::MenuButton::builder()
+        .child(&content)
+        .popover(&popover)
+        .tooltip_text("Article Theme")
+        .valign(gtk::Align::Center)
+        .margin_start(8)
+        .build();
+    button.add_css_class("nnw-theme");
+    button.update_property(&[gtk::accessible::Property::Label("Article Theme")]);
+
+    if let Some(settings) = crate::preferences::settings() {
+        let key = crate::preferences::keys::ARTICLE_THEME;
+        title.set_text(&theme_title(&settings.string(key)));
+        settings.connect_changed(Some(key), move |settings, key| {
+            title.set_text(&theme_title(&settings.string(key)));
+        });
+    }
+    button
+}
+
+/// What the link label shows: the hovered link while there is one,
+/// otherwise the selected article's.
+#[derive(Default)]
+struct LinkState {
+    hovered: RefCell<Option<String>>,
+    selected: RefCell<Option<String>>,
+}
+
+impl LinkState {
+    fn current(&self) -> Option<String> {
+        self.hovered
+            .borrow()
+            .clone()
+            .or_else(|| self.selected.borrow().clone())
+    }
+
+    fn show(&self, label: &gtk::Label) {
+        let link = self.current();
+        label.set_text(link.as_deref().map(display_link).unwrap_or(""));
+        label.set_tooltip_text(link.as_deref());
+    }
+}
+
+fn install_link(
+    window: &ViaductWindow,
+    label: &gtk::Label,
+    state: &Rc<LinkState>,
+    actions: &gio::SimpleActionGroup,
+) {
+    let imp = window.imp();
+
+    if let Some(web_view) = imp.article_pane.get().web_view() {
+        let state = state.clone();
+        let label = label.clone();
+        web_view.connect_mouse_target_changed(move |_, hit, _| {
+            let link = hit
+                .context_is_link()
+                .then(|| hit.link_uri())
+                .flatten()
+                .map(|uri| uri.to_string());
+            *state.hovered.borrow_mut() = link;
+            state.show(&label);
+        });
+    }
+
+    let selection = imp.timeline_view.get().selection();
+    {
+        let state = state.clone();
+        let label = label.clone();
+        selection.connect_selected_item_notify(move |selection| {
+            let article = selection
+                .selected_item()
+                .and_downcast::<ArticleNode>()
+                .and_then(|node| node.article());
+            *state.selected.borrow_mut() = article.and_then(|a| a.external_url.or(a.url));
+            state.show(&label);
+        });
+    }
+
+    // Right-click: Copy, which copies the whole link, scheme included.
+    let copy = gio::SimpleAction::new("copy-link", None);
+    {
+        let state = state.clone();
+        let label = label.downgrade();
+        copy.connect_activate(move |_, _| {
+            if let (Some(link), Some(label)) = (state.current(), label.upgrade()) {
+                label.clipboard().set_text(&link);
+            }
+        });
+    }
+    actions.add_action(&copy);
+    let menu = gio::Menu::new();
+    menu.append(Some("Copy"), Some("nnw.copy-link"));
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_parent(label);
+    popover.set_has_arrow(false);
+    let click = gtk::GestureClick::builder().button(3).build();
+    {
+        let state = state.clone();
+        click.connect_pressed(move |_, _, x, y| {
+            if state.current().is_some() {
+                popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                popover.popup();
+            }
+        });
+    }
+    label.add_controller(click);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_refresh_reads_like_netnewswire() {
+        assert_eq!(last_refresh_text(None), "Not updated yet");
+        let now = Local::now();
+        assert_eq!(
+            last_refresh_text(Some(now)),
+            format!("Updated {}", super::super::timeline::short_time(&now))
+        );
+        let older = now - chrono::Duration::days(3);
+        let text = last_refresh_text(Some(older));
+        assert!(text.starts_with("Updated "), "{text}");
+        assert!(
+            text.ends_with(&super::super::timeline::short_time(&older)),
+            "{text}"
+        );
+        assert!(
+            text.contains(", "),
+            "an older stamp carries its date: {text}"
+        );
+        assert_eq!(progress_text(3, 40), "3 of 40");
+    }
+
+    #[test]
+    fn links_drop_only_web_schemes() {
+        assert_eq!(display_link("https://example.com/a"), "example.com/a");
+        assert_eq!(display_link("http://example.com"), "example.com");
+        assert_eq!(display_link("mailto:a@example.com"), "mailto:a@example.com");
+    }
+
+    #[test]
+    fn theme_names_round_trip_through_nicks() {
+        assert_eq!(theme_title("auto"), "Automatic");
+        for theme in crate::ui::article_renderer::THEMES {
+            assert_eq!(theme_title(&theme_nick(theme.id)), theme.display_name);
+        }
+    }
+}

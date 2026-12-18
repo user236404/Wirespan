@@ -318,7 +318,11 @@ impl ViaductWindow {
             } else {
                 let fraction = (completed as f64 / total as f64).clamp(0.0, 1.0);
                 bar.set_fraction(fraction);
-                label.set_text(&format!("Refreshing feeds… {completed} / {total}"));
+                if crate::nnw::layout_enabled() {
+                    label.set_text(&crate::nnw::statusbar::progress_text(completed, total));
+                } else {
+                    label.set_text(&format!("Refreshing feeds… {completed} / {total}"));
+                }
             }
             glib::ControlFlow::Continue
         });
@@ -854,6 +858,9 @@ fn current_retention_days() -> i64 {
 /// install) reads "Never refreshed"; today's stamps show the time only,
 /// older ones carry the date so a bar left over the weekend still reads.
 pub(crate) fn format_last_refresh(last: Option<chrono::DateTime<chrono::Local>>) -> String {
+    if crate::nnw::layout_enabled() {
+        return crate::nnw::statusbar::last_refresh_text(last);
+    }
     let Some(last) = last else {
         return "Never refreshed".to_string();
     };
