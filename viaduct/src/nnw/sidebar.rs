@@ -240,6 +240,16 @@ pub fn extend(list_view: &gtk::ListView, factory: &gtk::SignalListItemFactory) {
         let icon = IconView::new(ICON_SIZE);
         icon.set_valign(gtk::Align::Center);
         parts.icon_stack.add_named(&icon, Some("nnw-icon"));
+        // AppKit outline views show a row's name as a tooltip only when
+        // the name is cut short; Viaduct's label shows it always.
+        if let Some(name) = parts.name_label() {
+            name.connect_query_tooltip(|label, _, _, _, _| {
+                if !label.layout().is_ellipsized() {
+                    label.stop_signal_emission_by_name("query-tooltip");
+                }
+                false
+            });
+        }
     });
 
     let weak_list = list_view.downgrade();
@@ -378,6 +388,18 @@ struct Parts {
 }
 
 impl Parts {
+    /// The row's name: the first label after the icon.
+    fn name_label(&self) -> Option<gtk::Label> {
+        let mut child = self.icon_stack.next_sibling();
+        while let Some(widget) = child {
+            if let Ok(label) = widget.clone().downcast::<gtk::Label>() {
+                return Some(label);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
     fn of(item: &gtk::ListItem) -> Option<Self> {
         let expander = item.child().and_downcast::<gtk::TreeExpander>()?;
         let content = expander.child().and_downcast::<gtk::Box>()?;
