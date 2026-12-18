@@ -20,10 +20,16 @@
 //! * `preferences.rs::update_fonts` → [`ui_font_fallback`] (Inter; live).
 //! * `ui/window.rs::ViaductWindow::new` → [`install`] (layout; at startup).
 //! * `ui/preferences_dialog.rs::present` → [`prefs`].
+//! * `ui/timeline.rs::setup_timeline_list_view` → [`timeline::factory`]
+//!   (the row layout; at startup).
 
+pub mod favicons;
+pub mod icon_view;
 pub mod palette;
 pub mod prefs;
+pub mod row_text;
 pub mod style;
+pub mod timeline;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;

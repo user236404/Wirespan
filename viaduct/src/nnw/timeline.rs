@@ -1,0 +1,435 @@
+// Copyright (c) 2002-2026 Brent Simmons, Ranchero Software
+// Copyright (c) 2026 Viaduct contributors
+// Licensed under the MIT License. See LICENSE in the project root for details.
+
+//! The timeline row of NetNewsWire for Mac (`TimelineTableCellView`,
+//! laid out by `TimelineCellLayout` with `TimelineCellAppearance`'s
+//! metrics), as a list item factory that replaces Viaduct's own when the
+//! appearance's layout is on.
+//!
+//! ```text
+//!  ● [icon]  Title, as many of three lines as it needs
+//!            summary in the lines the title leaves…
+//!            Feed name or byline                     Date
+//! ```
+//!
+//! - The dot column is 8 px plus an 8 px gap; a starred article shows the
+//!   star there instead of the dot (`updateUnreadIndicator`).
+//! - The 48 px feed icon shows in multi-feed views (smart feeds, folders,
+//!   search), where the bottom line names the feed; a single feed shows
+//!   the article's byline instead (`TimelineShowFeedName`).
+//! - Dates are the time for today's articles, else a medium date
+//!   (`ArticleStringFormatter.dateString`).
+//!
+//! Read articles are not dimmed: NetNewsWire marks them only by the
+//! missing dot.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use chrono::{DateTime, Local, Utc};
+use gtk::glib;
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+
+use super::favicons::{self, Luminance};
+use super::icon_view::{self, IconView};
+use super::row_text::RowText;
+use crate::models::{Article, Author};
+use crate::network::ImageCache;
+use crate::ui::timeline::{ArticleNode, FeedNameMap};
+
+/// `TimelineCellAppearance`: icon side, and the star's side.
+const ICON_SIZE: i32 = 48;
+const STAR_SIZE: i32 = 13;
+
+mod imp {
+    use super::*;
+
+    pub struct TimelineRow {
+        pub dot: gtk::Box,
+        pub star: gtk::Image,
+        pub icon: IconView,
+        pub text: RowText,
+        pub byline: gtk::Label,
+        pub date: gtk::Label,
+        /// The bound node and its `notify::read` / `notify::starred`
+        /// handlers, disconnected on unbind.
+        pub handlers: RefCell<Option<(ArticleNode, Vec<glib::SignalHandlerId>)>>,
+    }
+
+    impl Default for TimelineRow {
+        fn default() -> Self {
+            Self {
+                dot: gtk::Box::default(),
+                star: gtk::Image::default(),
+                icon: IconView::new(ICON_SIZE),
+                text: RowText::default(),
+                byline: gtk::Label::default(),
+                date: gtk::Label::default(),
+                handlers: RefCell::default(),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TimelineRow {
+        const NAME: &'static str = "NnwTimelineRow";
+        type Type = super::TimelineRow;
+        type ParentType = gtk::Box;
+    }
+
+    impl ObjectImpl for TimelineRow {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+            obj.add_css_class("nnw-timeline-row");
+
+            // Dot and star share the leading column. The star (13 px) is
+            // centred on the dot (8 px) and sits 4 px higher, as
+            // `rectForStar` places it.
+            let indicator = gtk::Fixed::new();
+            indicator.set_size_request(16, -1);
+            self.dot.set_size_request(8, 8);
+            self.dot.add_css_class("nnw-unread-dot");
+            self.star.set_icon_name(Some("viaduct-starred-symbolic"));
+            self.star.set_pixel_size(STAR_SIZE);
+            self.star.add_css_class("nnw-star");
+            indicator.put(&self.dot, 0.0, 6.0);
+            indicator.put(&self.star, -3.0, 2.0);
+            obj.append(&indicator);
+
+            self.icon.set_valign(gtk::Align::Start);
+            self.icon.set_margin_top(4);
+            self.icon.set_margin_end(8);
+            obj.append(&self.icon);
+
+            // NSTextField insets its text 2pt from the text box.
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            column.set_hexpand(true);
+            column.set_margin_start(2);
+            column.append(&self.text);
+            let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            bottom.set_margin_top(1);
+            self.byline.set_xalign(0.0);
+            self.byline.set_hexpand(true);
+            self.byline.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            self.byline.set_width_chars(8);
+            self.byline.add_css_class("nnw-byline");
+            self.date.set_margin_start(8);
+            self.date.add_css_class("nnw-date");
+            bottom.append(&self.byline);
+            bottom.append(&self.date);
+            column.append(&bottom);
+            obj.append(&column);
+        }
+    }
+
+    impl WidgetImpl for TimelineRow {}
+    impl BoxImpl for TimelineRow {}
+}
+
+glib::wrapper! {
+    pub struct TimelineRow(ObjectSubclass<imp::TimelineRow>)
+        @extends gtk::Box, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Orientable;
+}
+
+impl Default for TimelineRow {
+    fn default() -> Self {
+        glib::Object::new()
+    }
+}
+
+impl TimelineRow {
+    fn show_status(&self, read: bool, starred: bool) {
+        let imp = self.imp();
+        imp.dot.set_visible(!read && !starred);
+        imp.star.set_visible(starred);
+    }
+
+    fn show_icon(&self, icon: Option<&favicons::FeedIcon>) {
+        let view = &self.imp().icon;
+        view.set_texture(icon.map(|icon| &icon.texture));
+        // `IconView.draw`: a backdrop shows where the image leaves the
+        // box's height uncovered, and behind icons that would vanish
+        // into the window (dark ones in dark mode, bright ones in light).
+        let backdrop = icon.is_some_and(|icon| {
+            let uncovered = icon_view::leaves_height_uncovered(
+                (icon.texture.width(), icon.texture.height()),
+                ICON_SIZE,
+            );
+            let vanishes = match icon.luminance {
+                Luminance::Dark => crate::theme::is_dark(),
+                Luminance::Bright => !crate::theme::is_dark(),
+                Luminance::Regular => false,
+            };
+            uncovered || vanishes
+        });
+        if backdrop {
+            view.add_css_class("nnw-icon-backdrop");
+        } else {
+            view.remove_css_class("nnw-icon-backdrop");
+        }
+    }
+
+    fn bind(&self, node: &ArticleNode, view: &ViewContext) {
+        let imp = self.imp();
+        let Some(article) = node.article() else {
+            return;
+        };
+
+        let title =
+            crate::ui::timeline::strip_html_for_preview(article.title.as_deref().unwrap_or(""));
+        let summary = node.snippet().unwrap_or_else(|| {
+            article
+                .summary
+                .as_deref()
+                .or(article.content_text.as_deref())
+                .or(article.content_html.as_deref())
+                .unwrap_or("")
+                .to_owned()
+        });
+        imp.text.set_texts(
+            &title,
+            &crate::ui::timeline::strip_html_for_preview(&summary),
+        );
+
+        let feed_name = view
+            .feed_names
+            .borrow()
+            .get(&article.feed_id)
+            .cloned()
+            .unwrap_or_else(|| article.feed_id.clone());
+        let bottom_line = if view.single_feed {
+            Some(byline(&article.authors, &feed_name))
+                .filter(|b| !b.is_empty())
+                .unwrap_or(feed_name)
+        } else {
+            feed_name
+        };
+        imp.byline.set_text(&bottom_line);
+        imp.date.set_text(
+            &article
+                .date_published
+                .map(|d| date_string(d, Local::now()))
+                .unwrap_or_default(),
+        );
+
+        self.show_status(node.read(), node.starred());
+        let mut handlers = Vec::new();
+        for property in ["read", "starred"] {
+            let row = self.downgrade();
+            handlers.push(node.connect_notify_local(Some(property), move |node, _| {
+                if let Some(row) = row.upgrade() {
+                    row.show_status(node.read(), node.starred());
+                }
+            }));
+        }
+        imp.handlers.replace(Some((node.clone(), handlers)));
+
+        imp.icon.set_visible(!view.single_feed);
+        self.show_icon(None);
+        if !view.single_feed {
+            let feed_id = article.feed_id.clone();
+            imp.icon.set_widget_name(&feed_id);
+            if let Some(account) = &view.account {
+                let row = self.downgrade();
+                favicons::request(account, &view.image_cache, &feed_id.clone(), move |icon| {
+                    // Stale-row guard: the row may have been rebound.
+                    if let Some(row) = row.upgrade()
+                        && row.imp().icon.widget_name() == feed_id.as_str()
+                    {
+                        row.show_icon(icon);
+                    }
+                });
+            }
+        }
+
+        // The right-click menu finds the article by walking up from the
+        // picked widget to the first one carrying this key (window.rs,
+        // `pick_article_at`).
+        unsafe {
+            self.set_data::<Article>("viaduct-article", article);
+        }
+    }
+
+    fn unbind(&self) {
+        if let Some((node, handlers)) = self.imp().handlers.take() {
+            for handler in handlers {
+                node.disconnect(handler);
+            }
+        }
+    }
+}
+
+/// What a bind needs to know about the timeline as a whole.
+struct ViewContext {
+    feed_names: FeedNameMap,
+    image_cache: Arc<ImageCache>,
+    account: Option<Arc<crate::database::accounts::Account>>,
+    /// One feed is selected in the sidebar (bylines, no icons).
+    single_feed: bool,
+}
+
+/// The factory for the timeline's list view.
+pub fn factory(
+    list_view: &gtk::ListView,
+    feed_names: FeedNameMap,
+    image_cache: Arc<ImageCache>,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+        item.set_child(Some(&TimelineRow::default()));
+    });
+
+    let list_view = list_view.downgrade();
+    factory.connect_bind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+        let (Some(row), Some(node)) = (
+            item.child().and_downcast::<TimelineRow>(),
+            item.item().and_downcast::<ArticleNode>(),
+        ) else {
+            return;
+        };
+        let list_view = list_view.upgrade();
+        let window = list_view
+            .as_ref()
+            .and_then(|l| l.root())
+            .and_downcast::<crate::ui::window::ViaductWindow>();
+        let single_feed = list_view
+            .as_ref()
+            .and_then(|l| l.ancestor(crate::ui::timeline_view::TimelineView::static_type()))
+            .and_downcast::<crate::ui::timeline_view::TimelineView>()
+            .is_some_and(|view| view.selected_feed_id().is_some());
+        let context = ViewContext {
+            feed_names: feed_names.clone(),
+            image_cache: image_cache.clone(),
+            account: window.map(|w| w.account()),
+            single_feed,
+        };
+        row.bind(&node, &context);
+    });
+    factory.connect_unbind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
+        if let Some(row) = item.child().and_downcast::<TimelineRow>() {
+            row.unbind();
+        }
+    });
+    factory
+}
+
+/// `Article.byline()` (ArticleUtilities.swift): the authors, unless the
+/// only author is the feed itself. Empty when there is nothing to show;
+/// the caller then falls back to the feed name.
+pub(crate) fn byline(authors: &[Author], feed_name: &str) -> String {
+    if let [author] = authors
+        && author.name.as_deref() == Some(feed_name)
+    {
+        return String::new();
+    }
+    authors
+        .iter()
+        .map(|author| {
+            let email = author
+                .email
+                .as_deref()
+                .filter(|e| !(e.contains("noreply@") || e.contains("no-reply@")));
+            match (author.name.as_deref(), email) {
+                // Probably "Name <address>" already.
+                (_, Some(email)) if email.contains(' ') => email.to_owned(),
+                (Some(name), Some(email)) => format!("{name} <{email}>"),
+                (Some(name), None) => name.to_owned(),
+                (None, Some(email)) => format!("<{email}>"),
+                (None, None) => author.url.clone().unwrap_or_default(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `ArticleStringFormatter.dateString`: the short time for today's
+/// articles, otherwise the medium date.
+pub(crate) fn date_string(date: DateTime<Utc>, now: DateTime<Local>) -> String {
+    let local = date.with_timezone(&Local);
+    if local.date_naive() == now.date_naive() {
+        if uses_12_hour_clock() {
+            // macOS puts a narrow no-break space before AM/PM.
+            local.format("%-I:%M\u{202f}%p").to_string()
+        } else {
+            local.format("%H:%M").to_string()
+        }
+    } else {
+        local.format("%b %-d, %Y").to_string()
+    }
+}
+
+/// Whether the locale's time format is 12-hour (as `DateFormatter`'s
+/// `.short` time style follows the locale).
+fn uses_12_hour_clock() -> bool {
+    thread_local! {
+        static TWELVE: bool = glib::DateTime::from_local(2000, 1, 1, 15, 0, 0.0)
+            .and_then(|t| t.format("%X"))
+            .map(|s| !s.contains("15"))
+            .unwrap_or(false);
+    }
+    TWELVE.with(|t| *t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn author(name: Option<&str>, email: Option<&str>) -> Author {
+        Author {
+            name: name.map(str::to_owned),
+            url: None,
+            avatar_url: None,
+            email: email.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn byline_hides_an_author_named_like_the_feed() {
+        assert_eq!(
+            byline(&[author(Some("bellingcat"), None)], "bellingcat"),
+            ""
+        );
+        assert_eq!(
+            byline(&[author(Some("Galen Reich"), None)], "bellingcat"),
+            "Galen Reich"
+        );
+    }
+
+    #[test]
+    fn byline_joins_authors_and_drops_noreply_addresses() {
+        let authors = [
+            author(Some("A"), Some("a@example.com")),
+            author(Some("B"), Some("noreply@example.com")),
+            author(None, Some("c@example.com")),
+        ];
+        assert_eq!(
+            byline(&authors, "Feed"),
+            "A <a@example.com>, B, <c@example.com>"
+        );
+    }
+
+    #[test]
+    fn dates_show_the_time_today_and_the_date_otherwise() {
+        let now = Local.with_ymd_and_hms(2026, 12, 17, 18, 0, 0).unwrap();
+        let earlier_today = Local
+            .with_ymd_and_hms(2026, 12, 17, 15, 30, 0)
+            .unwrap()
+            .with_timezone(&Utc);
+        let today = date_string(earlier_today, now);
+        assert!(today == "15:30" || today == "3:30\u{202f}PM", "got {today}");
+
+        let before = Local
+            .with_ymd_and_hms(2026, 12, 16, 9, 0, 0)
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(date_string(before, now), "Dec 16, 2026");
+    }
+}

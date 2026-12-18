@@ -107,6 +107,12 @@ pub fn setup_timeline_list_view(
     selection_model.set_can_unselect(true);
     list_view.set_model(Some(&selection_model));
 
+    if crate::nnw::layout_enabled() {
+        let factory = crate::nnw::timeline::factory(list_view, feed_names, image_cache);
+        list_view.set_factory(Some(&factory));
+        return selection_model;
+    }
+
     let factory = gtk::SignalListItemFactory::new();
 
     factory.connect_setup(move |_factory, list_item| {
@@ -506,7 +512,7 @@ fn format_relative_date(d: chrono::DateTime<chrono::Utc>) -> String {
 /// article length.
 const PREVIEW_MAX_CHARS: usize = 400;
 
-fn strip_html_for_preview(input: &str) -> String {
+pub(crate) fn strip_html_for_preview(input: &str) -> String {
     let mut out = String::with_capacity(PREVIEW_MAX_CHARS * 2);
     let mut in_tag = false;
     let mut in_quote = false;

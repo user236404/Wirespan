@@ -83,10 +83,43 @@ window.nnw paned > separator {
   font-size: 14px;
   color: var(--nnw-label);
 }
-.nnw-timeline listview label { color: var(--nnw-label); }
-.nnw-timeline listview label.dim-label { color: var(--nnw-label-secondary); }
-/* NetNewsWire marks unread with the dot, not by dimming read rows. */
-.nnw-timeline .viaduct-row-read { opacity: 1; }
+
+/* Rows (nnw/timeline.rs). The selection fill is inset 10pt from the
+ * pane's sides with 10pt corners; rows touch top to bottom. Inside it the
+ * content sits 10pt from the left and 12pt from the right, 8pt from the
+ * top and 10pt from the bottom (cellPadding, plus AppKit's inset). */
+.nnw-timeline listview > row {
+  margin: 0 10px;
+  padding: 0;
+  border-radius: 10px;
+}
+.nnw-timeline-row { padding: 8px 12px 10px 10px; }
+
+nnw-row-text > label.nnw-title {
+  font-weight: 600;
+  color: var(--nnw-label);
+}
+nnw-row-text > label.nnw-summary { color: var(--nnw-label-secondary); }
+
+/* Feed name or byline, and date: bold at floor(0.9 × 14pt). */
+.nnw-timeline-row label.nnw-byline,
+.nnw-timeline-row label.nnw-date {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--nnw-label-secondary);
+}
+.nnw-timeline-row label.nnw-date { font-feature-settings: "tnum"; }
+
+.nnw-unread-dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 999px;
+  background-color: var(--nnw-unread-dot);
+}
+.nnw-star { color: var(--nnw-star); }
+
+nnw-icon { border-radius: 4px; }
+nnw-icon.nnw-icon-backdrop { background-color: var(--nnw-icon-bg); }
 
 /* ---- Selection ------------------------------------------------------- */
 
@@ -109,12 +142,25 @@ window.nnw paned > separator {
 }
 .nnw-sidebar listview > row:selected label { color: var(--nnw-label-sidebar); }
 .nnw-sidebar listview > row:selected .viaduct-unread-badge { color: var(--nnw-count); }
-.nnw-timeline listview > row:selected label { color: var(--nnw-label); }
-.nnw-timeline listview > row:selected label.dim-label { color: var(--nnw-label-secondary); }
 .nnw-sidebar listview:focus-within > row:selected label,
-.nnw-sidebar listview:focus-within > row:selected .viaduct-unread-badge,
-.nnw-timeline listview:focus-within > row:selected label,
-.nnw-timeline listview:focus-within > row:selected label.dim-label {
+.nnw-sidebar listview:focus-within > row:selected .viaduct-unread-badge {
+  color: var(--nnw-on-selection);
+}
+/* A focused timeline selection turns the title white and the rest of the
+ * text, the dot and the star translucent white (AppKit's emphasized
+ * background style). */
+.nnw-timeline listview:focus-within > row:selected label.nnw-title {
+  color: var(--nnw-on-selection);
+}
+.nnw-timeline listview:focus-within > row:selected label.nnw-summary,
+.nnw-timeline listview:focus-within > row:selected label.nnw-byline,
+.nnw-timeline listview:focus-within > row:selected label.nnw-date {
+  color: var(--nnw-on-selection-secondary);
+}
+.nnw-timeline listview:focus-within > row:selected .nnw-unread-dot {
+  background-color: var(--nnw-on-selection);
+}
+.nnw-timeline listview:focus-within > row:selected .nnw-star {
   color: var(--nnw-on-selection);
 }
 

@@ -90,8 +90,9 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
         "rgba(0, 0, 0, 0.10)",
         "rgba(255, 255, 255, 0.10)",
     ),
-    // Text. Measured at the glyph cores.
-    ("label", "#262626", "#e0e0e0"),
+    // Text. Measured at the glyph cores: labelColor is 85 % black or
+    // white, secondaryLabelColor 50 % black or 55 % white.
+    ("label", "#262626", "#dddddd"),
     ("label-secondary", "#7f7f7f", "#9c9c9c"),
     ("label-sidebar", "#262626", "#ebebeb"),
     ("count", "#7e7f83", "#7b7c80"),
@@ -105,6 +106,19 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
     ("selection-sidebar", "#086aee", "#5e9ef4"),
     ("selection-unfocused", "#d6d6d6", "#464646"),
     ("on-selection", "#ffffff", "#ffffff"),
+    // Secondary text on a focused selection (summary, feed name, date).
+    (
+        "on-selection-secondary",
+        "rgba(255, 255, 255, 0.71)",
+        "rgba(255, 255, 255, 0.71)",
+    ),
+    // `IconView`'s backdrop (tertiarySystemFill) behind feed icons that
+    // leave their box uncovered or would vanish into the window.
+    (
+        "icon-bg",
+        "rgba(0, 0, 0, 0.05)",
+        "rgba(255, 255, 255, 0.05)",
+    ),
     // Toolbar glass: round buttons, capsule groups, the search field.
     ("button-glass", "#f0f0f0", "#454545"),
     ("capsule-glass", "#f9f9f9", "#3e3e3e"),
