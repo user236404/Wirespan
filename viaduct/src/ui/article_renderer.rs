@@ -269,6 +269,19 @@ pub const THEMES: &[Theme] = &[
             "../../../data/themes/verdana_revival/dark.css"
         )),
     },
+    // NetNewsWire's own Default theme, which "auto" picks in the
+    // NetNewsWire (macOS) appearance (`preferences::resolve_article_theme`).
+    // Its dark mode is built in; the overlay slot carries `linux.css`,
+    // which maps its Apple font names to Linux ones.
+    Theme {
+        id: "default",
+        display_name: "Default",
+        template: include_str!("../../../data/themes/default/template.html"),
+        stylesheet: include_str!("../../../data/themes/default/stylesheet.css"),
+        dark: false,
+        accent_hex: None,
+        dark_overlay: Some(include_str!("../../../data/themes/default/linux.css")),
+    },
 ];
 
 // Phase 20d: `apply_app_accent` is removed. It painted the article theme's
@@ -370,6 +383,11 @@ impl ArticleSubstitutions {
         // template's `class="articleBody [[text_size_class]]"` doesn't
         // produce a literal `[[text_size_class]]` in the output.
         m.insert("text_size_class", String::new());
+        // NNW's Default template places primary media and enclosures in
+        // these slots; viaduct renders neither (media stays in the body),
+        // so they stay empty rather than show as literal text.
+        m.insert("primary_media", String::new());
+        m.insert("enclosures", String::new());
         m
     }
 }
@@ -2227,7 +2245,7 @@ mod tests {
     fn all_themes_load() {
         // Compile-time check — if any include_str! fails the build breaks.
         // This just asserts the registry shape didn't drift.
-        assert_eq!(THEMES.len(), 9, "Adwaita + 8 NNW themes");
+        assert_eq!(THEMES.len(), 10, "Adwaita + 9 NNW themes");
         for t in THEMES {
             assert!(!t.template.is_empty(), "{}: template empty", t.id);
             assert!(!t.stylesheet.is_empty(), "{}: stylesheet empty", t.id);

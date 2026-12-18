@@ -17,6 +17,7 @@
     <value nick="promenade" value="7"/>
     <value nick="tiqoe-dark" value="8"/>
     <value nick="verdana-revival" value="9"/>
+    <value nick="default" value="10"/>
   </enum>
 
   <enum id="io.github.virinvictus.Viaduct.VideoPlaybackMode">
@@ -252,7 +253,9 @@
       <summary>Article reading theme</summary>
       <description>
         Which NetNewsWire-ported theme renders the article reading pane.
-        "auto" pairs Sepia with light mode and Tiqoe Dark with dark mode;
+        "auto" pairs Sepia with light mode and Tiqoe Dark with dark mode
+        (in the NetNewsWire (macOS) appearance it picks NetNewsWire's
+        Default, which has light and dark modes of its own);
         the other values pin a specific theme regardless of system color
         scheme. The selected theme's accent color also propagates across
         the GTK chrome (sidebar selection, focus rings, switches) so the

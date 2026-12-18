@@ -374,6 +374,11 @@ pub fn resolve_article_theme(
 ) -> crate::ui::article_renderer::Theme {
     let nick = article_theme_nick(settings);
     if nick == "auto" || nick.is_empty() {
+        // The NetNewsWire (macOS) appearance reads in NetNewsWire's
+        // Default, which does light and dark itself.
+        if crate::nnw::enabled() {
+            return crate::ui::article_renderer::theme_by_id("default");
+        }
         return crate::ui::article_renderer::select_for_dark_mode(is_dark);
     }
     // Schema nicks use dashes (`tiqoe-dark`) but Theme::id uses

@@ -1,0 +1,21 @@
+/*
+ * Default — Linux adaptation.
+ *
+ * NetNewsWire's own Default theme (template.html and stylesheet.css,
+ * byte-perfect copies of Shared/Article Rendering) handles dark mode
+ * itself. What it can't do on Linux is name its fonts: its macOS rules
+ * ask for -apple-system and ui-monospace, which WebKitGTK doesn't know.
+ * Inter (bundled with Viaduct) stands in for SF Pro, as it does in the
+ * NetNewsWire (macOS) appearance's chrome; the desktop's monospace font
+ * stands in for SF Mono.
+ */
+@supports not (-webkit-touch-callout: none) {
+	body {
+		font-family: Inter, system-ui, sans-serif;
+	}
+}
+
+.externalLink a,
+code, pre {
+	font-family: ui-monospace, monospace;
+}

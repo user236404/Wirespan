@@ -27,6 +27,10 @@
 //! * `ui/refresh.rs::format_last_refresh` and the refresh progress poll →
 //!   [`statusbar::last_refresh_text`] and [`statusbar::progress_text`]
 //!   (the status bar's wording).
+//! * `preferences.rs::resolve_article_theme` → [`enabled`]: "auto" picks
+//!   NetNewsWire's Default theme (`data/themes/default/`, registered in
+//!   `ui/article_renderer.rs::THEMES` with a `default` schema nick, which
+//!   `ui/preferences_dialog.rs` maps like the others).
 //!
 //! [`toolbar`] and [`statusbar`] also rearrange Viaduct's own widgets
 //! (found by their template ids) rather than replace them, and use

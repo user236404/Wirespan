@@ -328,6 +328,7 @@ fn theme_index_to_nick(index: u32) -> &'static str {
         "promenade" => "promenade",
         "tiqoe_dark" => "tiqoe-dark",
         "verdana_revival" => "verdana-revival",
+        "default" => "default",
         _ => "auto",
     }
 }

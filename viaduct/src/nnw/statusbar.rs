@@ -77,9 +77,73 @@ fn theme_nick(id: &str) -> String {
     id.replace('_', "-")
 }
 
+/// NetNewsWire's own theme, which "auto" picks in this appearance.
+const DEFAULT_THEME: &str = "default";
+
+/// The picker's entry for a stored nick: "auto" is NetNewsWire's Default
+/// while this appearance is on, as NetNewsWire has no "automatic" theme.
+fn picked(nick: &str, appearance_on: bool) -> &str {
+    match nick {
+        "auto" | "" if appearance_on => DEFAULT_THEME,
+        "" => "auto",
+        nick => nick,
+    }
+}
+
+/// The nick to store for a picker entry: picking Default goes back to
+/// "auto", the appearance's own default.
+fn stored(entry: &str) -> &str {
+    if entry == DEFAULT_THEME {
+        "auto"
+    } else {
+        entry
+    }
+}
+
+/// `nnw.article-theme`: the article theme setting, seen through
+/// [`picked`] and [`stored`].
+fn theme_action(settings: &gio::Settings) -> gio::SimpleAction {
+    let key = crate::preferences::keys::ARTICLE_THEME;
+    let state = || picked(&settings.string(key), super::enabled()).to_variant();
+    let action =
+        gio::SimpleAction::new_stateful("article-theme", Some(glib::VariantTy::STRING), &state());
+    action.connect_change_state(glib::clone!(
+        #[strong]
+        settings,
+        move |_, value| {
+            let Some(entry) = value.and_then(|value| value.get::<String>()) else {
+                return;
+            };
+            let nick = stored(&entry);
+            if settings.string(key) != nick
+                && let Err(error) = settings.set_string(key, nick)
+            {
+                tracing::warn!("article theme {nick}: {error}");
+            }
+        }
+    ));
+    let sync = {
+        let action = action.downgrade();
+        let settings = settings.clone();
+        move || {
+            if let Some(action) = action.upgrade() {
+                let nick = settings.string(key);
+                action.set_state(&picked(&nick, super::enabled()).to_variant());
+            }
+        }
+    };
+    {
+        let sync = sync.clone();
+        settings.connect_changed(Some(key), move |_, _| sync());
+    }
+    super::connect_appearance_changed(sync);
+    action
+}
+
 /// The theme menu's title for a schema nick.
-fn theme_title(nick: &str) -> String {
-    if nick == "auto" || nick.is_empty() {
+fn theme_title(nick: &str, appearance_on: bool) -> String {
+    let nick = picked(nick, appearance_on);
+    if nick == "auto" {
         return "Automatic".to_owned();
     }
     let id = nick.replace('-', "_");
@@ -98,13 +162,21 @@ pub fn install(window: &ViaductWindow) {
     };
     bar.set_spacing(0);
 
-    // This appearance's own actions: `nnw.article-theme` (the GSetting)
-    // and `nnw.copy-link`.
+    // This appearance's own actions: `nnw.article-theme` and
+    // `nnw.copy-link`.
     let actions = gio::SimpleActionGroup::new();
     window.insert_action_group("nnw", Some(&actions));
     if let Some(settings) = crate::preferences::settings() {
-        actions.add_action(&settings.create_action(crate::preferences::keys::ARTICLE_THEME));
+        actions.add_action(&theme_action(&settings));
     }
+    // The article pane reads in Default while this appearance is on:
+    // re-render when it is switched.
+    let pane = imp.article_pane.get().downgrade();
+    super::connect_appearance_changed(move || {
+        if let Some(pane) = pane.upgrade() {
+            pane.refresh_render();
+        }
+    });
 
     // ---- Left section: gear, progress, count.
     let left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -260,8 +332,14 @@ fn theme_button(window: &ViaductWindow) -> gtk::MenuButton {
         item.set_action_and_target_value(Some("nnw.article-theme"), Some(&nick.to_variant()));
         themes.append_item(&item);
     };
-    add_theme("Automatic", "auto");
-    for theme in crate::ui::article_renderer::THEMES {
+    // As NetNewsWire lists them: Default, then the rest by name.
+    let mut others: Vec<_> = crate::ui::article_renderer::THEMES
+        .iter()
+        .filter(|theme| theme.id != DEFAULT_THEME)
+        .collect();
+    others.sort_by_key(|theme| theme.display_name.to_lowercase());
+    add_theme("Default", DEFAULT_THEME);
+    for theme in others {
         add_theme(theme.display_name, &theme_nick(theme.id));
     }
     menu.append_section(None, &themes);
@@ -308,10 +386,21 @@ fn theme_button(window: &ViaductWindow) -> gtk::MenuButton {
 
     if let Some(settings) = crate::preferences::settings() {
         let key = crate::preferences::keys::ARTICLE_THEME;
-        title.set_text(&theme_title(&settings.string(key)));
-        settings.connect_changed(Some(key), move |settings, key| {
-            title.set_text(&theme_title(&settings.string(key)));
-        });
+        let update = {
+            let title = title.downgrade();
+            let settings = settings.clone();
+            move || {
+                if let Some(title) = title.upgrade() {
+                    title.set_text(&theme_title(&settings.string(key), super::enabled()));
+                }
+            }
+        };
+        update();
+        {
+            let update = update.clone();
+            settings.connect_changed(Some(key), move |_, _| update());
+        }
+        super::connect_appearance_changed(update);
     }
     button
 }
@@ -440,9 +529,26 @@ mod tests {
 
     #[test]
     fn theme_names_round_trip_through_nicks() {
-        assert_eq!(theme_title("auto"), "Automatic");
+        assert_eq!(theme_title("auto", false), "Automatic");
+        assert_eq!(theme_title("auto", true), "Default");
         for theme in crate::ui::article_renderer::THEMES {
-            assert_eq!(theme_title(&theme_nick(theme.id)), theme.display_name);
+            let nick = theme_nick(theme.id);
+            assert_eq!(theme_title(&nick, true), theme.display_name);
+            if theme.id != DEFAULT_THEME {
+                assert_eq!(stored(picked(&nick, true)), nick);
+            }
         }
+    }
+
+    /// In this appearance "auto" is Default, and picking Default goes
+    /// back to "auto".
+    #[test]
+    fn default_stands_for_auto() {
+        assert_eq!(picked("auto", true), "default");
+        assert_eq!(picked("", true), "default");
+        assert_eq!(picked("auto", false), "auto");
+        assert_eq!(picked("sepia", true), "sepia");
+        assert_eq!(stored("default"), "auto");
+        assert_eq!(stored("tiqoe-dark"), "tiqoe-dark");
     }
 }
