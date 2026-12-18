@@ -92,6 +92,23 @@ impl SyncRateLimiter {
 const SYNC_CGET_SUBSCRIPTIONS: &str = "sync-cget-subscriptions";
 const SYNC_CGET_TAGS: &str = "sync-cget-tags";
 
+/// `db_info` flag: Inoreader articles are stored under the server's
+/// canonical decimal item id (NNW's `syncServiceID` contract, the shape
+/// the Miniflux delegate already uses). They used to be stored under
+/// `article_id_for(stream, id)` hashes while the server's unread/starred
+/// lists and the status-send path speak decimal ids, so nothing ever
+/// matched: every local read or star change was dropped instead of sent,
+/// and each reconcile marked every local unread article read, removed
+/// every local star and downloaded the server's unread and starred items
+/// again. The first sync after the change drops the hashed rows (the
+/// reconcile and backfill bring the server's articles back under their
+/// real ids) and sets this flag.
+const INOREADER_DECIMAL_IDS_KEY: &str = "inoreader-decimal-ids-v1";
+
+/// `db_info` flag: the Miniflux account's full unread/starred status
+/// reconcile has completed at least once.
+const MINIFLUX_FULL_STATUS_RECONCILED_KEY: &str = "miniflux-full-status-reconciled";
+
 async fn load_conditional_get(account: &Account, key: &str) -> Result<ConditionalGetHeaders> {
     let etag = account
         .db_info_get(&format!("{key}-etag"))
@@ -332,6 +349,20 @@ impl InoreaderAccountDelegate {
     /// rate-limit catch can wrap every phase without re-nesting the
     /// steps (NNW wraps `refreshAccount` the same way).
     async fn refresh_all_inner(&self, account: &Arc<Account>, auth_token: &str) -> Result<()> {
+        // 0. One-time move to canonical ids (see `INOREADER_DECIMAL_IDS_KEY`).
+        if account
+            .db_info_get(INOREADER_DECIMAL_IDS_KEY)
+            .await?
+            .is_none()
+        {
+            let removed = account.delete_non_decimal_articles().await?;
+            tracing::info!(
+                removed,
+                "inoreader: dropped articles stored under hashed ids"
+            );
+            account.db_info_set(INOREADER_DECIMAL_IDS_KEY, "1").await?;
+        }
+
         // 1. Sync Folders and Feeds. Both lists ride account-level
         // conditional GET (NNW `e69cb835a`); a 304 skips the reconcile
         // rather than reconciling against a half-present server picture.
@@ -354,13 +385,16 @@ impl InoreaderAccountDelegate {
 
         match (subscription_items, tag_items) {
             (Some(subscriptions), Some(tags)) => {
-                let existing_opml = account.load_opml().await?;
-                let synced_opml = crate::database::opml::sync_inoreader_account(
-                    &existing_opml,
-                    subscriptions,
-                    tags,
-                );
-                account.save_opml(synced_opml).await?;
+                account
+                    .update_opml(|opml| {
+                        *opml = crate::database::opml::sync_inoreader_account(
+                            opml,
+                            subscriptions,
+                            tags,
+                        );
+                        (true, ())
+                    })
+                    .await?;
 
                 // Markers commit only after the reconcile is applied, so an
                 // interrupted cycle can't 304 away its own retry (the
@@ -570,9 +604,9 @@ impl InoreaderAccountDelegate {
                 for entry in entries {
                     if let Some(ref stream_id) = entry.origin.stream_id {
                         let stream_id = stream_id.clone();
-                        let unique_id = entry.unique_id();
-                        let article_id =
-                            crate::database::articles::article_id_for(&stream_id, &unique_id);
+                        // The server's decimal item id, the same id its
+                        // unread/starred lists and the status sends use.
+                        let article_id = entry.unique_id();
 
                         let date_published = entry
                             .published_timestamp
@@ -1346,15 +1380,25 @@ impl MinifluxAccountDelegate {
             .retrieve_categories(&endpoint, &credentials)
             .await?;
         let feeds = self.caller.retrieve_feeds(&endpoint, &credentials).await?;
-        let existing_opml = account.load_opml().await?;
-        let synced =
-            crate::database::opml::sync_miniflux_account(&existing_opml, &categories, &feeds);
-        account.save_opml(synced).await?;
+        account
+            .update_opml(|opml| {
+                *opml = crate::database::opml::sync_miniflux_account(opml, &categories, &feeds);
+                (true, ())
+            })
+            .await?;
 
+        // The full unread/starred reconcile runs on the initial sync and
+        // again on every sync until one completes. Keying it on the
+        // last-fetch stamp alone (which step 3 commits before step 4 runs)
+        // meant a first sync that failed in step 4 never retried it.
         let is_initial_sync = account
             .db_info_get("miniflux-last-article-fetch")
             .await?
-            .is_none();
+            .is_none()
+            || account
+                .db_info_get(MINIFLUX_FULL_STATUS_RECONCILED_KEY)
+                .await?
+                .is_none();
 
         // 2. Send article status (local -> remote). A failed send must
         // not block the article fetch.
@@ -1374,6 +1418,9 @@ impl MinifluxAccountDelegate {
         // entries those sets reference.
         if is_initial_sync {
             self.reconcile_all_article_statuses(account).await?;
+            account
+                .db_info_set(MINIFLUX_FULL_STATUS_RECONCILED_KEY, "1")
+                .await?;
         }
 
         // 5. Missing-article backfill.
@@ -1508,13 +1555,18 @@ impl AccountDelegate for MinifluxAccountDelegate {
                                 .await?;
                             // Stamp the folder's external id so this
                             // and future feeds land in the same one.
-                            let mut opml = account.load_opml().await?;
-                            if let Some(existing) =
-                                opml.folders.iter_mut().find(|f| &f.name == name)
-                            {
-                                existing.external_id = Some(category.category_id.to_string());
-                            }
-                            account.save_opml(opml).await?;
+                            let category_id = category.category_id.to_string();
+                            account
+                                .update_opml(|opml| {
+                                    match opml.folders.iter_mut().find(|f| &f.name == name) {
+                                        Some(existing) => {
+                                            existing.external_id = Some(category_id);
+                                            (true, ())
+                                        }
+                                        None => (false, ()),
+                                    }
+                                })
+                                .await?;
                             category.category_id
                         }
                     }

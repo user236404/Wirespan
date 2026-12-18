@@ -170,7 +170,12 @@ impl ViaductWindow {
                 let (opml_changed, sync_error) = sync_and_compare_opml(&account).await;
                 let _ = done_tx.send(RefreshTally {
                     feeds_attempted: 0,
-                    per_feed_new: std::collections::HashMap::new(),
+                    // A sync that fills an empty list is the account's
+                    // first download, not news: drop its counts.
+                    per_feed_new: {
+                        account.take_synced_new_counts();
+                        std::collections::HashMap::new()
+                    },
                     opml_changed,
                     sync_error,
                 });
@@ -635,13 +640,13 @@ async fn run_refresh_with_tally(
     progress: Option<RefreshProgress>,
     activity_log: Option<Arc<crate::network::activity::ActivityLog>>,
 ) -> RefreshTally {
-    // A Miniflux account's feeds are fetched by the server itself; the
-    // delegate's sync is the entire content path. The per-feed HTTP
-    // refresher must not also fetch them: the refresher keys articles
-    // by RSS-guid while the sync keys them by Miniflux entry id, so the
-    // same article would land in the database twice under two ids with
-    // its status split between them. The cycle becomes sync-only.
-    let (paired, feeds_attempted): (Vec<_>, usize) = if account.is_miniflux_account() {
+    // A sync account's feeds (Miniflux and Inoreader) are fetched by the
+    // server itself; the delegate's sync is the entire content path. The
+    // per-feed HTTP refresher must not also fetch them: the refresher keys
+    // articles by RSS-guid while the sync keys them by the server's item
+    // id, so the same article would land in the database twice under two
+    // ids with its status split between them. The cycle becomes sync-only.
+    let (paired, feeds_attempted): (Vec<_>, usize) = if !account.is_local_account() {
         (Vec::new(), 0)
     } else {
         let n = paired.len();
@@ -697,7 +702,7 @@ async fn run_refresh_with_tally(
         refresher.refresh_feeds(paired).await;
     }
     drop(refresher);
-    let per_feed_new = drain.await.unwrap_or_default();
+    let mut per_feed_new = drain.await.unwrap_or_default();
     // v2.6.14: force mimalloc to return per-cycle transient pages to
     // the OS before we log post-cycle RSS. Without this, the cycle's
     // freed-but-cached allocations sit in mimalloc's internal pools
@@ -737,6 +742,9 @@ async fn run_refresh_with_tally(
     // sidebar without a restart, and surfaces the one actionable sync
     // failure (a missing Inoreader app registration) to the user.
     let (opml_changed, sync_error) = sync_and_compare_opml(&account).await;
+    for (feed_id, count) in account.take_synced_new_counts() {
+        *per_feed_new.entry(feed_id).or_insert(0) += count;
+    }
     RefreshTally {
         feeds_attempted,
         per_feed_new,
