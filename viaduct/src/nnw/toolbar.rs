@@ -12,6 +12,12 @@
 //! * article: a capsule with Mark Read, Star, Next Unread, Reader View,
 //!   Share and Open in Browser, then the search field at the far right.
 //!
+//! The window buttons are GTK's own window controls at both ends of the
+//! window, so each does what the desktop does for it. The
+//! `window-buttons` setting picks their layout and look, live: Mac style
+//! (the default) puts red, yellow and green lights on the left; desktop
+//! style keeps the desktop's own layout.
+//!
 //! Viaduct's own pane header bars are hidden, not rebuilt: the buttons
 //! whose state Viaduct drives (sync spinner, reader toggle, share menu,
 //! play video, the search entry) move into these strips, so its code keeps
@@ -191,6 +197,44 @@ pub(crate) fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
     controls
 }
 
+/// The layout that puts close, minimize and maximize on the left, as on
+/// macOS; with it the end controls have nothing to show.
+const MAC_LAYOUT: &str = "close,minimize,maximize:";
+
+/// Apply the `window-buttons` setting now and whenever it changes:
+/// "mac" puts NetNewsWire's red, yellow and green lights on the left;
+/// "desktop" leaves both ends to the desktop's own layout and look.
+/// Either way they are GTK's window controls, so each button does
+/// exactly what the desktop does for it.
+fn follow_window_buttons_setting(start: &gtk::WindowControls, end: &gtk::WindowControls) {
+    let apply = {
+        let start = start.downgrade();
+        let end = end.downgrade();
+        move |mode: &str| {
+            let (Some(start), Some(end)) = (start.upgrade(), end.upgrade()) else {
+                return;
+            };
+            let mac = mode != "desktop";
+            let layout = mac.then_some(MAC_LAYOUT);
+            start.set_decoration_layout(layout);
+            end.set_decoration_layout(layout);
+            if mac {
+                start.add_css_class("nnw-traffic");
+            } else {
+                start.remove_css_class("nnw-traffic");
+            }
+        }
+    };
+    let Some(settings) = crate::preferences::settings() else {
+        apply("mac");
+        return;
+    };
+    apply(&settings.string(super::keys::WINDOW_BUTTONS));
+    settings.connect_changed(Some(super::keys::WINDOW_BUTTONS), move |settings, key| {
+        apply(&settings.string(key));
+    });
+}
+
 /// What the toolbar needs to keep up to date after it is built.
 struct Toolbar {
     title: gtk::Label,
@@ -213,7 +257,8 @@ pub fn install(window: &ViaductWindow) {
     // is hidden (as the toggle does on macOS).
     let leading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     leading.add_css_class("nnw-leading");
-    leading.append(&window_controls(gtk::PackType::Start));
+    let start_controls = window_controls(gtk::PackType::Start);
+    leading.append(&start_controls);
     let toggle = glass_button(icons::TOGGLE_SIDEBAR, "Hide Sidebar", "win.toggle-sidebar");
     toggle.add_css_class("nnw-sidebar-toggle");
     leading.append(&toggle);
@@ -334,7 +379,9 @@ pub fn install(window: &ViaductWindow) {
         // captures typing in the timeline) but never shows.
         bar.set_visible(false);
     }
-    article_row.append(&window_controls(gtk::PackType::End));
+    let end_controls = window_controls(gtk::PackType::End);
+    article_row.append(&end_controls);
+    follow_window_buttons_setting(&start_controls, &end_controls);
     replace_header(article_root, &article_handle);
 
     // ---- State.
@@ -619,6 +666,36 @@ mod tests {
             assert!(by_id(sidebar.upcast_ref(), id).is_some(), "sidebar {id}");
         }
         assert!(first::<gtk::HeaderBar>(sidebar.upcast_ref()).is_some());
+    }
+
+    /// Mac style gives the start controls GTK's close, minimize and
+    /// maximize buttons, in that order, and leaves the end empty.
+    #[gtk::test]
+    fn mac_layout_puts_every_button_at_the_start() {
+        let window = gtk::Window::new();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let start = window_controls(gtk::PackType::Start);
+        let end = window_controls(gtk::PackType::End);
+        row.append(&start);
+        row.append(&end);
+        window.set_child(Some(&row));
+        start.set_decoration_layout(Some(MAC_LAYOUT));
+        end.set_decoration_layout(Some(MAC_LAYOUT));
+
+        let mut kinds = Vec::new();
+        let mut child = start.first_child();
+        while let Some(button) = child {
+            kinds.extend(
+                ["close", "minimize", "maximize"]
+                    .into_iter()
+                    .filter(|kind| button.has_css_class(kind)),
+            );
+            child = button.next_sibling();
+        }
+        assert_eq!(kinds, ["close", "minimize", "maximize"]);
+        assert!(end.is_empty());
+        assert!(!end.is_visible());
+        window.destroy();
     }
 
     #[test]

@@ -44,5 +44,7 @@
     <file alias="nnw-star-fill-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-star-fill-symbolic.svg</file>
     <file alias="nnw-star-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-star-symbolic.svg</file>
     <file alias="nnw-sun-fill-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-sun-fill-symbolic.svg</file>
+    <file alias="nnw-x-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-x-symbolic.svg</file>
+    <file alias="nnw-minus-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-minus-symbolic.svg</file>
   </gresource>
 </gresources>

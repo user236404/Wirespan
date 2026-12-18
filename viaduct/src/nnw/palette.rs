@@ -157,6 +157,40 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
         "rgba(0, 0, 0, 0.10)",
         "rgba(255, 255, 255, 0.065)",
     ),
+    // Mac-style window buttons, measured from the reference screenshots:
+    // each light runs a shade paler toward the bottom, with a hairline
+    // rim (darker in light mode, lighter in dark); a window in the
+    // background shows them gray. The glyphs appear under the pointer.
+    ("traffic-close", "#f7736a", "#f25146"),
+    ("traffic-close-low", "#f98a82", "#f06a62"),
+    (
+        "traffic-close-rim",
+        "rgba(197, 0, 0, 0.35)",
+        "rgba(255, 255, 255, 0.12)",
+    ),
+    ("traffic-minimize", "#fdc12f", "#fcba00"),
+    ("traffic-minimize-low", "#fcd053", "#fbc633"),
+    (
+        "traffic-minimize-rim",
+        "rgba(159, 90, 0, 0.35)",
+        "rgba(255, 255, 255, 0.12)",
+    ),
+    ("traffic-zoom", "#79d050", "#00bd00"),
+    ("traffic-zoom-low", "#92db6e", "#3fc732"),
+    (
+        "traffic-zoom-rim",
+        "rgba(0, 85, 0, 0.35)",
+        "rgba(255, 255, 255, 0.12)",
+    ),
+    ("traffic-inactive", "#d1d1d1", "#4e4c4b"),
+    (
+        "traffic-inactive-rim",
+        "rgba(0, 0, 0, 0.10)",
+        "rgba(255, 255, 255, 0.06)",
+    ),
+    ("traffic-close-glyph", "#4d0000", "#4d0000"),
+    ("traffic-minimize-glyph", "#995700", "#995700"),
+    ("traffic-zoom-glyph", "#006500", "#006500"),
     // Accents.
     ("accent", "#086aee", "#5e9ef4"),
     ("unread-dot", "#086aee", "#5e9ef4"),

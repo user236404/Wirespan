@@ -263,7 +263,93 @@ nnw-icon.nnw-icon-backdrop { background-color: var(--nnw-icon-bg); }
 }
 .nnw-sidebar-toolbar > button.nnw-glass,
 .nnw-sidebar-toolbar > menubutton.nnw-glass { margin-left: 10px; }
-.nnw-leading > windowcontrols.start { margin: 0 13px 0 10px; }
+.nnw-leading > windowcontrols.start { margin: 0 13px 0 2px; }
+
+/* ---- Window buttons -------------------------------------------------- */
+
+/* Mac style (nnw/toolbar.rs sets the layout to close, minimize, maximize
+ * on the left): 14pt lights 23pt apart, the first 18pt from the window's
+ * edge and the sidebar toggle 17pt after the last. They are GTK's own
+ * window controls, so each does what the desktop does for it. The
+ * glyphs appear when the pointer is over the group. */
+windowcontrols.nnw-traffic {
+  margin: 0 17px 0 10px;
+  border-spacing: 0;
+}
+windowcontrols.nnw-traffic > button {
+  min-width: 14px;
+  min-height: 14px;
+  margin: 0 9px 0 0;
+  padding: 0;
+  border-radius: 999px;
+  border: none;
+  box-shadow: none;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: auto;
+}
+windowcontrols.nnw-traffic > button:last-child { margin-right: 0; }
+/* GTK's own glyph images stay, unseen and sized out of the way. */
+windowcontrols.nnw-traffic > button > image {
+  -gtk-icon-size: 8px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+}
+windowcontrols.nnw-traffic > button.close {
+  box-shadow: inset 0 0 0 1px var(--nnw-traffic-close-rim);
+  background-image: linear-gradient(var(--nnw-traffic-close), var(--nnw-traffic-close-low));
+}
+windowcontrols.nnw-traffic > button.minimize {
+  box-shadow: inset 0 0 0 1px var(--nnw-traffic-minimize-rim);
+  background-image: linear-gradient(var(--nnw-traffic-minimize), var(--nnw-traffic-minimize-low));
+}
+windowcontrols.nnw-traffic > button.maximize {
+  box-shadow: inset 0 0 0 1px var(--nnw-traffic-zoom-rim);
+  background-image: linear-gradient(var(--nnw-traffic-zoom), var(--nnw-traffic-zoom-low));
+}
+windowcontrols.nnw-traffic:hover > button { background-size: 8px 8px, auto; }
+windowcontrols.nnw-traffic:hover > button.close {
+  color: var(--nnw-traffic-close-glyph);
+  background-image: -gtk-icontheme("nnw-x-symbolic"), linear-gradient(var(--nnw-traffic-close), var(--nnw-traffic-close-low));
+}
+windowcontrols.nnw-traffic:hover > button.minimize {
+  color: var(--nnw-traffic-minimize-glyph);
+  background-image: -gtk-icontheme("nnw-minus-symbolic"), linear-gradient(var(--nnw-traffic-minimize), var(--nnw-traffic-minimize-low));
+}
+windowcontrols.nnw-traffic:hover > button.maximize {
+  color: var(--nnw-traffic-zoom-glyph);
+  background-image: -gtk-icontheme("nnw-plus-symbolic"), linear-gradient(var(--nnw-traffic-zoom), var(--nnw-traffic-zoom-low));
+}
+windowcontrols.nnw-traffic > button:active { filter: brightness(0.85); }
+/* A window in the background: gray lights until the pointer comes. */
+windowcontrols.nnw-traffic:backdrop:not(:hover) > button {
+  box-shadow: inset 0 0 0 1px var(--nnw-traffic-inactive-rim);
+  background-image: linear-gradient(var(--nnw-traffic-inactive), var(--nnw-traffic-inactive));
+}
+
+/* Desktop style: the desktop's own layout, as quiet round buttons. */
+.nnw-toolbar windowcontrols:not(.nnw-traffic) > button {
+  min-width: 28px;
+  min-height: 28px;
+  margin: 0 1px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+  color: var(--nnw-toolbar-icon);
+}
+.nnw-toolbar windowcontrols:not(.nnw-traffic) > button:hover {
+  background-color: var(--nnw-glass-hover);
+}
+.nnw-toolbar windowcontrols:not(.nnw-traffic) > button:active {
+  background-color: var(--nnw-glass-pressed);
+}
+.nnw-toolbar windowcontrols:not(.nnw-traffic) > button > image { -gtk-icon-size: 16px; }
+.nnw-toolbar windowcontrols.end { margin-left: 8px; }
 .nnw-leading > button.nnw-glass { margin: 0; }
 
 /* Capsule groups: 36pt buttons side by side in one glass pill. */
