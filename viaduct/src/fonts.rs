@@ -22,6 +22,10 @@ pub fn install_bundled() -> Result<()> {
             include_bytes!("../../data/fonts/Inter-Regular.ttf").as_slice(),
         ),
         (
+            "Inter-SemiBold.ttf",
+            include_bytes!("../../data/fonts/Inter-SemiBold.ttf").as_slice(),
+        ),
+        (
             "Inter-Bold.ttf",
             include_bytes!("../../data/fonts/Inter-Bold.ttf").as_slice(),
         ),

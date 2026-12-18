@@ -55,7 +55,7 @@ source SVGs in `data/icons/hicolor/symbolic/actions/`):
 
 Shipped in `data/fonts/` and installed at first run so the article pane can resolve them:
 
-- **Inter** (Regular, Bold): Rasmus Andersson. SIL Open Font License 1.1.
+- **Inter** (Regular, SemiBold, Bold; all three from the Inter 4.0 release): Rasmus Andersson. SIL Open Font License 1.1. SemiBold sets timeline titles in the NetNewsWire appearance, standing in for SF Pro's semibold.
 - **Source Serif 4** (Regular, Bold): Adobe. SIL Open Font License 1.1.
 - **JetBrains Mono** (Regular): JetBrains. SIL Open Font License 1.1.
 - **Atkinson Hyperlegible** (WebKit-side bundle): Braille Institute of America. SIL Open Font License 1.1.
