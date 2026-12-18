@@ -318,7 +318,18 @@ fn gear_button(window: &ViaductWindow) -> gtk::MenuButton {
         .build();
     button.add_css_class("nnw-gear");
     button.update_property(&[gtk::accessible::Property::Label("Actions")]);
+    menu_like(&button, gtk::Align::Start);
     button
+}
+
+/// Open the button's popover as AppKit opens a pop-up menu: no arrow,
+/// and lined up with the button's edge (`align`) rather than centered on
+/// it, so the gear's menu doesn't hang past the window's left side.
+fn menu_like(button: &gtk::MenuButton, align: gtk::Align) {
+    if let Some(popover) = button.popover() {
+        popover.set_has_arrow(false);
+        popover.set_halign(align);
+    }
 }
 
 /// The theme pop-up button: the current theme's name with up-and-down
@@ -383,6 +394,7 @@ fn theme_button(window: &ViaductWindow) -> gtk::MenuButton {
         .build();
     button.add_css_class("nnw-theme");
     button.update_property(&[gtk::accessible::Property::Label("Article Theme")]);
+    menu_like(&button, gtk::Align::End);
 
     if let Some(settings) = crate::preferences::settings() {
         let key = crate::preferences::keys::ARTICLE_THEME;
