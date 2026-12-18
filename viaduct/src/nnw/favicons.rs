@@ -2,9 +2,8 @@
 // Copyright (c) 2026 Viaduct contributors
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-//! Feed icons for the timeline rows (and, later, the sidebar glow): each
-//! feed's icon decoded once into a texture, plus the facts NetNewsWire
-//! derives from its pixels.
+//! Feed icons for the timeline rows: each feed's icon decoded once into a
+//! texture, plus the facts NetNewsWire derives from its pixels.
 //!
 //! - Preference order follows `IconImageCache.colorIconImage(for:)`: the
 //!   feed's own icon, then its favicon.
@@ -12,7 +11,6 @@
 //!   20 × 20 nearest-neighbour sample, Rec. 601 luma, dark under 40, bright
 //!   over 180. `IconView` puts a backdrop behind icons that would vanish
 //!   against the window (dark ones in dark mode, bright ones in light).
-//! - `color` is the icon's dominant color, for the sidebar glow.
 //!
 //! Textures are kept per feed for the session (favicons are small); a
 //! feed with no icon yet is retried after a short while, because a first
@@ -47,9 +45,6 @@ pub enum Luminance {
 pub struct FeedIcon {
     pub texture: gdk::Texture,
     pub luminance: Luminance,
-    /// Dominant sRGB color of the visible pixels; `None` when the icon
-    /// has none.
-    pub color: Option<[u8; 3]>,
 }
 
 type Waiter = Box<dyn FnOnce(Option<&FeedIcon>)>;
@@ -136,12 +131,8 @@ async fn load(account: &Account, cache: &ImageCache, feed_id: &str) -> Option<Fe
         };
         match gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
             Ok(texture) => {
-                let (luminance, color) = analyze_texture(&texture);
-                return Some(FeedIcon {
-                    texture,
-                    luminance,
-                    color,
-                });
+                let luminance = analyze_texture(&texture);
+                return Some(FeedIcon { texture, luminance });
             }
             Err(e) => tracing::debug!(?e, %url, "nnw icon: decode failed"),
         }
@@ -149,7 +140,7 @@ async fn load(account: &Account, cache: &ImageCache, feed_id: &str) -> Option<Fe
     None
 }
 
-fn analyze_texture(texture: &gdk::Texture) -> (Luminance, Option<[u8; 3]>) {
+fn analyze_texture(texture: &gdk::Texture) -> Luminance {
     let mut downloader = gdk::TextureDownloader::new(texture);
     downloader.set_format(gdk::MemoryFormat::R8g8b8a8Premultiplied);
     let (bytes, stride) = downloader.download_bytes();
@@ -176,15 +167,12 @@ fn sample(rgba: &[u8], width: usize, height: usize, stride: usize) -> Vec<[u8; 4
     out
 }
 
-/// Luminance class and dominant color of premultiplied RGBA samples.
-fn analyze(samples: &[[u8; 4]]) -> (Luminance, Option<[u8; 3]>) {
+/// Luminance class of premultiplied RGBA samples.
+fn analyze(samples: &[[u8; 4]]) -> Luminance {
     let quarter = samples.len() / 4;
     let mut luminance_class = None;
     let mut total_luminance = 0.0;
     let mut visible = 0usize;
-    // Color: visible pixels weighted toward saturated ones, so a logo's
-    // brand color wins over its white or black ground.
-    let (mut r_sum, mut g_sum, mut b_sum, mut weight_sum) = (0.0, 0.0, 0.0, 0.0);
 
     for &[r, g, b, a] in samples {
         if a == 0 {
@@ -206,21 +194,12 @@ fn analyze(samples: &[[u8; 4]]) -> (Luminance, Option<[u8; 3]>) {
                 luminance_class = Some(Luminance::Bright);
             }
         }
-
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
-        let weight = (alpha / 255.0) * (0.1 + saturation * saturation);
-        r_sum += r * weight;
-        g_sum += g * weight;
-        b_sum += b * weight;
-        weight_sum += weight;
     }
 
     if visible == 0 {
-        return (Luminance::Regular, None);
+        return Luminance::Regular;
     }
-    let luminance = luminance_class.unwrap_or_else(|| {
+    luminance_class.unwrap_or_else(|| {
         let average = total_luminance / visible as f64;
         if average < 40.0 {
             Luminance::Dark
@@ -229,10 +208,7 @@ fn analyze(samples: &[[u8; 4]]) -> (Luminance, Option<[u8; 3]>) {
         } else {
             Luminance::Regular
         }
-    });
-    let channel = |sum: f64| (sum / weight_sum).round().clamp(0.0, 255.0) as u8;
-    let color = [channel(r_sum), channel(g_sum), channel(b_sum)];
-    (luminance, Some(color))
+    })
 }
 
 #[cfg(test)]
@@ -245,43 +221,33 @@ mod tests {
 
     #[test]
     fn luminance_classes_follow_rscore_thresholds() {
-        assert_eq!(analyze(&solid([0, 0, 0, 255], 400)).0, Luminance::Dark);
+        assert_eq!(analyze(&solid([0, 0, 0, 255], 400)), Luminance::Dark);
         assert_eq!(
-            analyze(&solid([255, 255, 255, 255], 400)).0,
+            analyze(&solid([255, 255, 255, 255], 400)),
             Luminance::Bright
         );
         assert_eq!(
-            analyze(&solid([128, 128, 128, 255], 400)).0,
+            analyze(&solid([128, 128, 128, 255], 400)),
             Luminance::Regular
         );
     }
 
     #[test]
-    fn transparent_pixels_carry_no_color() {
+    fn transparent_pixels_do_not_count() {
         // A white glyph on a transparent ground is bright, not regular.
         let mut samples = solid([0, 0, 0, 0], 300);
         samples.extend(solid([255, 255, 255, 255], 100));
-        assert_eq!(analyze(&samples).0, Luminance::Bright);
-        assert_eq!(
-            analyze(&solid([0, 0, 0, 0], 400)),
-            (Luminance::Regular, None)
-        );
+        assert_eq!(analyze(&samples), Luminance::Bright);
+        assert_eq!(analyze(&solid([0, 0, 0, 0], 400)), Luminance::Regular);
     }
 
     #[test]
     fn premultiplied_channels_are_recovered() {
-        // Half-transparent pure red is still red.
-        let (_, color) = analyze(&solid([128, 0, 0, 128], 400));
-        assert_eq!(color, Some([255, 0, 0]));
-    }
-
-    #[test]
-    fn dominant_color_favors_the_saturated_mark_over_its_ground() {
-        // An orange mark covering a quarter of a white icon.
-        let mut samples = solid([255, 255, 255, 255], 300);
-        samples.extend(solid([255, 102, 0, 255], 100));
-        let [r, g, b] = analyze(&samples).1.unwrap();
-        assert!(r > 250 && g < 160 && b < 90, "got {r},{g},{b}");
+        // Half-transparent white is still white, so bright.
+        assert_eq!(
+            analyze(&solid([128, 128, 128, 128], 400)),
+            Luminance::Bright
+        );
     }
 
     #[test]
