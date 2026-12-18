@@ -477,6 +477,9 @@ pub fn install(window: &ViaductWindow) {
 fn filter_button(window: &ViaductWindow) -> gtk::Button {
     let circle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     circle.add_css_class("nnw-circled");
+    // Homogeneous, so the glyph gets the ring's whole width and sits in
+    // its middle rather than at its start.
+    circle.set_homogeneous(true);
     circle.set_halign(gtk::Align::Center);
     circle.set_valign(gtk::Align::Center);
     circle.append(&image(icons::FILTER));

@@ -418,11 +418,14 @@ windowcontrols.nnw-traffic:backdrop:not(:hover) > button {
 
 /* The read-articles filter: a funnel in a ring, filled while on. */
 .nnw-toolbar .nnw-circled {
-  min-width: 14px;
-  min-height: 14px;
+  min-width: 15px;
+  min-height: 15px;
   border: 1.25px solid var(--nnw-toolbar-icon);
   border-radius: 999px;
 }
+/* 11px, where the funnel's three bars land on whole pixel rows, in a
+ * 15px ring: 2px all round, so it sits dead center. The ring comes out
+ * the size of the mark-all-read circle beside it. */
 .nnw-toolbar .nnw-circled image { -gtk-icon-size: 11px; }
 .nnw-toolbar .nnw-circled.nnw-on { background-color: var(--nnw-toolbar-icon); }
 .nnw-toolbar .nnw-circled.nnw-on image { color: var(--nnw-capsule-glass); }
