@@ -310,7 +310,9 @@ async fn download(client: &Client, url: &str, max_bytes: usize) -> Option<Vec<u8
     }
 }
 
-pub(crate) fn cache_filename(url: &str) -> String {
+/// The file name an image is cached under on disk (in its kind's
+/// directory, e.g. `paths::image_cache_dir()`).
+pub fn cache_filename(url: &str) -> String {
     let mut h = Md5::new();
     h.update(url.as_bytes());
     format!("{:x}", h.finalize())

@@ -23,6 +23,10 @@
 //!
 //! Read articles are not dimmed: NetNewsWire marks them only by the
 //! missing dot.
+//!
+//! With thumbnails on ([`super::thumbnails`]), a small one sits at the
+//! right of the text, a large one under the text and icon; a row whose
+//! article has no usable image shows none.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -35,6 +39,7 @@ use gtk::subclass::prelude::*;
 use super::favicons::{self, Luminance};
 use super::icon_view::{self, IconView};
 use super::row_text::RowText;
+use super::thumbnails::{self, ThumbnailView};
 use crate::models::{Article, Author};
 use crate::network::ImageCache;
 use crate::ui::timeline::{ArticleNode, FeedNameMap};
@@ -58,6 +63,12 @@ mod imp {
         pub handlers: RefCell<Option<(ArticleNode, Vec<glib::SignalHandlerId>)>>,
         /// The shown icon's dominant color, for the sidebar glow.
         pub glow: std::cell::Cell<Option<[u8; 3]>>,
+        pub small: ThumbnailView,
+        pub large: ThumbnailView,
+        /// The article and mode a thumbnail is loading or showing for,
+        /// so a late image doesn't land on a rebound row.
+        pub thumbnail_for: RefCell<Option<(String, thumbnails::Mode)>>,
+        pub image_cache: RefCell<Option<Arc<ImageCache>>>,
     }
 
     impl Default for TimelineRow {
@@ -71,6 +82,10 @@ mod imp {
                 date: gtk::Label::default(),
                 handlers: RefCell::default(),
                 glow: std::cell::Cell::default(),
+                small: ThumbnailView::new(thumbnails::Mode::Small),
+                large: ThumbnailView::new(thumbnails::Mode::Large),
+                thumbnail_for: RefCell::default(),
+                image_cache: RefCell::default(),
             }
         }
     }
@@ -87,6 +102,10 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
             obj.add_css_class("nnw-timeline-row");
+            // The row's line, then the large thumbnail under it.
+            obj.set_orientation(gtk::Orientation::Vertical);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            obj.append(&line);
 
             // Dot and star share the leading column. The star (13 px) is
             // centred on the dot (8 px) and sits 4 px higher, as
@@ -100,12 +119,12 @@ mod imp {
             self.star.add_css_class("nnw-star");
             indicator.put(&self.dot, 0.0, 6.0);
             indicator.put(&self.star, -3.0, 2.0);
-            obj.append(&indicator);
+            line.append(&indicator);
 
             self.icon.set_valign(gtk::Align::Start);
             self.icon.set_margin_top(4);
             self.icon.set_margin_end(8);
-            obj.append(&self.icon);
+            line.append(&self.icon);
 
             // NSTextField insets its text 2pt from the text box.
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -124,7 +143,20 @@ mod imp {
             bottom.append(&self.byline);
             bottom.append(&self.date);
             column.append(&bottom);
-            obj.append(&column);
+            line.append(&column);
+
+            // Lined up with the title; the large one starts at the
+            // icon's left edge (the text's when there is no icon).
+            self.small.set_valign(gtk::Align::Start);
+            self.small.set_margin_start(thumbnails::SMALL_MARGIN);
+            line.append(&self.small);
+            self.large.set_margin_top(thumbnails::LARGE_MARGIN);
+            obj.append(&self.large);
+
+            ROWS.with_borrow_mut(|rows| {
+                rows.retain(|row| row.upgrade().is_some());
+                rows.push(obj.downgrade());
+            });
         }
     }
 
@@ -144,7 +176,78 @@ impl Default for TimelineRow {
     }
 }
 
+thread_local! {
+    /// Every row, to show or hide thumbnails when the setting changes.
+    static ROWS: RefCell<Vec<glib::WeakRef<TimelineRow>>> = RefCell::default();
+}
+
 impl TimelineRow {
+    /// Show the article's thumbnail as the setting asks, or none.
+    fn show_thumbnail(&self, article: &Article) {
+        let imp = self.imp();
+        for view in [&imp.small, &imp.large] {
+            view.set_texture(None);
+            view.set_visible(false);
+        }
+        imp.thumbnail_for.replace(None);
+        let Some(mode) = thumbnails::mode() else {
+            return;
+        };
+        let candidates = super::image_finder::candidates(article);
+        if thumbnails::url_for(&candidates).is_none() {
+            return;
+        }
+        let Some(cache) = imp.image_cache.borrow().clone() else {
+            return;
+        };
+        let view = match mode {
+            thumbnails::Mode::Small => imp.small.clone(),
+            thumbnails::Mode::Large => {
+                // The indicator column, plus the text's inset without an
+                // icon.
+                imp.large
+                    .set_margin_start(if imp.icon.get_visible() { 16 } else { 18 });
+                imp.large.clone()
+            }
+        };
+        view.set_visible(true);
+        let key = (article.article_id.clone(), mode);
+        imp.thumbnail_for.replace(Some(key.clone()));
+        let wanted = {
+            let (row, key) = (self.downgrade(), key.clone());
+            move || {
+                row.upgrade()
+                    .is_some_and(|row| row.imp().thumbnail_for.borrow().as_ref() == Some(&key))
+            }
+        };
+        let row = self.downgrade();
+        thumbnails::request(&cache, candidates, mode, wanted, move |texture| {
+            let Some(row) = row.upgrade() else {
+                return;
+            };
+            if row.imp().thumbnail_for.borrow().as_ref() != Some(&key) {
+                return;
+            }
+            match texture {
+                Some(texture) => view.set_texture(Some(&texture)),
+                None => view.set_visible(false),
+            }
+        });
+    }
+
+    /// The setting changed: show the bound article's thumbnail anew.
+    fn refresh_thumbnail(&self) {
+        let node = self
+            .imp()
+            .handlers
+            .borrow()
+            .as_ref()
+            .map(|(node, _)| node.clone());
+        if let Some(article) = node.and_then(|node| node.article()) {
+            self.show_thumbnail(&article);
+        }
+    }
+
     fn show_status(&self, read: bool, starred: bool) {
         let imp = self.imp();
         imp.dot.set_visible(!read && !starred);
@@ -259,6 +362,9 @@ impl TimelineRow {
             }
         }
 
+        imp.image_cache.replace(Some(view.image_cache.clone()));
+        self.show_thumbnail(&article);
+
         // The right-click menu finds the article by walking up from the
         // picked widget to the first one carrying this key (window.rs,
         // `pick_article_at`).
@@ -291,6 +397,15 @@ pub fn factory(
     feed_names: FeedNameMap,
     image_cache: Arc<ImageCache>,
 ) -> gtk::SignalListItemFactory {
+    if let Some(settings) = crate::preferences::settings() {
+        settings.connect_changed(Some(super::keys::TIMELINE_THUMBNAILS), |_, _| {
+            let rows: Vec<_> =
+                ROWS.with_borrow(|rows| rows.iter().filter_map(|r| r.upgrade()).collect());
+            for row in rows {
+                row.refresh_thumbnail();
+            }
+        });
+    }
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");

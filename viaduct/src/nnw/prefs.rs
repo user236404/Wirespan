@@ -22,6 +22,9 @@ const APPEARANCES: &[(&str, &str)] = &[
 /// `(nick, label)` pairs for the window-buttons row.
 const WINDOW_BUTTONS: &[(&str, &str)] = &[("mac", "Mac style"), ("desktop", "Desktop")];
 
+/// `(nick, label)` pairs for the thumbnails row, as NetNewsWire names them.
+const THUMBNAILS: &[(&str, &str)] = &[("none", "None"), ("small", "Small"), ("large", "Large")];
+
 /// The Style row: Viaduct's own design or this one.
 pub fn appearance_row(settings: &gio::Settings) -> gtk::ListBoxRow {
     enum_row(
@@ -53,11 +56,12 @@ pub fn group(settings: &gio::Settings) -> rows::Group {
         "Sidebar glow",
         "Tint the sidebar's edge with the colors of the timeline beside it.",
     ));
-    group.add(&switch_row(
+    group.add(&enum_row(
         settings,
         keys::TIMELINE_THUMBNAILS,
-        "Article thumbnails",
-        "Show each article's lead image in the timeline.",
+        "Thumbnails",
+        "Each article's image in the timeline: small at the right of the text, or large under it.",
+        THUMBNAILS,
     ));
 
     let widget = group.widget().clone();
@@ -160,7 +164,7 @@ mod tests {
         assert_eq!(settings.string(keys::APPEARANCE), "viaduct");
         assert_eq!(settings.string(keys::WINDOW_BUTTONS), "mac");
         assert!(settings.boolean(keys::SIDEBAR_GLOW));
-        assert!(!settings.boolean(keys::TIMELINE_THUMBNAILS));
+        assert_eq!(settings.string(keys::TIMELINE_THUMBNAILS), "none");
     }
 
     #[gtk::test]

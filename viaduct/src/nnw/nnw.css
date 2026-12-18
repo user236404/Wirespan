@@ -174,6 +174,15 @@ nnw-row-text > label.nnw-summary { color: var(--nnw-label-secondary); }
 nnw-icon { border-radius: 4px; }
 nnw-icon.nnw-icon-backdrop { background-color: var(--nnw-icon-bg); }
 
+/* Thumbnails (nnw/thumbnails.rs): the placeholder fill
+ * (thumbnailPlaceholder, tertiarySystemFill like the icon backdrop)
+ * shows until the image arrives. */
+nnw-thumbnail {
+  border-radius: 4px;
+  background-color: var(--nnw-icon-bg);
+}
+nnw-thumbnail.nnw-loaded { background-color: transparent; }
+
 /* ---- Selection ------------------------------------------------------- */
 
 /* A fill, no leading edge: the accent while the list has keyboard focus,

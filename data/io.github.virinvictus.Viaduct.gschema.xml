@@ -49,6 +49,12 @@
     <value nick="desktop" value="1"/>
   </enum>
 
+  <enum id="io.github.virinvictus.Viaduct.TimelineThumbnails">
+    <value nick="none" value="0"/>
+    <value nick="small" value="1"/>
+    <value nick="large" value="2"/>
+  </enum>
+
   <schema id="io.github.virinvictus.Viaduct" path="/io/github/virinvictus/Viaduct/">
     <key name="color-scheme" enum="io.github.virinvictus.Viaduct.ColorScheme">
       <default>"default"</default>
@@ -294,12 +300,14 @@
       </description>
     </key>
 
-    <key name="timeline-thumbnails" type="b">
-      <default>false</default>
+    <key name="timeline-thumbnails" enum="io.github.virinvictus.Viaduct.TimelineThumbnails">
+      <default>"none"</default>
       <summary>Article thumbnails in the NetNewsWire appearance</summary>
       <description>
-        Shows each article's lead image as a thumbnail on the right of its
-        timeline row. Images load through the size-capped image cache.
+        As NetNewsWire's Timeline setting: "small" shows each article's
+        image as a square on the right of its timeline row, "large" under
+        the text across the row. Images load through the size-capped
+        image cache.
       </description>
     </key>
 

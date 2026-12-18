@@ -32,6 +32,9 @@
 //!   `ui/article_renderer.rs::THEMES` with a `default` schema nick, which
 //!   `ui/preferences_dialog.rs` maps like the others).
 //!
+//! * `viaduct-core/src/network/cache.rs::cache_filename`, made `pub` so
+//!   [`thumbnails`] can read Viaduct's image disk cache directly.
+//!
 //! [`toolbar`] and [`statusbar`] also rearrange Viaduct's own widgets
 //! (found by their template ids) rather than replace them, and use
 //! `ui/sidebar_view.rs::display_name_for_feed`, made `pub(crate)` for
@@ -41,12 +44,14 @@ pub mod favicons;
 pub mod glow;
 pub mod icon_view;
 pub mod icons;
+pub mod image_finder;
 pub mod palette;
 pub mod prefs;
 pub mod row_text;
 pub mod sidebar;
 pub mod statusbar;
 pub mod style;
+pub mod thumbnails;
 pub mod timeline;
 pub mod toolbar;
 
