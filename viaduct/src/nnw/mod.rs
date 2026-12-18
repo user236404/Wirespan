@@ -151,13 +151,20 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
 /// of the selection (which report no changed rows) don't count.
 fn clear_article_with_sidebar(window: &crate::ui::window::ViaductWindow) {
     let article = window.imp().article_pane.get().downgrade();
+    let sidebar = window.imp().sidebar_view.get().downgrade();
     window
         .imp()
         .sidebar_view
         .get()
         .selection()
         .connect_selection_changed(move |_, _, n_items| {
+            // A tree rebuild (rename, move, a new Smart Feed) puts the
+            // selection back on the same row; the reader is still there.
+            let restoring = sidebar
+                .upgrade()
+                .is_some_and(|s| s.is_restoring_selection());
             if n_items > 0
+                && !restoring
                 && let Some(article) = article.upgrade()
             {
                 article.clear();
