@@ -216,6 +216,9 @@ impl ViaductWindow {
             .bootstrap(window.image_cache());
         window.wire_models();
         crate::ui::actions::install(&window, app);
+        if crate::nnw::layout_enabled() {
+            crate::nnw::install(&window);
+        }
 
         // Clean shutdown for the v1.7.1 right-click popovers. The
         // popovers are parented to the list views via `set_parent` in

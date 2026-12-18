@@ -1,0 +1,101 @@
+// Copyright (c) 2002-2026 Brent Simmons, Ranchero Software
+// Copyright (c) 2026 Viaduct contributors
+// Licensed under the MIT License. See LICENSE in the project root for details.
+
+//! The "NetNewsWire (macOS)" appearance: a second, selectable look that
+//! follows NetNewsWire 7 on macOS 26 (Tahoe), next to Viaduct's own
+//! Kanagawa design, which it leaves untouched.
+//!
+//! Measurements come from NetNewsWire's source in `.netnewswire/Mac/`
+//! (cell layouts, the status bar, the colorsets); the overall Tahoe look
+//! comes from reference screenshots. No Apple asset is used: Inter stands
+//! in for SF Pro and an openly licensed icon set for SF Symbols.
+//!
+//! Everything lives in this module. Shared code calls in through a few
+//! hooks, each a single line:
+//!
+//! * `theme.rs::apply` → [`style::apply`] and [`palette::palette`]
+//!   (colors; live).
+//! * `theme.rs::install_stylesheet` → [`connect_appearance_changed`].
+//! * `preferences.rs::update_fonts` → [`ui_font_fallback`] (Inter; live).
+//! * `ui/window.rs::ViaductWindow::new` → [`install`] (layout; at startup).
+//! * `ui/preferences_dialog.rs::present` → [`prefs`].
+
+pub mod palette;
+pub mod prefs;
+pub mod style;
+
+use gtk::prelude::*;
+use gtk::subclass::prelude::ObjectSubclassIsExt;
+
+/// GSettings keys this appearance adds (schema:
+/// `data/io.github.virinvictus.Viaduct.gschema.xml`).
+pub mod keys {
+    pub const APPEARANCE: &str = "appearance";
+    pub const WINDOW_BUTTONS: &str = "window-buttons";
+    pub const SIDEBAR_GLOW: &str = "sidebar-glow";
+    pub const TIMELINE_THUMBNAILS: &str = "timeline-thumbnails";
+}
+
+/// The `appearance` nick that selects this look.
+pub const APPEARANCE_NNW: &str = "netnewswire";
+
+/// The family that stands in for SF Pro. Bundled (`fonts.rs`).
+pub const UI_FONT: &str = "Inter";
+
+/// Whether the appearance setting selects this look right now. Colors and
+/// the stylesheet follow this live.
+pub fn enabled() -> bool {
+    crate::preferences::settings()
+        .map(|s| s.string(keys::APPEARANCE) == APPEARANCE_NNW)
+        .unwrap_or(false)
+}
+
+/// Whether this look's window layout is in effect: [`enabled`] as it was
+/// when the main window was built. The layout changes only on restart, so
+/// every layout hook asks this rather than [`enabled`].
+pub fn layout_enabled() -> bool {
+    use std::cell::OnceCell;
+    thread_local! {
+        static AT_START: OnceCell<bool> = const { OnceCell::new() };
+    }
+    AT_START.with(|cell| *cell.get_or_init(enabled))
+}
+
+/// The UI font family: the user's own choice when they made one, Inter
+/// when this look is on and they didn't, otherwise unchanged (empty means
+/// the system font).
+pub fn ui_font_fallback(configured: String) -> String {
+    if configured.is_empty() && enabled() {
+        UI_FONT.to_owned()
+    } else {
+        configured
+    }
+}
+
+/// Run `f` whenever the appearance setting changes.
+pub fn connect_appearance_changed<F: Fn() + 'static>(f: F) {
+    if let Some(settings) = crate::preferences::settings() {
+        settings.connect_changed(Some(keys::APPEARANCE), move |_, _| f());
+    }
+}
+
+/// Apply this look's layout to the main window. Called once, from
+/// `ViaductWindow::new`, only when [`layout_enabled`].
+pub fn install(window: &crate::ui::window::ViaductWindow) {
+    let imp = window.imp();
+    window.add_css_class("nnw");
+    imp.sidebar_view.get().add_css_class("nnw-sidebar");
+    imp.timeline_view.get().add_css_class("nnw-timeline");
+    imp.article_pane.get().add_css_class("nnw-article");
+
+    // The status bar's spacing moves from widget margins to CSS padding,
+    // so its background reaches the window edges.
+    if let Some(status_bar) = imp.refresh_progress_label.get().parent() {
+        status_bar.add_css_class("nnw-statusbar");
+        status_bar.set_margin_start(0);
+        status_bar.set_margin_end(0);
+        status_bar.set_margin_top(0);
+        status_bar.set_margin_bottom(0);
+    }
+}

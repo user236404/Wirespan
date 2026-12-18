@@ -46,6 +46,8 @@ pub fn present(parent: &ViaductWindow) {
     let notifications = rows::group(Some("Notifications"), None);
     let playback = rows::group(Some("Video playback"), None);
 
+    let nnw_appearance = crate::nnw::prefs::group(&settings);
+    appearance.add(&crate::nnw::prefs::appearance_row(&settings));
     appearance.add(&color_scheme_row(&settings));
     appearance.add(&article_theme_row(&settings));
     appearance.add(&unread_count_display_row(&settings));
@@ -84,7 +86,14 @@ pub fn present(parent: &ViaductWindow) {
         .margin_start(24)
         .margin_end(24)
         .build();
-    for group in [&appearance, &typography, &sync, &notifications, &playback] {
+    for group in [
+        &appearance,
+        &nnw_appearance,
+        &typography,
+        &sync,
+        &notifications,
+        &playback,
+    ] {
         content.append(group.widget());
     }
 

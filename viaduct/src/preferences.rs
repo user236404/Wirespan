@@ -173,7 +173,11 @@ pub fn apply_fonts(settings: &gio::Settings) {
     );
 
     update_fonts(settings, &provider);
-    for key in [keys::FONT_UI, keys::FONT_MONOSPACE] {
+    for key in [
+        keys::FONT_UI,
+        keys::FONT_MONOSPACE,
+        crate::nnw::keys::APPEARANCE,
+    ] {
         settings.connect_changed(
             Some(key),
             glib::clone!(
@@ -188,7 +192,7 @@ pub fn apply_fonts(settings: &gio::Settings) {
 fn update_fonts(settings: &gio::Settings, provider: &gtk::CssProvider) {
     let mut css = String::new();
 
-    let ui = font_ui(settings);
+    let ui = crate::nnw::ui_font_fallback(font_ui(settings));
     if !ui.is_empty() {
         // `window` is GTK's root selector for application widgets; the
         // rule cascades to every label/entry/button inside. Specifying

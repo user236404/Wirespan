@@ -1,0 +1,173 @@
+/* NetNewsWire (macOS) appearance.
+ *
+ * Installed at USER + 3 over vir-gtk's base sheet and Viaduct's APP_SHEET,
+ * both of which stay underneath with this appearance's palette. Sizes are
+ * NetNewsWire's points written as CSS px. Colors are the --nnw-* custom
+ * properties from palette.rs, or the palette's own --c-* slots. The
+ * font family is never set here (preferences.rs supplies Inter).
+ *
+ * Main-window rules are scoped to the classes nnw::install() adds:
+ * window.nnw, .nnw-sidebar, .nnw-timeline, .nnw-article, .nnw-statusbar.
+ * Unscoped rules (menus, tooltips, entries) shape every window. */
+
+/* ---- Window and panes ------------------------------------------------ */
+
+window.nnw {
+  font-size: 13px;
+  background-color: var(--nnw-sidebar-bg);
+}
+
+.nnw-sidebar { background-color: var(--nnw-sidebar-bg); }
+.nnw-timeline { background-color: var(--nnw-timeline-bg); }
+.nnw-article { background-color: var(--nnw-article-bg); }
+
+.nnw-sidebar listview,
+.nnw-timeline listview,
+.nnw-sidebar scrolledwindow,
+.nnw-timeline scrolledwindow {
+  background-color: transparent;
+}
+
+/* Tahoe draws no toolbar backgrounds or separators: each pane's toolbar
+ * is the pane's own surface. */
+.nnw-sidebar headerbar,
+.nnw-timeline headerbar,
+.nnw-article headerbar {
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  border-bottom: none;
+  color: var(--nnw-label);
+}
+
+window.nnw paned > separator {
+  background-color: var(--nnw-separator);
+  background-image: none;
+  min-width: 1px;
+  min-height: 1px;
+}
+
+/* ---- Sidebar --------------------------------------------------------- */
+
+/* SidebarCellAppearance: 13pt text at the medium (default) size. */
+.nnw-sidebar listview {
+  font-size: 13px;
+  color: var(--nnw-label-sidebar);
+}
+.nnw-sidebar listview label { color: var(--nnw-label-sidebar); }
+
+/* Section headers ("Smart Feeds", the account): small, semibold, gray. */
+.nnw-sidebar .viaduct-sidebar-heading {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--nnw-section);
+}
+
+/* UnreadCountView on macOS 26: no badge, 13pt regular tabular digits in
+ * the secondary label color (white when selected, below). */
+.nnw-sidebar .viaduct-unread-badge {
+  background-color: transparent;
+  border-radius: 0;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 400;
+  font-feature-settings: "tnum";
+  color: var(--nnw-count);
+}
+
+/* ---- Timeline -------------------------------------------------------- */
+
+/* TimelineCellAppearance at the medium text size: 14pt title and text. */
+.nnw-timeline listview {
+  font-size: 14px;
+  color: var(--nnw-label);
+}
+.nnw-timeline listview label { color: var(--nnw-label); }
+.nnw-timeline listview label.dim-label { color: var(--nnw-label-secondary); }
+/* NetNewsWire marks unread with the dot, not by dimming read rows. */
+.nnw-timeline .viaduct-row-read { opacity: 1; }
+
+/* ---- Selection ------------------------------------------------------- */
+
+/* A fill, no leading edge: the accent while the list has keyboard focus,
+ * gray without it. No hover highlight, as in AppKit tables. */
+.nnw-sidebar listview > row:hover,
+.nnw-timeline listview > row:hover {
+  background-color: transparent;
+}
+.nnw-sidebar listview > row:selected,
+.nnw-timeline listview > row:selected {
+  background-color: var(--nnw-selection-unfocused);
+  box-shadow: none;
+}
+.nnw-timeline listview:focus-within > row:selected {
+  background-color: var(--nnw-selection);
+}
+.nnw-sidebar listview:focus-within > row:selected {
+  background-color: var(--nnw-selection-sidebar);
+}
+.nnw-sidebar listview > row:selected label { color: var(--nnw-label-sidebar); }
+.nnw-sidebar listview > row:selected .viaduct-unread-badge { color: var(--nnw-count); }
+.nnw-timeline listview > row:selected label { color: var(--nnw-label); }
+.nnw-timeline listview > row:selected label.dim-label { color: var(--nnw-label-secondary); }
+.nnw-sidebar listview:focus-within > row:selected label,
+.nnw-sidebar listview:focus-within > row:selected .viaduct-unread-badge,
+.nnw-timeline listview:focus-within > row:selected label,
+.nnw-timeline listview:focus-within > row:selected label.dim-label {
+  color: var(--nnw-on-selection);
+}
+
+/* ---- Status bar (MainWindowStatusBarView) ---------------------------- */
+
+/* 32pt including the 1pt top line; 15pt leading and 20pt trailing
+ * margins; a light gradient from 0.97 to 0.95 white, flat 0.18 in dark. */
+.nnw-statusbar {
+  min-height: 31px;
+  padding: 0 20px 0 15px;
+  border-top: 1px solid var(--nnw-status-line);
+  background-color: var(--nnw-status-bottom);
+  background-image: linear-gradient(to bottom, var(--nnw-status-top), var(--nnw-status-bottom));
+}
+.nnw-statusbar label {
+  font-size: 12px;
+  color: var(--nnw-label);
+}
+
+/* ---- Every window ---------------------------------------------------- */
+
+popover > contents {
+  border-radius: 10px;
+  border-color: var(--nnw-glass-border);
+  box-shadow: 0 6px 20px var(--nnw-glass-shadow);
+  padding: 5px;
+}
+popover.menu modelbutton {
+  border-radius: 5px;
+  padding: 3px 10px;
+}
+popover.menu modelbutton:hover {
+  background-color: var(--nnw-accent);
+  color: var(--nnw-on-selection);
+}
+tooltip,
+tooltip.background {
+  border-radius: 6px;
+}
+button,
+entry,
+spinbutton,
+dropdown > button {
+  border-radius: 6px;
+}
+button.circular { border-radius: 999px; }
+list.boxed-list,
+.card,
+.toast {
+  border-radius: 10px;
+}
+scrollbar slider {
+  border-radius: 999px;
+  min-width: 7px;
+  min-height: 7px;
+}

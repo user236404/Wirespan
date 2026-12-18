@@ -99,10 +99,13 @@ fn global_owner() -> gtk::Settings {
 pub fn install_stylesheet() {
     apply();
     connect_dark_changed(&global_owner(), |_| apply());
+    crate::nnw::connect_appearance_changed(apply);
 }
 
 fn apply() {
-    let palette = if is_dark() {
+    let palette = if crate::nnw::enabled() {
+        crate::nnw::palette::palette(is_dark())
+    } else if is_dark() {
         vir_gtk::theme::Palette::dragon()
     } else {
         vir_gtk::theme::Palette::lotus()
@@ -114,4 +117,5 @@ fn apply() {
     );
     vir_gtk::theme::install_stylesheet(&crate_tier);
     vir_gtk::theme::install_app_stylesheet(APP_SHEET);
+    crate::nnw::style::apply(is_dark());
 }

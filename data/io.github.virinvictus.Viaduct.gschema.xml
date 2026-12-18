@@ -38,6 +38,16 @@
     <value nick="hidden" value="2"/>
   </enum>
 
+  <enum id="io.github.virinvictus.Viaduct.Appearance">
+    <value nick="viaduct" value="0"/>
+    <value nick="netnewswire" value="1"/>
+  </enum>
+
+  <enum id="io.github.virinvictus.Viaduct.WindowButtons">
+    <value nick="mac" value="0"/>
+    <value nick="desktop" value="1"/>
+  </enum>
+
   <schema id="io.github.virinvictus.Viaduct" path="/io/github/virinvictus/Viaduct/">
     <key name="color-scheme" enum="io.github.virinvictus.Viaduct.ColorScheme">
       <default>"default"</default>
@@ -247,6 +257,46 @@
         scheme. The selected theme's accent color also propagates across
         the GTK chrome (sidebar selection, focus rings, switches) so the
         entire window visually echoes the reading pane.
+      </description>
+    </key>
+
+    <key name="appearance" enum="io.github.virinvictus.Viaduct.Appearance">
+      <default>"viaduct"</default>
+      <summary>Window appearance</summary>
+      <description>
+        "viaduct" is Viaduct's own Kanagawa design. "netnewswire" follows
+        NetNewsWire 7 on macOS (toolbar capsules, timeline unread dots,
+        status bar). Colors switch immediately; the window layout switches
+        the next time viaduct starts.
+      </description>
+    </key>
+
+    <key name="window-buttons" enum="io.github.virinvictus.Viaduct.WindowButtons">
+      <default>"mac"</default>
+      <summary>Window buttons in the NetNewsWire appearance</summary>
+      <description>
+        "mac" draws the close, minimize and maximize buttons as red, yellow
+        and green circles on the left. "desktop" keeps the desktop's own
+        button style and layout (gtk-decoration-layout). Either way they
+        are GTK's own window controls, handled by the compositor.
+      </description>
+    </key>
+
+    <key name="sidebar-glow" type="b">
+      <default>true</default>
+      <summary>Sidebar glow in the NetNewsWire appearance</summary>
+      <description>
+        Tints the sidebar's right edge with the colors of the timeline rows
+        beside it (favicons, the selection), like macOS 26's glass sidebar.
+      </description>
+    </key>
+
+    <key name="timeline-thumbnails" type="b">
+      <default>false</default>
+      <summary>Article thumbnails in the NetNewsWire appearance</summary>
+      <description>
+        Shows each article's lead image as a thumbnail on the right of its
+        timeline row. Images load through the size-capped image cache.
       </description>
     </key>
 
