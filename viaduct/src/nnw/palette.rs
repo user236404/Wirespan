@@ -157,6 +157,24 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
         "rgba(0, 0, 0, 0.10)",
         "rgba(255, 255, 255, 0.065)",
     ),
+    // The window's edge: a hairline rim (dark in light mode, a faint light
+    // one in dark mode, as Tahoe draws it) and the soft drop shadow of an
+    // active window, lighter while another window has the focus.
+    (
+        "window-rim",
+        "rgba(0, 0, 0, 0.14)",
+        "rgba(255, 255, 255, 0.14)",
+    ),
+    (
+        "window-shadow",
+        "rgba(0, 0, 0, 0.32)",
+        "rgba(0, 0, 0, 0.55)",
+    ),
+    (
+        "window-shadow-backdrop",
+        "rgba(0, 0, 0, 0.16)",
+        "rgba(0, 0, 0, 0.35)",
+    ),
     // Mac-style window buttons, measured from the reference screenshots:
     // each light runs a shade paler toward the bottom, with a hairline
     // rim (darker in light mode, lighter in dark); a window in the

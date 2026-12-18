@@ -17,6 +17,31 @@ window.nnw {
   background-color: var(--nnw-sidebar-bg);
 }
 
+/* Tahoe windows have 16pt corners (measured: a 32 px radius at 2x) and
+ * a soft shadow, where vir-gtk's base sheet squares every window. Square
+ * and flat again where the window meets the screen's edges, or without a
+ * compositor. */
+window.nnw.csd {
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--nnw-window-rim),
+              0 12px 40px 2px var(--nnw-window-shadow);
+}
+window.nnw.csd:backdrop {
+  box-shadow: 0 0 0 1px var(--nnw-window-rim),
+              0 6px 22px 0 var(--nnw-window-shadow-backdrop);
+}
+window.nnw.csd.maximized,
+window.nnw.csd.fullscreen,
+window.nnw.csd.tiled,
+window.nnw.csd.tiled-top,
+window.nnw.csd.tiled-left,
+window.nnw.csd.tiled-right,
+window.nnw.csd.tiled-bottom,
+window.nnw.solid-csd {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .nnw-sidebar { background-color: var(--nnw-sidebar-bg); }
 .nnw-timeline { background-color: var(--nnw-timeline-bg); }
 .nnw-article { background-color: var(--nnw-article-bg); }
