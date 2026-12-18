@@ -140,4 +140,21 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
         &imp.timeline_view.get().list_view(),
         imp.article_pane.get().upcast_ref(),
     );
+    empty_states(window);
+}
+
+/// NetNewsWire's empty timeline: it shows nothing (no feed selected, or
+/// a search with no results), where Viaduct shows an icon, a title and
+/// advice. The empty article pane keeps Viaduct's "No article selected"
+/// prompt, which the user prefers to NetNewsWire's bare "No selection".
+fn empty_states(window: &crate::ui::window::ViaductWindow) {
+    let timeline = window
+        .imp()
+        .timeline_view
+        .get()
+        .imp()
+        .timeline_empty_status
+        .get();
+    timeline.set_opacity(0.0);
+    timeline.set_can_target(false);
 }
