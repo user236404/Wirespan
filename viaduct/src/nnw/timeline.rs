@@ -497,6 +497,94 @@ fn uses_12_hour_clock() -> bool {
     TWELVE.with(|t| *t)
 }
 
+/// Keep the timeline's selection in its focused (blue) colors while you
+/// move through articles with the keyboard. NetNewsWire keeps the focus in
+/// the timeline then; Viaduct hands it to the article (so Space pages the
+/// article), which would gray the selection at every arrow key.
+///
+/// The list gets `nnw-reading` while the focus is in it, or in the article
+/// pane when it got there by keyboard. Clicking into the article grays the
+/// selection, as in NetNewsWire, until the selection next changes; focus
+/// anywhere else (the sidebar, the search field) grays it too.
+pub fn follow_reading_focus(
+    window: &impl IsA<gtk::Window>,
+    list: &gtk::ListView,
+    article: &gtk::Widget,
+) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let clicked = Rc::new(Cell::new(false));
+    let window = window.upcast_ref::<gtk::Window>();
+    let follow: Rc<dyn Fn()> = {
+        let window = window.downgrade();
+        let list = list.downgrade();
+        let article = article.downgrade();
+        let clicked = clicked.clone();
+        Rc::new(move || {
+            let (Some(window), Some(list), Some(article)) =
+                (window.upgrade(), list.upgrade(), article.upgrade())
+            else {
+                return;
+            };
+            let within = |focus: &gtk::Widget, widget: &gtk::Widget| {
+                focus == widget || focus.is_ancestor(widget)
+            };
+            let focus = GtkWindowExt::focus(&window);
+            if focus
+                .as_ref()
+                .is_some_and(|focus| within(focus, list.upcast_ref()))
+            {
+                clicked.set(false);
+            }
+            let reading = focus.is_some_and(|focus| {
+                within(&focus, list.upcast_ref()) || (!clicked.get() && within(&focus, &article))
+            });
+            if reading {
+                list.add_css_class("nnw-reading");
+            } else {
+                list.remove_css_class("nnw-reading");
+            }
+        })
+    };
+
+    // A press inside the article pane, seen before the web view takes it.
+    let press = gtk::GestureClick::new();
+    press.set_button(0);
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.connect_pressed({
+        let clicked = clicked.clone();
+        let follow = follow.clone();
+        move |_, _, _, _| {
+            clicked.set(true);
+            follow();
+        }
+    });
+    article.add_controller(press);
+
+    // A new selection (arrow keys, j/k, next unread) is keyboard reading
+    // again. The selection model may be set after this runs.
+    let watch_selection = {
+        let clicked = clicked.clone();
+        let follow = follow.clone();
+        move |list: &gtk::ListView| {
+            if let Some(model) = list.model() {
+                let clicked = clicked.clone();
+                let follow = follow.clone();
+                model.connect_selection_changed(move |_, _, _| {
+                    clicked.set(false);
+                    follow();
+                });
+            }
+        }
+    };
+    watch_selection(list);
+    list.connect_model_notify(move |list| watch_selection(list));
+
+    follow();
+    window.connect_focus_widget_notify(move |_| follow());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

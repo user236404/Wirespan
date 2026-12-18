@@ -220,7 +220,7 @@ nnw-thumbnail.nnw-loaded { background-color: transparent; }
   background-color: var(--nnw-selection-unfocused);
   box-shadow: none;
 }
-.nnw-timeline listview:focus-within > row:selected {
+.nnw-timeline listview.nnw-reading > row:selected {
   background-color: var(--nnw-selection);
 }
 .nnw-sidebar listview > row:selected {
@@ -240,19 +240,21 @@ nnw-thumbnail.nnw-loaded { background-color: transparent; }
 }
 /* A focused timeline selection turns the title white and the rest of the
  * text, the dot and the star translucent white (AppKit's emphasized
- * background style). */
-.nnw-timeline listview:focus-within > row:selected label.nnw-title {
+ * background style). "Focused" is `nnw-reading` (timeline.rs,
+ * follow_reading_focus): the focus is in the timeline, or in the article
+ * after keyboard navigation. */
+.nnw-timeline listview.nnw-reading > row:selected label.nnw-title {
   color: var(--nnw-on-selection);
 }
-.nnw-timeline listview:focus-within > row:selected label.nnw-summary,
-.nnw-timeline listview:focus-within > row:selected label.nnw-byline,
-.nnw-timeline listview:focus-within > row:selected label.nnw-date {
+.nnw-timeline listview.nnw-reading > row:selected label.nnw-summary,
+.nnw-timeline listview.nnw-reading > row:selected label.nnw-byline,
+.nnw-timeline listview.nnw-reading > row:selected label.nnw-date {
   color: var(--nnw-on-selection-secondary);
 }
-.nnw-timeline listview:focus-within > row:selected .nnw-unread-dot {
+.nnw-timeline listview.nnw-reading > row:selected .nnw-unread-dot {
   background-color: var(--nnw-on-selection);
 }
-.nnw-timeline listview:focus-within > row:selected .nnw-star {
+.nnw-timeline listview.nnw-reading > row:selected .nnw-star {
   color: var(--nnw-on-selection);
 }
 

@@ -135,4 +135,9 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
         &imp.sidebar_view.get(),
         &imp.timeline_view.get().list_view(),
     );
+    timeline::follow_reading_focus(
+        window,
+        &imp.timeline_view.get().list_view(),
+        imp.article_pane.get().upcast_ref(),
+    );
 }
