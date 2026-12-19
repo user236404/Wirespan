@@ -14,29 +14,23 @@
 use viaduct_core::error::Result;
 use viaduct_core::paths::fonts_dir;
 
+/// Inter and Source Serif 4, which the NetNewsWire (macOS) appearance's
+/// article pane also loads straight from the binary (`nnw/article.rs`),
+/// so it never depends on what the desktop has installed.
+pub const INTER_REGULAR: &[u8] = include_bytes!("../../data/fonts/Inter-Regular.ttf");
+pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../../data/fonts/Inter-SemiBold.ttf");
+pub const INTER_BOLD: &[u8] = include_bytes!("../../data/fonts/Inter-Bold.ttf");
+pub const SOURCE_SERIF_REGULAR: &[u8] = include_bytes!("../../data/fonts/SourceSerif4-Regular.ttf");
+pub const SOURCE_SERIF_BOLD: &[u8] = include_bytes!("../../data/fonts/SourceSerif4-Bold.ttf");
+
 pub fn install_bundled() -> Result<()> {
     let target_dir = fonts_dir()?;
     let fonts = [
-        (
-            "Inter-Regular.ttf",
-            include_bytes!("../../data/fonts/Inter-Regular.ttf").as_slice(),
-        ),
-        (
-            "Inter-SemiBold.ttf",
-            include_bytes!("../../data/fonts/Inter-SemiBold.ttf").as_slice(),
-        ),
-        (
-            "Inter-Bold.ttf",
-            include_bytes!("../../data/fonts/Inter-Bold.ttf").as_slice(),
-        ),
-        (
-            "SourceSerif4-Regular.ttf",
-            include_bytes!("../../data/fonts/SourceSerif4-Regular.ttf").as_slice(),
-        ),
-        (
-            "SourceSerif4-Bold.ttf",
-            include_bytes!("../../data/fonts/SourceSerif4-Bold.ttf").as_slice(),
-        ),
+        ("Inter-Regular.ttf", INTER_REGULAR),
+        ("Inter-SemiBold.ttf", INTER_SEMIBOLD),
+        ("Inter-Bold.ttf", INTER_BOLD),
+        ("SourceSerif4-Regular.ttf", SOURCE_SERIF_REGULAR),
+        ("SourceSerif4-Bold.ttf", SOURCE_SERIF_BOLD),
         (
             "JetBrainsMono-Regular.ttf",
             include_bytes!("../../data/fonts/JetBrainsMono-Regular.ttf").as_slice(),

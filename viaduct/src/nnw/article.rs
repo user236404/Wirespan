@@ -9,8 +9,8 @@
 //! The theme stylesheets are NetNewsWire's, unchanged. They name Mac
 //! fonts (Charter, Avenir, Verdana, Georgia and the system font), which a
 //! Linux desktop rarely has, so every theme fell back to the same sans
-//! serif. `article-fonts.css` maps those names to the Mac font where this
-//! computer has it and to a free stand-in otherwise; a theme's
+//! serif. `article-fonts.css` maps those names to free stand-ins served
+//! from the binary, never to whatever the desktop has; a theme's
 //! `linux_fonts` sheet maps its Mac system-font keywords. NetNewsWire
 //! sets the text size with a class on the article body (`mediumText` by
 //! default), which each theme sizes itself (16 to 24 px); Viaduct's text
@@ -41,7 +41,7 @@ macro_rules! font {
 }
 
 /// The stand-ins `article-fonts.css` serves. Licenses beside each family
-/// in `data/fonts/`.
+/// in `data/fonts/` (Inter and Source Serif 4: ATTRIBUTIONS.md).
 pub const FONTS: &[BundledFont] = &[
     font!(
         "charis",
@@ -101,6 +101,50 @@ pub const FONTS: &[BundledFont] = &[
         "modeseven/ModeSeven.ttf",
         "font/ttf"
     ),
+    font!(
+        "dejavu",
+        "mono",
+        "dejavu/DejaVuSansMono.woff2",
+        "font/woff2"
+    ),
+    font!(
+        "dejavu",
+        "monobold",
+        "dejavu/DejaVuSansMono-Bold.woff2",
+        "font/woff2"
+    ),
+    // Installed with Viaduct too (`fonts.rs`), but served from the binary
+    // so the article pane never depends on what the desktop has.
+    BundledFont {
+        family: "inter",
+        variant: "regular",
+        bytes: crate::fonts::INTER_REGULAR,
+        mime: "font/ttf",
+    },
+    BundledFont {
+        family: "inter",
+        variant: "semibold",
+        bytes: crate::fonts::INTER_SEMIBOLD,
+        mime: "font/ttf",
+    },
+    BundledFont {
+        family: "inter",
+        variant: "bold",
+        bytes: crate::fonts::INTER_BOLD,
+        mime: "font/ttf",
+    },
+    BundledFont {
+        family: "sourceserif",
+        variant: "regular",
+        bytes: crate::fonts::SOURCE_SERIF_REGULAR,
+        mime: "font/ttf",
+    },
+    BundledFont {
+        family: "sourceserif",
+        variant: "bold",
+        bytes: crate::fonts::SOURCE_SERIF_BOLD,
+        mime: "font/ttf",
+    },
 ];
 
 /// The bytes and type of `viaduct-font://<family>/<variant>`, if it is
@@ -255,6 +299,21 @@ mod tests {
     }
 
     #[test]
+    fn no_font_is_looked_up_on_the_desktop() {
+        // A local() lookup by name can return an unrelated font, such as
+        // a symbol font that draws Latin text as Greek letters.
+        assert!(!FONT_FACES.contains("local(\""));
+        for theme in THEMES {
+            for sheet in [theme.linux_fonts, theme.dark_overlay]
+                .into_iter()
+                .flatten()
+            {
+                assert!(!sheet.contains("local(\""), "{}", theme.id);
+            }
+        }
+    }
+
+    #[test]
     fn defaults_leave_the_theme_as_it_is() {
         let css = theme_css(&theme_by_id("sepia"), 1.0, 1.5);
         assert!(!css.contains("!important"));
@@ -270,6 +329,7 @@ mod tests {
 
     #[test]
     fn every_bundled_font_is_served() {
+        assert!(font("dejavu", "mono").is_some());
         for family in ["charis", "lato", "dejavu"] {
             for variant in ["regular", "bold", "italic", "bolditalic"] {
                 let (bytes, mime) = font(family, variant).expect("bundled");

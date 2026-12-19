@@ -1,9 +1,10 @@
 /*
  * NetNewsWire's article themes ask for fonts that come with a Mac. Here
- * each of those names is mapped to the font a Mac would have, when this
- * computer happens to have it, and otherwise to a free stand-in, bundled
- * with Viaduct (served from viaduct-font://) or installed with it.
- * The theme stylesheets stay as NetNewsWire ships them.
+ * each of those names is mapped to a free stand-in that Viaduct carries
+ * in its own binary and serves from viaduct-font://. Nothing is looked
+ * up on the desktop: a local() lookup by name can come back with an
+ * unrelated font, such as a symbol font that draws Latin text as Greek
+ * letters. The theme stylesheets stay as NetNewsWire ships them.
  *
  * Charter (Sepia, Tiqoe Dark, Promenade's titles): Charis SIL, which is
  * Bitstream Charter, Matthew Carter's design, extended.
@@ -11,42 +12,48 @@
  * Avenir (Promenade): Lato.
  * Verdana (Verdana Revival): DejaVu Sans, from Bitstream Vera, a design in
  * the same mould.
- * Helvetica Neue (Gray and Plum headings): the desktop's Helvetica clone
- * (Nimbus Sans or TeX Gyre Heros), else Inter.
- * Menlo (code in every theme): DejaVu Sans Mono, which Menlo is built on,
- * else JetBrains Mono.
+ * Helvetica Neue (Gray and Plum headings): Inter.
+ * Menlo (code in every theme): DejaVu Sans Mono, which Menlo is built on.
  * ModeSeven (NewsFax): the theme embeds it as data, which the article
  * pane's content policy refuses, so it is served from the bundle.
+ * "Viaduct Inter" and "Viaduct Source Serif" stand in for the Mac's system
+ * fonts (SF Pro, New York) in the themes' linux.css sheets.
  * These rules come after the theme's stylesheet, so they win over a
  * theme's own rule for the same name.
  */
 
-@font-face { font-family: "Charter"; src: local("Charter Roman"), url("viaduct-font://charis/regular") format("woff2"); font-weight: normal; font-style: normal; }
-@font-face { font-family: "Charter"; src: local("Charter Bold"), url("viaduct-font://charis/bold") format("woff2"); font-weight: bold; font-style: normal; }
-@font-face { font-family: "Charter"; src: local("Charter Italic"), url("viaduct-font://charis/italic") format("woff2"); font-weight: normal; font-style: italic; }
-@font-face { font-family: "Charter"; src: local("Charter Bold Italic"), url("viaduct-font://charis/bolditalic") format("woff2"); font-weight: bold; font-style: italic; }
+@font-face { font-family: "Charter"; src: url("viaduct-font://charis/regular") format("woff2"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "Charter"; src: url("viaduct-font://charis/bold") format("woff2"); font-weight: bold; font-style: normal; }
+@font-face { font-family: "Charter"; src: url("viaduct-font://charis/italic") format("woff2"); font-weight: normal; font-style: italic; }
+@font-face { font-family: "Charter"; src: url("viaduct-font://charis/bolditalic") format("woff2"); font-weight: bold; font-style: italic; }
 
-@font-face { font-family: "Georgia"; src: local("Georgia"), url("viaduct-font://charis/regular") format("woff2"); font-weight: normal; font-style: normal; }
-@font-face { font-family: "Georgia"; src: local("Georgia Bold"), url("viaduct-font://charis/bold") format("woff2"); font-weight: bold; font-style: normal; }
-@font-face { font-family: "Georgia"; src: local("Georgia Italic"), url("viaduct-font://charis/italic") format("woff2"); font-weight: normal; font-style: italic; }
-@font-face { font-family: "Georgia"; src: local("Georgia Bold Italic"), url("viaduct-font://charis/bolditalic") format("woff2"); font-weight: bold; font-style: italic; }
+@font-face { font-family: "Georgia"; src: url("viaduct-font://charis/regular") format("woff2"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "Georgia"; src: url("viaduct-font://charis/bold") format("woff2"); font-weight: bold; font-style: normal; }
+@font-face { font-family: "Georgia"; src: url("viaduct-font://charis/italic") format("woff2"); font-weight: normal; font-style: italic; }
+@font-face { font-family: "Georgia"; src: url("viaduct-font://charis/bolditalic") format("woff2"); font-weight: bold; font-style: italic; }
 
-@font-face { font-family: "Avenir"; src: local("Avenir Book"), url("viaduct-font://lato/regular") format("woff2"); font-weight: normal; font-style: normal; }
-@font-face { font-family: "Avenir"; src: local("Avenir Heavy"), url("viaduct-font://lato/bold") format("woff2"); font-weight: bold; font-style: normal; }
-@font-face { font-family: "Avenir"; src: local("Avenir Book Oblique"), url("viaduct-font://lato/italic") format("woff2"); font-weight: normal; font-style: italic; }
-@font-face { font-family: "Avenir"; src: local("Avenir Heavy Oblique"), url("viaduct-font://lato/bolditalic") format("woff2"); font-weight: bold; font-style: italic; }
+@font-face { font-family: "Avenir"; src: url("viaduct-font://lato/regular") format("woff2"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "Avenir"; src: url("viaduct-font://lato/bold") format("woff2"); font-weight: bold; font-style: normal; }
+@font-face { font-family: "Avenir"; src: url("viaduct-font://lato/italic") format("woff2"); font-weight: normal; font-style: italic; }
+@font-face { font-family: "Avenir"; src: url("viaduct-font://lato/bolditalic") format("woff2"); font-weight: bold; font-style: italic; }
 
-@font-face { font-family: "Verdana"; src: local("Verdana"), url("viaduct-font://dejavu/regular") format("woff2"); font-weight: normal; font-style: normal; }
-@font-face { font-family: "Verdana"; src: local("Verdana Bold"), url("viaduct-font://dejavu/bold") format("woff2"); font-weight: bold; font-style: normal; }
-@font-face { font-family: "Verdana"; src: local("Verdana Italic"), url("viaduct-font://dejavu/italic") format("woff2"); font-weight: normal; font-style: italic; }
-@font-face { font-family: "Verdana"; src: local("Verdana Bold Italic"), url("viaduct-font://dejavu/bolditalic") format("woff2"); font-weight: bold; font-style: italic; }
+@font-face { font-family: "Verdana"; src: url("viaduct-font://dejavu/regular") format("woff2"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "Verdana"; src: url("viaduct-font://dejavu/bold") format("woff2"); font-weight: bold; font-style: normal; }
+@font-face { font-family: "Verdana"; src: url("viaduct-font://dejavu/italic") format("woff2"); font-weight: normal; font-style: italic; }
+@font-face { font-family: "Verdana"; src: url("viaduct-font://dejavu/bolditalic") format("woff2"); font-weight: bold; font-style: italic; }
 
-@font-face { font-family: "Helvetica Neue"; src: local("Helvetica Neue"), local("Nimbus Sans Regular"), local("Nimbus Sans"), local("TeX Gyre Heros Regular"), local("Inter Regular"), local("Inter"); font-weight: normal; font-style: normal; }
-@font-face { font-family: "Helvetica Neue"; src: local("Helvetica Neue Bold"), local("Nimbus Sans Bold"), local("TeX Gyre Heros Bold"), local("Inter Bold"); font-weight: bold; font-style: normal; }
-@font-face { font-family: "Helvetica Neue"; src: local("Helvetica Neue Italic"), local("Nimbus Sans Italic"), local("TeX Gyre Heros Italic"), local("Inter Italic"); font-weight: normal; font-style: italic; }
-@font-face { font-family: "Helvetica Neue"; src: local("Helvetica Neue Bold Italic"), local("Nimbus Sans Bold Italic"), local("TeX Gyre Heros Bold Italic"), local("Inter Bold Italic"); font-weight: bold; font-style: italic; }
+@font-face { font-family: "Helvetica Neue"; src: url("viaduct-font://inter/regular") format("truetype"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "Helvetica Neue"; src: url("viaduct-font://inter/semibold") format("truetype"); font-weight: 600; font-style: normal; }
+@font-face { font-family: "Helvetica Neue"; src: url("viaduct-font://inter/bold") format("truetype"); font-weight: bold; font-style: normal; }
 
-@font-face { font-family: "Menlo"; src: local("Menlo Regular"), local("DejaVu Sans Mono"), local("JetBrains Mono Regular"), local("JetBrains Mono"); font-weight: normal; font-style: normal; }
-@font-face { font-family: "Menlo"; src: local("Menlo Bold"), local("DejaVu Sans Mono Bold"), local("JetBrains Mono Bold"); font-weight: bold; font-style: normal; }
+@font-face { font-family: "Menlo"; src: url("viaduct-font://dejavu/mono") format("woff2"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "Menlo"; src: url("viaduct-font://dejavu/monobold") format("woff2"); font-weight: bold; font-style: normal; }
 
 @font-face { font-family: "ModeSeven"; src: url("viaduct-font://modeseven/regular") format("truetype"); font-weight: normal; font-style: normal; }
+
+@font-face { font-family: "Viaduct Inter"; src: url("viaduct-font://inter/regular") format("truetype"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "Viaduct Inter"; src: url("viaduct-font://inter/semibold") format("truetype"); font-weight: 600; font-style: normal; }
+@font-face { font-family: "Viaduct Inter"; src: url("viaduct-font://inter/bold") format("truetype"); font-weight: bold; font-style: normal; }
+
+@font-face { font-family: "Viaduct Source Serif"; src: url("viaduct-font://sourceserif/regular") format("truetype"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "Viaduct Source Serif"; src: url("viaduct-font://sourceserif/bold") format("truetype"); font-weight: bold; font-style: normal; }
