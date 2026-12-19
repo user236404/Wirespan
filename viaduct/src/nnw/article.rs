@@ -220,6 +220,8 @@ mod tests {
         assert_eq!(size("default"), 16.0);
         assert_eq!(size("sepia"), 16.0);
         assert_eq!(size("biblioteca"), 18.0);
+        assert_eq!(size("gray"), 17.0);
+        assert_eq!(size("plum"), 17.0);
         assert_eq!(size("hyperlegible"), 24.0);
         assert_eq!(size("verdana_revival"), 16.0);
     }
@@ -229,6 +231,7 @@ mod tests {
         let spacing = |id| body_line_height(theme_by_id(id).stylesheet);
         assert_eq!(spacing("default"), 1.6);
         assert_eq!(spacing("verdana_revival"), 1.8);
+        assert_eq!(spacing("gray"), 1.7);
         assert_eq!(spacing("biblioteca"), 1.475);
         for theme in THEMES {
             let value = body_line_height(theme.stylesheet);

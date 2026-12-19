@@ -18,6 +18,8 @@
     <value nick="tiqoe-dark" value="8"/>
     <value nick="verdana-revival" value="9"/>
     <value nick="default" value="10"/>
+    <value nick="gray" value="11"/>
+    <value nick="plum" value="12"/>
   </enum>
 
   <enum id="io.github.virinvictus.Viaduct.VideoPlaybackMode">

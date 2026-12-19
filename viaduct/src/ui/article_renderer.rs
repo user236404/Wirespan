@@ -286,6 +286,28 @@ pub const THEMES: &[Theme] = &[
         )),
         linux_fonts: None,
     },
+    // NetNewsWire 7's Gray and Plum, which share a layout and differ only
+    // in color. Both do light and dark themselves.
+    Theme {
+        id: "gray",
+        display_name: "Gray",
+        template: include_str!("../../../data/themes/gray/template.html"),
+        stylesheet: include_str!("../../../data/themes/gray/stylesheet.css"),
+        dark: false,
+        accent_hex: None,
+        dark_overlay: None,
+        linux_fonts: None,
+    },
+    Theme {
+        id: "plum",
+        display_name: "Plum",
+        template: include_str!("../../../data/themes/plum/template.html"),
+        stylesheet: include_str!("../../../data/themes/plum/stylesheet.css"),
+        dark: false,
+        accent_hex: None,
+        dark_overlay: None,
+        linux_fonts: None,
+    },
     // NetNewsWire's own Default theme, which "auto" picks in the
     // NetNewsWire (macOS) appearance (`preferences::resolve_article_theme`).
     // Its dark mode is built in; the overlay slot carries `linux.css`,
@@ -2321,7 +2343,7 @@ mod tests {
     fn all_themes_load() {
         // Compile-time check — if any include_str! fails the build breaks.
         // This just asserts the registry shape didn't drift.
-        assert_eq!(THEMES.len(), 10, "Adwaita + 9 NNW themes");
+        assert_eq!(THEMES.len(), 12, "Adwaita + 11 NNW themes");
         for t in THEMES {
             assert!(!t.template.is_empty(), "{}: template empty", t.id);
             assert!(!t.stylesheet.is_empty(), "{}: stylesheet empty", t.id);
