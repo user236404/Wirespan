@@ -603,7 +603,7 @@ impl ArticlePaneView {
             from_raw && article_renderer::content_includes_title(state.feed_url.as_deref());
         // The header shows the reader's local time, like the timeline's
         // relative dates; formatting the stored UTC value directly put a
-        // 7:00 AM Toronto post at "12:00 PM".
+        // 7:00 AM post in UTC-5 at "12:00 PM".
         let published = state
             .date_published
             .map(|d| d.with_timezone(&chrono::Local));

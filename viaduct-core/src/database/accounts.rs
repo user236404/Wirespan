@@ -52,6 +52,10 @@ pub struct Account {
     /// collected by `upsert_synced_articles` until the refresh cycle takes
     /// them for its new-article notifications.
     synced_new_counts: std::sync::Mutex<HashMap<String, usize>>,
+    /// Held by `set_status_flag` from reading the stored statuses to
+    /// writing the new ones, so a read change and a star change made at
+    /// the same time can't each write back the other's old flag.
+    status_flag_lock: tokio::sync::Mutex<()>,
     delegate: Arc<dyn AccountDelegate>,
 }
 
@@ -134,6 +138,7 @@ impl Account {
             opml: tokio::sync::Mutex::new(None),
             opml_path: opml_file_path,
             synced_new_counts: std::sync::Mutex::new(HashMap::new()),
+            status_flag_lock: tokio::sync::Mutex::new(()),
             delegate,
         };
         account.adopt_shared_opml(kind).await;
@@ -180,7 +185,7 @@ impl Account {
             AccountKind::Miniflux => {
                 matches!(
                     self.db_info_get("miniflux-last-article-fetch").await,
-                    Ok(Some(_))
+                    Ok(Some(v)) if !v.is_empty()
                 )
             }
             AccountKind::Inoreader => {
@@ -203,31 +208,33 @@ impl Account {
     /// Replace the whole subscription list. Prefer [`Account::update_opml`]
     /// for edits, which can't lose a concurrent change.
     pub async fn save_opml(&self, file: OpmlFile) -> Result<()> {
-        let pending = {
-            let mut cached = self.opml.lock().await;
-            *cached = Some(file.clone());
-            self.opml_writer.queue(file).await?
-        };
-        OpmlWriter::wait(pending).await
+        let mut cached = self.opml.lock().await;
+        let pending = self.opml_writer.queue(file.clone()).await?;
+        OpmlWriter::wait(pending).await?;
+        *cached = Some(file);
+        Ok(())
     }
 
     /// Read-modify-write the subscription list as one step: `edit` runs on
-    /// the latest list under the edit lock and the result is queued for
-    /// saving before the lock is released, so concurrent edits apply one
-    /// after the other. `edit` returns whether it changed anything (plus
+    /// a copy of the latest list under the edit lock, which is held until
+    /// the save is on disk, so concurrent edits apply one after the other.
+    /// `edit` returns whether it changed anything (plus
     /// any value for the caller); nothing is saved when it didn't.
     pub async fn update_opml<R>(&self, edit: impl FnOnce(&mut OpmlFile) -> (bool, R)) -> Result<R> {
-        let (pending, value) = {
-            let mut cached = self.opml.lock().await;
-            let opml = Self::cached_opml(&mut cached, &self.opml_path).await?;
-            let (changed, value) = edit(opml);
-            if !changed {
-                return Ok(value);
-            }
-            let snapshot = opml.clone();
-            (self.opml_writer.queue(snapshot).await?, value)
-        };
+        let mut cached = self.opml.lock().await;
+        let mut draft = Self::cached_opml(&mut cached, &self.opml_path)
+            .await?
+            .clone();
+        let (changed, value) = edit(&mut draft);
+        if !changed {
+            return Ok(value);
+        }
+        // The edit reaches the cache only once it is on disk. A failed save
+        // used to leave it in memory, and the next successful save wrote it
+        // out after all, though the caller had been told it failed.
+        let pending = self.opml_writer.queue(draft.clone()).await?;
         OpmlWriter::wait(pending).await?;
+        *cached = Some(draft);
         Ok(value)
     }
 
@@ -339,6 +346,7 @@ impl Account {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
+        let _guard = self.status_flag_lock.lock().await;
         let current = self.fetch_statuses_by_ids(ids.clone()).await?;
         let statuses = status_flag_rows(ids, &current, flag, value);
         let changed: Vec<String> = statuses.iter().map(|s| s.article_id.clone()).collect();
@@ -1499,11 +1507,14 @@ impl Account {
     /// Server-affirmed article deletion (NNW `Account.deleteStatuses`,
     /// Miniflux 404 backfill): drops the status rows so server-deleted
     /// entries stop being re-requested forever. Empty input is a no-op.
-    /// See `ArticlesDbOp::DeleteNonDecimalArticles`.
-    pub async fn delete_non_decimal_articles(&self) -> Result<usize> {
+    /// See `ArticlesDbOp::DeleteNonDecimalArticles`: drops unstarred
+    /// articles stored under hashed ids in `feed_ids` (and their statuses).
+    pub async fn delete_non_decimal_articles(&self, feed_ids: Vec<String>) -> Result<usize> {
         let (tx, rx) = oneshot::channel();
         self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::DeleteNonDecimalArticles(tx)))
+            .send(DbOp::Articles(ArticlesDbOp::DeleteNonDecimalArticles(
+                feed_ids, tx,
+            )))
             .await
             .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
         rx.await
@@ -1629,7 +1640,7 @@ fn opml_feed_urls(opml: &OpmlFile) -> Vec<String> {
     out
 }
 
-fn opml_feed_ids(opml: &OpmlFile) -> Vec<String> {
+pub(crate) fn opml_feed_ids(opml: &OpmlFile) -> Vec<String> {
     let mut out = Vec::new();
     for feed in &opml.standalone_feeds {
         out.push(feed.id.clone());
