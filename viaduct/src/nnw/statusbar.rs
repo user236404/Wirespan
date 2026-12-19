@@ -670,9 +670,11 @@ fn theme_button(actions: &gio::SimpleActionGroup) -> gtk::MenuButton {
     let default = gio::Menu::new();
     default.append_item(&theme_item("Default", DEFAULT_THEME));
     menu.append_section(None, &default);
+    // Viaduct's own Adwaita theme isn't NetNewsWire's, so it stays in
+    // Preferences only.
     let mut others: Vec<_> = crate::ui::article_renderer::THEMES
         .iter()
-        .filter(|theme| theme.id != DEFAULT_THEME)
+        .filter(|theme| !matches!(theme.id, DEFAULT_THEME | "adwaita"))
         .collect();
     others.sort_by_key(|theme| theme.display_name.to_lowercase());
     let themes = gio::Menu::new();
@@ -743,9 +745,13 @@ struct TextStepper {
     show: fn(i32) -> String,
 }
 
-/// Text size (75 to 200 %, by 5) and line spacing (1.0 to 2.5×, by 0.1):
+/// Text size (75 to 200 %, by 5) and line spacing (70 to 160 %, by 10):
 /// a menu row each, the name on the left and a small stepper on the
 /// right, written straight to the settings the article pane follows.
+/// Both are a share of the article theme's own size and spacing
+/// (`article.rs`). Line spacing is stored as Viaduct's
+/// `article-line-height`, where 150 (1.5×) is the theme's own spacing,
+/// so it steps by 15.
 /// Reset (`nnw.reset-text`) is dim while both are at their defaults.
 fn text_controls(actions: &gio::SimpleActionGroup) -> gtk::Box {
     use crate::preferences::keys::{ARTICLE_FONT_SCALE, ARTICLE_LINE_HEIGHT};
@@ -766,13 +772,10 @@ fn text_controls(actions: &gio::SimpleActionGroup) -> gtk::Box {
         TextStepper {
             name: "Line Spacing",
             key: ARTICLE_LINE_HEIGHT,
-            min: 100,
-            max: 250,
-            step: 10,
-            show: |v| {
-                let text = format!("{:.2}", f64::from(v) / 100.0);
-                format!("{}×", text.trim_end_matches('0').trim_end_matches('.'))
-            },
+            min: 105,
+            max: 240,
+            step: 15,
+            show: |v| format!("{}%", (f64::from(v) / 1.5).round()),
         },
     ];
     for TextStepper {

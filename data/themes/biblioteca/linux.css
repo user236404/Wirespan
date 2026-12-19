@@ -1,0 +1,13 @@
+/*
+ * Biblioteca — Linux fonts, in the NetNewsWire (macOS) appearance.
+ *
+ * Its fonts are the Mac's ui-serif (New York), ui-sans-serif (SF Pro) and
+ * ui-monospace (SF Mono), which WebKitGTK doesn't know. Source Serif 4
+ * and Inter, installed with Viaduct, stand in for New York and SF Pro;
+ * Menlo (mapped to DejaVu Sans Mono) for SF Mono.
+ */
+:root {
+	--font-serif: "Source Serif 4", serif;
+	--font-sans: Inter, sans-serif;
+	--font-mono: Menlo, monospace;
+}

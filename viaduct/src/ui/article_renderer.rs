@@ -142,9 +142,12 @@ body {\n\
  * value, and `inherit` covers descendants automatically. */\n\
 body {\n\
   font-size: calc(1em * var(--article-font-scale, 1));\n\
-  line-height: var(--article-line-height, 1.5);\n\
 }\n\
 ";
+
+/// Viaduct's line spacing, for every appearance but NetNewsWire (macOS),
+/// which scales each theme's own spacing instead (`nnw/article.rs`).
+const VIADUCT_LINE_HEIGHT_CSS: &str = "body { line-height: var(--article-line-height, 1.5); }\n";
 
 /// One bundled NetNewsWire theme. `template.html` is the inner article
 /// shell (header / byline / body / footer); `stylesheet.css` is its CSS.
@@ -180,6 +183,11 @@ pub struct Theme {
     /// has prefers-color-scheme baked in) or are already dark-only
     /// (Tiqoe Dark).
     pub dark_overlay: Option<&'static str>,
+    /// The NetNewsWire (macOS) appearance only: CSS that maps the theme's
+    /// Mac system-font keywords (`-apple-system`, `ui-serif`, …) to Linux
+    /// fonts, layered after `dark_overlay` (`nnw/article.rs`). Named fonts
+    /// such as Charter are mapped for every theme there.
+    pub linux_fonts: Option<&'static str>,
 }
 
 /// All eight NNW themes ported in v1.1.0. Name and identifier match NNW's
@@ -194,6 +202,7 @@ pub const THEMES: &[Theme] = &[
         dark: false,
         accent_hex: None,
         dark_overlay: None, // Adwaita stylesheet has prefers-color-scheme baked in
+        linux_fonts: None,
     },
     Theme {
         id: "sepia",
@@ -203,6 +212,7 @@ pub const THEMES: &[Theme] = &[
         dark: false,
         accent_hex: Some("#7a4d1f"),
         dark_overlay: Some(include_str!("../../../data/themes/sepia/dark.css")),
+        linux_fonts: None,
     },
     Theme {
         id: "appanoose",
@@ -212,6 +222,7 @@ pub const THEMES: &[Theme] = &[
         dark: false,
         accent_hex: Some("#086aee"),
         dark_overlay: Some(include_str!("../../../data/themes/appanoose/dark.css")),
+        linux_fonts: Some(include_str!("../../../data/themes/appanoose/linux.css")),
     },
     Theme {
         id: "biblioteca",
@@ -221,6 +232,7 @@ pub const THEMES: &[Theme] = &[
         dark: false,
         accent_hex: Some("#1145a5"),
         dark_overlay: Some(include_str!("../../../data/themes/biblioteca/dark.css")),
+        linux_fonts: Some(include_str!("../../../data/themes/biblioteca/linux.css")),
     },
     Theme {
         id: "hyperlegible",
@@ -230,6 +242,7 @@ pub const THEMES: &[Theme] = &[
         dark: false,
         accent_hex: Some("#086aee"),
         dark_overlay: Some(include_str!("../../../data/themes/hyperlegible/dark.css")),
+        linux_fonts: None,
     },
     Theme {
         id: "newsfax",
@@ -239,6 +252,7 @@ pub const THEMES: &[Theme] = &[
         dark: false,
         accent_hex: Some("#3a3a3a"),
         dark_overlay: Some(include_str!("../../../data/themes/newsfax/dark.css")),
+        linux_fonts: None,
     },
     Theme {
         id: "promenade",
@@ -248,6 +262,7 @@ pub const THEMES: &[Theme] = &[
         dark: false,
         accent_hex: Some("#086aee"),
         dark_overlay: Some(include_str!("../../../data/themes/promenade/dark.css")),
+        linux_fonts: None,
     },
     Theme {
         id: "tiqoe_dark",
@@ -257,6 +272,7 @@ pub const THEMES: &[Theme] = &[
         dark: true,
         accent_hex: Some("#b08660"),
         dark_overlay: None, // already dark
+        linux_fonts: None,
     },
     Theme {
         id: "verdana_revival",
@@ -268,6 +284,7 @@ pub const THEMES: &[Theme] = &[
         dark_overlay: Some(include_str!(
             "../../../data/themes/verdana_revival/dark.css"
         )),
+        linux_fonts: None,
     },
     // NetNewsWire's own Default theme, which "auto" picks in the
     // NetNewsWire (macOS) appearance (`preferences::resolve_article_theme`).
@@ -281,6 +298,7 @@ pub const THEMES: &[Theme] = &[
         dark: false,
         accent_hex: None,
         dark_overlay: Some(include_str!("../../../data/themes/default/linux.css")),
+        linux_fonts: None,
     },
 ];
 
@@ -694,14 +712,18 @@ fn font_face_css() -> &'static str {
 "
 }
 
-fn lookup_bundled_font(uri: &str) -> Option<&'static [u8]> {
+/// The bytes and MIME type behind a `viaduct-font://<family>/<variant>`
+/// address: Atkinson Hyperlegible here, the NetNewsWire (macOS)
+/// appearance's stand-ins for Mac fonts in `nnw/article.rs`.
+fn lookup_bundled_font(uri: &str) -> Option<(&'static [u8], &'static str)> {
     let rest = uri.strip_prefix("viaduct-font://")?;
     // rest looks like "atkinson/regular"
     let (family, variant) = rest.split_once('/')?;
     BUNDLED_FONTS
         .iter()
         .find(|f| f.family == family && f.variant == variant)
-        .map(|f| f.bytes)
+        .map(|f| (f.bytes, "font/ttf"))
+        .or_else(|| crate::nnw::article::font(family, variant))
 }
 
 /// Percent-encode every byte that isn't an unreserved RFC 3986 character.
@@ -827,13 +849,13 @@ pub fn install_font_uri_scheme(ctx: &webkit6::WebContext) {
     ctx.register_uri_scheme(VIADUCT_FONT_SCHEME, |request| {
         let uri = request.uri().map(|s| s.to_string()).unwrap_or_default();
         match lookup_bundled_font(&uri) {
-            Some(bytes) => {
+            Some((bytes, mime)) => {
                 let len = bytes.len() as i64;
                 // Bytes::from_static — no allocation, the static slice
                 // lives forever.
                 let g_bytes = glib::Bytes::from_static(bytes);
                 let stream = gio::MemoryInputStream::from_bytes(&g_bytes);
-                request.finish(&stream, len, Some("font/ttf"));
+                request.finish(&stream, len, Some(mime));
             }
             None => {
                 tracing::warn!(%uri, "viaduct-font: not in bundled registry");
@@ -1707,7 +1729,16 @@ pub fn render_themed(
         base_uri,
     ));
     let title_for_outer = escape_html(&subs.title);
-    let inner_subs = subs.into_map();
+    let mut inner_subs = subs.into_map();
+    // The NetNewsWire (macOS) appearance draws each theme as NetNewsWire
+    // does: at its own default text size, which it keys to this class.
+    let nnw = crate::nnw::enabled();
+    if nnw {
+        inner_subs.insert(
+            "text_size_class",
+            crate::nnw::article::TEXT_SIZE_CLASS.to_owned(),
+        );
+    }
     let inner_html = render_with_macros(theme.template, &inner_subs);
 
     let mut outer_subs: HashMap<&'static str, String> = HashMap::with_capacity(4);
@@ -1779,25 +1810,30 @@ pub fn render_themed(
     // so they win). Themes that adapt to dark mode internally
     // (Adwaita) or are dark-only (Tiqoe Dark) carry None for the
     // overlay slot.
-    let style = match theme.dark_overlay {
-        Some(overlay) => format!(
-            "{}{}\n{}\n{}\n{}\n{}",
-            accent_root_css,
-            font_face_css(),
-            theme.stylesheet,
-            overlay,
-            VIADUCT_PANE_OVERRIDE_CSS,
-            user_font_css,
-        ),
-        None => format!(
-            "{}{}\n{}\n{}\n{}",
-            accent_root_css,
-            font_face_css(),
-            theme.stylesheet,
-            VIADUCT_PANE_OVERRIDE_CSS,
-            user_font_css,
-        ),
+    //
+    // The NetNewsWire (macOS) appearance adds, after the overlay, the
+    // theme's fonts mapped to Linux ones and its own text size and line
+    // spacing scaled by the user's settings (`nnw/article.rs`); the
+    // other appearances set one line spacing for every theme.
+    let (theme_extra, line_height_css) = if nnw {
+        (
+            crate::nnw::article::theme_css(&theme, font_scale, line_height),
+            "",
+        )
+    } else {
+        (String::new(), VIADUCT_LINE_HEIGHT_CSS)
     };
+    let style = format!(
+        "{}{}\n{}\n{}\n{}\n{}{}\n{}",
+        accent_root_css,
+        font_face_css(),
+        theme.stylesheet,
+        theme.dark_overlay.unwrap_or_default(),
+        theme_extra,
+        VIADUCT_PANE_OVERRIDE_CSS,
+        line_height_css,
+        user_font_css,
+    );
     outer_subs.insert("style", style);
     outer_subs.insert("baseURL", safe_article_url(base_uri.unwrap_or_default()));
     outer_subs.insert("body", inner_html);

@@ -32,6 +32,10 @@
 //!   `ui/article_renderer.rs::THEMES` with a `default` schema nick, which
 //!   `ui/preferences_dialog.rs` maps like the others).
 //!
+//! * `ui/article_renderer.rs::render_themed` → [`article::theme_css`]
+//!   and `lookup_bundled_font` → [`article::font`]: each article theme in
+//!   its own fonts, text size and line spacing, as on a Mac.
+//!
 //! * `viaduct-core/src/network/cache.rs::cache_filename`, made `pub` so
 //!   [`thumbnails`] can read Viaduct's image disk cache directly.
 //!
@@ -40,6 +44,7 @@
 //! `ui/sidebar_view.rs::display_name_for_feed`, made `pub(crate)` for
 //! the window title.
 
+pub mod article;
 pub mod dialogs;
 pub mod favicons;
 pub mod glow;

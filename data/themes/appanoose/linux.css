@@ -1,0 +1,12 @@
+/*
+ * Appanoose — Linux fonts, in the NetNewsWire (macOS) appearance.
+ *
+ * Its macOS rule sets the body in the Mac's system font (-apple-system),
+ * which WebKitGTK doesn't know. Inter, installed with Viaduct, stands in
+ * for SF Pro, as it does in this appearance's window.
+ */
+@supports not (-webkit-touch-callout: none) {
+	body {
+		font-family: Inter, system-ui, sans-serif;
+	}
+}

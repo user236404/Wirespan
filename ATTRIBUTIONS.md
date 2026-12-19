@@ -66,6 +66,13 @@ Shipped in `data/fonts/` and installed at first run so the article pane can reso
 - **JetBrains Mono** (Regular): JetBrains. SIL Open Font License 1.1.
 - **Atkinson Hyperlegible** (WebKit-side bundle): Braille Institute of America. SIL Open Font License 1.1.
 
+The NetNewsWire (macOS) appearance also serves these to the article pane (`viaduct-font://`), as free stand-ins for the Mac fonts NetNewsWire's themes name; each family's license sits beside it in `data/fonts/<family>/`:
+
+- **Charis SIL** (Regular, Bold, Italic, Bold Italic; WOFF2 repackaged without changes): SIL International, based on Bitstream Charter by Matthew Carter. SIL Open Font License 1.1, Reserved Font Names "Charis" and "SIL". Stands in for Charter and Georgia.
+- **Lato** (Regular, Bold, Italic, Bold Italic; WOFF2 repackaged without changes): Łukasz Dziedzic. SIL Open Font License 1.1, Reserved Font Name "Lato". Stands in for Avenir.
+- **DejaVu Sans** (Book, Bold, Oblique, Bold Oblique; WOFF2 from Debian's fonts-dejavu-web): the DejaVu fonts team, from Bitstream Vera. Bitstream Vera license; DejaVu changes are public domain. Stands in for Verdana.
+- **ModeSeven** (from NetNewsWire's NewsFax theme, which embeds it): Andrew Bulhak, freeware. Served from the bundle because the article pane's content policy refuses fonts embedded as data.
+
 Each family's OFL copyright notice travels with the upstream release; the license texts ship beside the fonts in the next packaging pass (OFL requires the notice accompany redistributions).
 
 ## Other Components
