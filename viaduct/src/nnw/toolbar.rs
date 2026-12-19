@@ -163,9 +163,17 @@ fn adopt_into_capsule(button: &gtk::Widget, icon: &str) {
 /// The New Feed menu (`newSidebarItemMenu`): a plus with a chevron.
 fn add_menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    menu.append(Some("New Feed…"), Some("win.add-feed"));
-    menu.append(Some("New Folder…"), Some("win.new-folder"));
-    menu.append(Some("New Smart Feed…"), Some("win.new-smart-feed"));
+    for (label, action) in [
+        ("New Feed…", "win.add-feed"),
+        ("New Folder…", "win.new-folder"),
+        ("New Smart Feed…", "win.new-smart-feed"),
+    ] {
+        let item = gio::MenuItem::new(Some(label), Some(action));
+        // No shortcut beside the item, as NSMenuToolbarItem's menu shows
+        // none (an empty accel overrides the one GTK would look up).
+        item.set_attribute_value("accel", Some(&"".to_variant()));
+        menu.append_item(&item);
+    }
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     content.append(&image(icons::ADD));
     let chevron = image(icons::CHEVRON_DOWN);
@@ -180,6 +188,12 @@ fn add_menu_button() -> gtk::MenuButton {
         .build();
     button.add_css_class("nnw-glass");
     button.add_css_class("nnw-glass-wide");
+    // NSMenuToolbarItem's menu drops from the button's left edge, with no
+    // arrow.
+    if let Some(popover) = button.popover() {
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+    }
     button.update_property(&[gtk::accessible::Property::Label("Add Item")]);
     button
 }

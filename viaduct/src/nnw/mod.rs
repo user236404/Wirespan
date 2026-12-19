@@ -103,6 +103,16 @@ pub fn ui_font_fallback(configured: String) -> String {
     }
 }
 
+/// A context menu opens as AppKit opens one: its top left corner at the
+/// pointer, rather than centered under it. Does nothing unless this
+/// layout is on.
+pub fn menu_at_pointer(popover: &impl IsA<gtk::Popover>) {
+    if layout_enabled() {
+        popover.as_ref().set_halign(gtk::Align::Start);
+        popover.as_ref().set_position(gtk::PositionType::Bottom);
+    }
+}
+
 /// Run `f` whenever the appearance setting changes.
 pub fn connect_appearance_changed<F: Fn() + 'static>(f: F) {
     if let Some(settings) = crate::preferences::settings() {

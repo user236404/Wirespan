@@ -210,6 +210,49 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
     ("traffic-minimize-glyph", "#995700", "#995700"),
     ("traffic-zoom-glyph", "#006500", "#006500"),
     // Accents.
+    // Sheets and their controls, measured from NetNewsWire's Add Feed and
+    // Add Folder sheets in dark mode (the light values are AppKit's
+    // window, text field and push button colors).
+    ("sheet-bg", "#f0f0f0", "#282624"),
+    ("field-bg", "#ffffff", "#1a1919"),
+    (
+        "field-border",
+        "rgba(0, 0, 0, 0.14)",
+        "rgba(255, 255, 255, 0.09)",
+    ),
+    ("control-bg", "#ffffff", "#393633"),
+    ("control-hover", "#f7f7f7", "#423f3c"),
+    ("control-pressed", "#e4e4e4", "#4c4946"),
+    ("control-disabled", "#f6f6f6", "#2f2d2a"),
+    (
+        "control-shadow",
+        "rgba(0, 0, 0, 0.18)",
+        "rgba(0, 0, 0, 0.30)",
+    ),
+    (
+        "label-disabled",
+        "rgba(0, 0, 0, 0.26)",
+        "rgba(255, 255, 255, 0.24)",
+    ),
+    ("sheet-label", "#262626", "#dcdcdc"),
+    // Menus: Tahoe's menu material over a dark window measures #474644
+    // (the + menu); its rim is a lighter hairline.
+    (
+        "menu-bg",
+        "rgba(242, 242, 242, 0.98)",
+        "rgba(71, 70, 68, 0.98)",
+    ),
+    (
+        "menu-rim",
+        "rgba(0, 0, 0, 0.13)",
+        "rgba(255, 255, 255, 0.16)",
+    ),
+    ("menu-label", "#1f1f1f", "#e3e3e3"),
+    (
+        "menu-separator",
+        "rgba(0, 0, 0, 0.10)",
+        "rgba(255, 255, 255, 0.11)",
+    ),
     ("accent", "#086aee", "#5e9ef4"),
     ("unread-dot", "#086aee", "#5e9ef4"),
     ("star", "#eba100", "#f9c634"),

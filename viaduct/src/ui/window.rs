@@ -986,6 +986,7 @@ impl ViaductWindow {
 
         let timeline_popover = gtk::PopoverMenu::from_model(Some(&timeline_menu));
         timeline_popover.set_has_arrow(false);
+        crate::nnw::menu_at_pointer(&timeline_popover);
         timeline_popover.set_parent(&self.imp().timeline_view.get().list_view());
         let _ = self.imp().timeline_popover.set(timeline_popover);
 

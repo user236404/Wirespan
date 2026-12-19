@@ -527,14 +527,84 @@ popover > contents {
   box-shadow: 0 6px 20px var(--nnw-glass-shadow);
   padding: 5px;
 }
-popover.menu modelbutton {
-  border-radius: 5px;
-  padding: 3px 10px;
+
+/* ---- Menus (NSMenu on Tahoe) ----------------------------------------- */
+
+/* The + menu measures a #474644 panel in dark mode with a lighter
+ * hairline rim, 8pt corners, 5pt above and below the items; items are
+ * 24pt rows of 13pt text, 16pt in from the panel's edge. The highlight
+ * is an accent pill 5pt in from the sides. Menus open with no arrow,
+ * lined up with their button (toolbar.rs, statusbar.rs). */
+popover.menu > contents,
+dropdown > popover > contents,
+popover.nnw-menu > contents {
+  padding: 5px;
+  border: 1px solid var(--nnw-menu-rim);
+  border-radius: 8px;
+  background-color: var(--nnw-menu-bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.35);
+  color: var(--nnw-menu-label);
 }
-popover.menu modelbutton:hover {
+popover.menu > arrow,
+dropdown > popover > arrow { background: none; border: none; }
+popover.menu modelbutton {
+  min-height: 24px;
+  padding: 0 11px;
+  border-radius: 5px;
+  font-size: 13px;
+  color: var(--nnw-menu-label);
+  transition: none;
+}
+popover.menu modelbutton label { color: inherit; }
+popover.menu modelbutton:hover,
+popover.menu modelbutton:selected {
+  background-color: var(--nnw-accent);
+  color: var(--nnw-on-selection);
+  outline: none;
+}
+popover.menu modelbutton:disabled,
+popover.menu modelbutton:disabled label { color: var(--nnw-label-disabled); }
+popover.menu modelbutton > accelerator {
+  margin-left: 24px;
+  color: var(--nnw-label-secondary);
+}
+popover.menu modelbutton:hover > accelerator { color: var(--nnw-on-selection-secondary); }
+popover.menu modelbutton > check,
+popover.menu modelbutton > radio {
+  min-width: 12px;
+  min-height: 12px;
+  margin-right: 6px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+}
+popover.menu modelbutton > arrow { color: inherit; }
+popover.menu separator {
+  min-height: 1px;
+  margin: 5px 10px;
+  background-color: var(--nnw-menu-separator);
+}
+popover.menu .title { font-weight: 700; }
+
+/* A pop-up button's list (the sheets' Folder and Account): the same
+ * panel and rows, with a check before the chosen one. */
+dropdown > popover listview,
+dropdown > popover scrolledwindow { background: none; }
+dropdown > popover listview > row {
+  min-height: 24px;
+  padding: 0 11px;
+  border-radius: 5px;
+  font-size: 13px;
+  color: var(--nnw-menu-label);
+  transition: none;
+}
+dropdown > popover listview > row:hover,
+dropdown > popover listview > row:selected {
   background-color: var(--nnw-accent);
   color: var(--nnw-on-selection);
 }
+dropdown > popover listview > row label { color: inherit; }
 tooltip,
 tooltip.background {
   border-radius: 6px;

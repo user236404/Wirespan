@@ -232,6 +232,7 @@ impl SidebarView {
 
         let feed_popover = gtk::PopoverMenu::from_model(Some(&feed_menu));
         feed_popover.set_has_arrow(false);
+        crate::nnw::menu_at_pointer(&feed_popover);
         feed_popover.set_parent(&imp.sidebar_list_view.get());
         let _ = imp.feed_popover.set(feed_popover);
 
@@ -240,6 +241,7 @@ impl SidebarView {
         folder_menu.append(Some("Mark All as Read"), Some("win.mark-folder-read"));
         let folder_popover = gtk::PopoverMenu::from_model(Some(&folder_menu));
         folder_popover.set_has_arrow(false);
+        crate::nnw::menu_at_pointer(&folder_popover);
         folder_popover.set_parent(&imp.sidebar_list_view.get());
         let _ = imp.folder_popover.set(folder_popover);
 
@@ -248,6 +250,7 @@ impl SidebarView {
         sf_menu.append(Some("Delete Smart Feed"), Some("win.delete-smart-feed"));
         let sf_popover = gtk::PopoverMenu::from_model(Some(&sf_menu));
         sf_popover.set_has_arrow(false);
+        crate::nnw::menu_at_pointer(&sf_popover);
         sf_popover.set_parent(&imp.sidebar_list_view.get());
         let _ = imp.smart_feed_popover.set(sf_popover);
 
