@@ -1632,6 +1632,17 @@ impl ViaductWindow {
         };
         let current_name = display_name_for_feed(&feed);
 
+        if crate::nnw::layout_enabled() {
+            let window = self.downgrade();
+            let feed_url = feed.url.clone();
+            crate::nnw::sheet::rename(self, &current_name, move |new_name| {
+                if let Some(window) = window.upgrade() {
+                    window.rename_feed(feed_url.clone(), new_name);
+                }
+            });
+            return;
+        }
+
         let alert = Alert::new(
             Some("Rename feed"),
             Some("Choose a display name for this feed in the sidebar."),
@@ -1667,38 +1678,53 @@ impl ViaductWindow {
                 return;
             };
             let new_name = entry_for_response.text().to_string();
-            let account = window.account();
-            let url = feed_url.clone();
-            let window_for_done = window.downgrade();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            crate::spawn_on_runtime(async move {
-                let _ = tx.send(account.rename_feed(&url, new_name).await);
-            });
-            glib::spawn_future_local(async move {
-                match rx.await {
-                    Ok(Ok(true)) => {
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.reload_sidebar_after_opml_change();
-                        }
-                    }
-                    Ok(Ok(false)) => { /* no-op rename — feed not found */ }
-                    Ok(Err(e)) => {
-                        tracing::warn!(?e, "rename_feed failed");
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.show_toast("Couldn't rename the feed. See the log.");
-                        }
-                    }
-                    Err(_) => {}
-                }
-            });
+            window.rename_feed(feed_url.clone(), new_name);
         });
         alert.present(Some(self));
+    }
+
+    /// Rename the feed at `url` (`Account::rename_feed`; an empty name
+    /// clears the edited name) and show it.
+    fn rename_feed(&self, url: String, new_name: String) {
+        let window = self;
+        let account = window.account();
+        let window_for_done = window.downgrade();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::spawn_on_runtime(async move {
+            let _ = tx.send(account.rename_feed(&url, new_name).await);
+        });
+        glib::spawn_future_local(async move {
+            match rx.await {
+                Ok(Ok(true)) => {
+                    if let Some(window) = window_for_done.upgrade() {
+                        window.reload_sidebar_after_opml_change();
+                    }
+                }
+                Ok(Ok(false)) => { /* no-op rename — feed not found */ }
+                Ok(Err(e)) => {
+                    tracing::warn!(?e, "rename_feed failed");
+                    if let Some(window) = window_for_done.upgrade() {
+                        window.show_toast("Couldn't rename the feed. See the log.");
+                    }
+                }
+                Err(_) => {}
+            }
+        });
     }
 
     /// v2.1.0: prompt for a folder name and create it via
     /// `Account::create_folder`. The folder appears in the sidebar
     /// (empty until the user moves feeds into it via "Move to Folder…").
     pub(crate) fn act_new_folder(&self) {
+        if crate::nnw::layout_enabled() {
+            let window = self.downgrade();
+            crate::nnw::sheet::add_folder(self, move |name| {
+                if let Some(window) = window.upgrade() {
+                    window.create_folder(name);
+                }
+            });
+            return;
+        }
         let alert = Alert::new(
             Some("New folder"),
             Some("Folders group related feeds in the sidebar."),
@@ -1733,35 +1759,41 @@ impl ViaductWindow {
             if name.trim().is_empty() {
                 return;
             }
-            let account = window.account();
-            let window_for_done = window.downgrade();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            crate::spawn_on_runtime(async move {
-                let _ = tx.send(account.create_folder(name).await);
-            });
-            glib::spawn_future_local(async move {
-                match rx.await {
-                    Ok(Ok(true)) => {
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.reload_sidebar_after_opml_change();
-                        }
-                    }
-                    Ok(Ok(false)) => {
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.show_toast("A folder with that name already exists.");
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(?e, "create_folder failed");
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.show_toast("Couldn't create the folder. See the log.");
-                        }
-                    }
-                    Err(_) => {}
-                }
-            });
+            window.create_folder(name);
         });
         alert.present(Some(self));
+    }
+
+    /// Create the folder `name` (`Account::create_folder`) and show it.
+    fn create_folder(&self, name: String) {
+        let window = self;
+        let account = window.account();
+        let window_for_done = window.downgrade();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::spawn_on_runtime(async move {
+            let _ = tx.send(account.create_folder(name).await);
+        });
+        glib::spawn_future_local(async move {
+            match rx.await {
+                Ok(Ok(true)) => {
+                    if let Some(window) = window_for_done.upgrade() {
+                        window.reload_sidebar_after_opml_change();
+                    }
+                }
+                Ok(Ok(false)) => {
+                    if let Some(window) = window_for_done.upgrade() {
+                        window.show_toast("A folder with that name already exists.");
+                    }
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(?e, "create_folder failed");
+                    if let Some(window) = window_for_done.upgrade() {
+                        window.show_toast("Couldn't create the folder. See the log.");
+                    }
+                }
+                Err(_) => {}
+            }
+        });
     }
 
     /// v2.1.0: move the right-clicked feed to a different folder (or to

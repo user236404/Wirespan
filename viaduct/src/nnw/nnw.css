@@ -626,3 +626,187 @@ scrollbar slider {
   min-width: 7px;
   min-height: 7px;
 }
+
+/* ---- Sheets and dialogs (nnw/sheet.rs, nnw/dialogs.rs) ---------------- */
+
+/* NetNewsWire's sheets (Add Feed, Add Folder, Rename) and every other
+ * dialog: the window background, 13pt text, and AppKit's controls in
+ * place of Viaduct's. Measured from the Add Feed and Add Folder sheets. */
+window.nnw-sheet,
+window.nnw-dialog {
+  background-color: var(--nnw-sheet-bg);
+  color: var(--nnw-label);
+  font-size: 13px;
+}
+window.nnw-sheet.csd,
+window.nnw-dialog.csd {
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--nnw-window-rim),
+              0 16px 48px 4px var(--nnw-window-shadow);
+}
+.nnw-no-titlebar {
+  min-height: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+}
+
+/* Labels: bold and right-aligned beside each field ("URL:"). */
+.nnw-sheet-label {
+  font-weight: 700;
+  color: var(--nnw-sheet-label);
+}
+.nnw-sheet-prompt { color: var(--nnw-sheet-label); }
+.nnw-sheet-status {
+  font-size: 11px;
+  color: var(--nnw-label-secondary);
+}
+.nnw-sheet-status.error { color: #ff453a; }
+
+/* Text fields: a dark well with a hairline rim and 6pt corners, 24pt
+ * tall; the URL box is 73pt. Focus draws a 3pt accent ring. */
+window.nnw-sheet entry,
+window.nnw-dialog entry,
+window.nnw-sheet .nnw-sheet-textbox {
+  min-height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--nnw-field-border);
+  border-radius: 6px;
+  background-color: var(--nnw-field-bg);
+  box-shadow: none;
+  outline: none;
+  color: var(--nnw-label);
+}
+window.nnw-sheet .nnw-sheet-textbox { padding: 2px 3px; }
+window.nnw-sheet .nnw-sheet-textbox textview,
+window.nnw-sheet .nnw-sheet-textbox textview > text {
+  background: none;
+  color: var(--nnw-label);
+}
+window.nnw-sheet entry:focus-within,
+window.nnw-dialog entry:focus-within,
+window.nnw-sheet .nnw-sheet-textbox:focus-within {
+  border-color: var(--nnw-accent);
+  box-shadow: 0 0 0 3px var(--nnw-focus-ring);
+}
+window.nnw-sheet entry > text > placeholder,
+window.nnw-dialog entry > text > placeholder { color: var(--nnw-search-placeholder); }
+window.nnw-sheet text selection,
+window.nnw-dialog text selection {
+  background-color: var(--nnw-focus-ring);
+  color: var(--nnw-label);
+}
+
+/* Push buttons: 24pt with 6pt corners, a raised gray (a white face with
+ * a soft shadow in light mode); the default button is the accent. A dim
+ * button keeps its gray face with faint text. */
+window.nnw-sheet button,
+window.nnw-dialog button,
+window.nnw-sheet dropdown > button,
+window.nnw-dialog dropdown > button {
+  min-height: 24px;
+  min-width: 46px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 6px;
+  background-color: var(--nnw-control-bg);
+  background-image: none;
+  box-shadow: 0 0.5px 1.5px var(--nnw-control-shadow);
+  color: var(--nnw-label);
+  font-weight: 400;
+}
+window.nnw-sheet button:hover,
+window.nnw-dialog button:hover { background-color: var(--nnw-control-hover); }
+window.nnw-sheet button:active,
+window.nnw-dialog button:active,
+window.nnw-sheet dropdown > button:checked,
+window.nnw-dialog dropdown > button:checked { background-color: var(--nnw-control-pressed); }
+window.nnw-sheet button.suggested-action,
+window.nnw-dialog button.suggested-action {
+  background-color: var(--nnw-accent);
+  color: var(--nnw-on-selection);
+}
+window.nnw-sheet button.suggested-action label,
+window.nnw-dialog button.suggested-action label { color: inherit; }
+window.nnw-sheet button.suggested-action:hover,
+window.nnw-dialog button.suggested-action:hover { filter: brightness(1.08); }
+window.nnw-sheet button.suggested-action:active,
+window.nnw-dialog button.suggested-action:active { filter: brightness(0.9); }
+window.nnw-dialog button.destructive-action,
+window.nnw-dialog button.destructive-action label { color: #ff453a; }
+window.nnw-sheet button:disabled,
+window.nnw-dialog button:disabled,
+window.nnw-sheet button.suggested-action:disabled,
+window.nnw-dialog button.suggested-action:disabled {
+  background-color: var(--nnw-control-disabled);
+  color: var(--nnw-label-disabled);
+  box-shadow: none;
+  filter: none;
+}
+window.nnw-sheet button:disabled label,
+window.nnw-dialog button:disabled label { color: inherit; }
+window.nnw-sheet button:focus-visible,
+window.nnw-dialog button:focus-visible {
+  outline: 3px solid var(--nnw-focus-ring);
+  outline-offset: 0;
+}
+window.nnw-dialog button.flat,
+window.nnw-dialog button.image-button.flat {
+  background: none;
+  box-shadow: none;
+}
+
+/* Pop-up buttons: a push button with the up-and-down chevrons at the
+ * right edge. */
+window.nnw-sheet dropdown > button,
+window.nnw-dialog dropdown > button { padding: 0 6px 0 10px; }
+dropdown.nnw-popup > button > box > arrow,
+window.nnw-dialog dropdown > button > box > arrow {
+  -gtk-icon-source: -gtk-icontheme("nnw-caret-up-down-symbolic");
+  -gtk-icon-size: 12px;
+  min-width: 12px;
+  min-height: 12px;
+  margin-left: 8px;
+  color: var(--nnw-label);
+}
+
+/* Switches: Tahoe's small capsule, the accent when on. */
+window.nnw-dialog switch {
+  min-width: 36px;
+  min-height: 20px;
+  padding: 2px;
+  border: none;
+  border-radius: 999px;
+  background-color: var(--nnw-control-pressed);
+  box-shadow: inset 0 0 0 1px var(--nnw-field-border);
+}
+window.nnw-dialog switch:checked { background-color: var(--nnw-accent); }
+window.nnw-dialog switch > slider {
+  min-width: 20px;
+  min-height: 20px;
+  margin: 0;
+  border: none;
+  border-radius: 999px;
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+window.nnw-dialog switch image { opacity: 0; }
+
+/* Pop-up lists keep the check on the left, so it goes in the row
+ * (sheet.rs); GTK's own check after the name is hidden. */
+dropdown.nnw-popup > popover listview > row > box > image:not(.nnw-popup-check) { opacity: 0; }
+
+/* Alerts (nnw/dialogs.rs): the app's icon over a bold 13pt message and
+ * 11pt text, centered, with the buttons side by side across the width,
+ * as Tahoe lays out NSAlert. */
+window.nnw-alert label.heading {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--nnw-sheet-label);
+}
+window.nnw-alert label.nnw-alert-body {
+  font-size: 11px;
+  color: var(--nnw-label);
+}
+window.nnw-alert button { min-height: 28px; }

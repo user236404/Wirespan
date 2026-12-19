@@ -163,7 +163,7 @@ fn sidebar_item(row: &gtk::TreeListRow) -> Option<SidebarItem> {
 }
 
 /// The account header's text, as NetNewsWire names its accounts.
-fn account_name(account: &crate::database::accounts::Account) -> &'static str {
+pub(crate) fn account_name(account: &crate::database::accounts::Account) -> &'static str {
     if account.is_local_account() {
         "On My Computer"
     } else if account.is_miniflux_account() {

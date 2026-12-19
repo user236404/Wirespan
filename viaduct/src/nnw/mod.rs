@@ -40,6 +40,7 @@
 //! `ui/sidebar_view.rs::display_name_for_feed`, made `pub(crate)` for
 //! the window title.
 
+pub mod dialogs;
 pub mod favicons;
 pub mod glow;
 pub mod icon_view;
@@ -48,6 +49,7 @@ pub mod image_finder;
 pub mod palette;
 pub mod prefs;
 pub mod row_text;
+pub mod sheet;
 pub mod sidebar;
 pub mod statusbar;
 pub mod style;
@@ -152,6 +154,7 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
     );
     empty_states(window);
     clear_article_with_sidebar(window);
+    dialogs::install();
 }
 
 /// Choosing another feed, folder or smart feed empties the article pane

@@ -68,7 +68,7 @@ fn first<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
 }
 
 /// Take `widget` out of whatever holds it, ready to go somewhere else.
-fn detach(widget: &impl IsA<gtk::Widget>) {
+pub(crate) fn detach(widget: &impl IsA<gtk::Widget>) {
     let widget = widget.as_ref();
     let Some(parent) = widget.parent() else {
         return;

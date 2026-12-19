@@ -41,8 +41,6 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
     let add_btn = gtk::Button::with_label("Add");
     add_btn.add_css_class("suggested-action");
     add_btn.set_sensitive(false);
-    let header = gtk::HeaderBar::new();
-    header.pack_end(&add_btn);
 
     let group = rows::group(
         None,
@@ -93,26 +91,45 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
     status_label.add_css_class("caption");
     status_label.add_css_class("dim-label");
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(18);
-    content.set_margin_end(18);
-    content.append(group.widget());
-    content.append(&status_label);
+    let dialog = if crate::nnw::layout_enabled() {
+        // NetNewsWire's Add Feed sheet: the same fields, laid out as
+        // AddFeedSheet.xib lays them out (no Reader View switch; that
+        // lives in the feed's settings).
+        crate::nnw::sheet::add_feed(
+            parent,
+            &url_entry,
+            &name_entry,
+            &folder_drop_down,
+            &folder_names,
+            &status_label,
+            &add_btn,
+        )
+    } else {
+        let header = gtk::HeaderBar::new();
+        header.pack_end(&add_btn);
 
-    let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    outer.append(&header);
-    outer.append(&content);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        content.set_margin_top(18);
+        content.set_margin_bottom(18);
+        content.set_margin_start(18);
+        content.set_margin_end(18);
+        content.append(group.widget());
+        content.append(&status_label);
 
-    let dialog = gtk::Window::builder()
-        .title("Add Feed")
-        .transient_for(parent)
-        .modal(true)
-        .default_width(440)
-        .child(&outer)
-        .build();
-    crate::ui::close_on_escape(&dialog);
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        outer.append(&header);
+        outer.append(&content);
+
+        let dialog = gtk::Window::builder()
+            .title("Add Feed")
+            .transient_for(parent)
+            .modal(true)
+            .default_width(440)
+            .child(&outer)
+            .build();
+        crate::ui::close_on_escape(&dialog);
+        dialog
+    };
 
     // Tracks whether a discovery is in flight — prevents double-submits
     // and disables the Add button while we're working.
