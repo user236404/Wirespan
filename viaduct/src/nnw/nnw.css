@@ -171,7 +171,9 @@ window.nnw paned > separator {
   padding: 0;
   border-radius: 10px;
 }
-.nnw-timeline-row { padding: 8px 12px 10px 10px; }
+/* 10 px on the left, less the 3 px the star overhangs the dot by
+ * (timeline.rs, STAR_OVERHANG). */
+.nnw-timeline-row { padding: 8px 12px 10px 7px; }
 
 nnw-row-text > label.nnw-title {
   font-weight: 600;

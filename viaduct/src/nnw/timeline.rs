@@ -47,6 +47,9 @@ use crate::ui::timeline::{ArticleNode, FeedNameMap};
 /// `TimelineCellAppearance`: icon side, and the star's side.
 const ICON_SIZE: i32 = 48;
 const STAR_SIZE: i32 = 13;
+/// How far the star reaches left of the unread dot: (13 - 8) / 2,
+/// rounded up.
+const STAR_OVERHANG: i32 = 3;
 
 mod imp {
     use super::*;
@@ -106,16 +109,19 @@ mod imp {
 
             // Dot and star share the leading column. The star (13 px) is
             // centred on the dot (8 px) and sits 4 px higher, as
-            // `rectForStar` places it.
+            // `rectForStar` places it. The star overhangs the dot by 3 px
+            // on the left, so the column starts 3 px early (the row's
+            // padding is 3 px less) and nothing sits at a negative x,
+            // which GtkFixed clips.
             let indicator = gtk::Fixed::new();
-            indicator.set_size_request(16, -1);
+            indicator.set_size_request(STAR_OVERHANG + 16, -1);
             self.dot.set_size_request(8, 8);
             self.dot.add_css_class("nnw-unread-dot");
             self.star.set_icon_name(Some(crate::nnw::icons::STAR_FILL));
             self.star.set_pixel_size(STAR_SIZE);
             self.star.add_css_class("nnw-star");
-            indicator.put(&self.dot, 0.0, 6.0);
-            indicator.put(&self.star, -3.0, 2.0);
+            indicator.put(&self.dot, f64::from(STAR_OVERHANG), 6.0);
+            indicator.put(&self.star, 0.0, 2.0);
             line.append(&indicator);
 
             self.icon.set_valign(gtk::Align::Start);
@@ -203,7 +209,7 @@ impl TimelineRow {
                 // The indicator column, plus the text's inset without an
                 // icon.
                 imp.large
-                    .set_margin_start(if imp.icon.get_visible() { 16 } else { 18 });
+                    .set_margin_start(STAR_OVERHANG + if imp.icon.get_visible() { 16 } else { 18 });
                 imp.large.clone()
             }
         };
