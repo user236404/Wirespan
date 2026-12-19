@@ -46,6 +46,7 @@ pub mod glow;
 pub mod icon_view;
 pub mod icons;
 pub mod image_finder;
+pub mod motion;
 pub mod palette;
 pub mod prefs;
 pub mod row_text;
@@ -155,6 +156,14 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
     empty_states(window);
     clear_article_with_sidebar(window);
     dialogs::install();
+    for list in [
+        imp.timeline_view.get().list_view(),
+        imp.sidebar_view.get().list_view(),
+    ] {
+        if let Some(scroller) = list.parent().and_downcast::<gtk::ScrolledWindow>() {
+            motion::smooth_keyboard_scrolling(window, &scroller);
+        }
+    }
 }
 
 /// Choosing another feed, folder or smart feed empties the article pane

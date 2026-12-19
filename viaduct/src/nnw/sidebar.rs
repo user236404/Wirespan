@@ -114,6 +114,7 @@ impl SectionedModel {
             let Some(model) = weak.upgrade() else {
                 return;
             };
+            super::motion::note_expanded_rows(inner, position, removed, added);
             model.items_changed(position, removed, added);
             let old = model.imp().split.get();
             let new = account_start(inner);
@@ -272,6 +273,8 @@ pub fn extend(list_view: &gtk::ListView, factory: &gtk::SignalListItemFactory) {
             sidebar_item,
             SidebarItem::SmartFeed(_) | SidebarItem::CustomSmartFeed(_)
         );
+
+        super::motion::appear(&row, parts.expander.upcast_ref());
 
         // Section headers: text only, not selectable.
         item.set_selectable(!is_group);

@@ -2135,7 +2135,7 @@ impl ViaductWindow {
     pub(crate) fn act_toggle_sidebar(&self) {
         self.imp().sidebar_manual_override.set(true);
         let showing = self.imp().sidebar_view.get().get_visible();
-        self.set_sidebar_visible(!showing);
+        self.set_sidebar_visible_with(!showing, true);
     }
 
     /// Show or hide the sidebar pane, moving keyboard focus out of it first
@@ -2145,6 +2145,12 @@ impl ViaductWindow {
     /// clicks. Shared by `act_toggle_sidebar` (F9) and the `size_allocate`
     /// auto-collapse.
     pub(crate) fn set_sidebar_visible(&self, show: bool) {
+        self.set_sidebar_visible_with(show, false);
+    }
+
+    /// [`Self::set_sidebar_visible`], sliding the sidebar when `animate`
+    /// and the NetNewsWire look asks for it (nnw/motion.rs).
+    fn set_sidebar_visible_with(&self, show: bool, animate: bool) {
         let imp = self.imp();
         let sidebar = imp.sidebar_view.get();
         if sidebar.get_visible() == show {
@@ -2155,6 +2161,16 @@ impl ViaductWindow {
             && focus.is_ancestor(&sidebar)
         {
             let _ = imp.timeline_view.get().list_view().grab_focus();
+        }
+        if animate
+            && crate::nnw::layout_enabled()
+            && crate::nnw::motion::slide_sidebar(
+                &imp.outer_split_view.get(),
+                sidebar.upcast_ref(),
+                show,
+            )
+        {
+            return;
         }
         sidebar.set_visible(show);
     }

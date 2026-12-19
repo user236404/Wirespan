@@ -1,0 +1,402 @@
+// Copyright (c) 2002-2026 Brent Simmons, Ranchero Software
+// Copyright (c) 2026 Viaduct contributors
+// Licensed under the MIT License. See LICENSE in the project root for
+// details.
+
+//! NetNewsWire's animations, from its source (`Mac/MainWindow/`,
+//! `RSCore/AppKit/`). NetNewsWire animates little, and only where AppKit
+//! moves something on screen:
+//!
+//! * the sidebar slides in and out (`NSSplitViewItem` collapse, about
+//!   0.25 s) — [`slide_sidebar`];
+//! * keyboard moves through the timeline and sidebar scroll there
+//!   (`clipView.animator().bounds`, `NSAnimationContext`'s 0.25 s) —
+//!   [`smooth_keyboard_scrolling`];
+//! * disclosure triangles turn and a folder's feeds come into view
+//!   (`animator().expandItem`, about 0.2 s) — [`note_expanded_rows`] and
+//!   `nnw.css` ("Motion");
+//! * sheets come down over the window — `nnw.css`.
+//!
+//! Selection, the unread dot, the star, timeline reloads and article
+//! swaps stay instant, as there. Every animation here (and GTK's own CSS
+//! transitions) stops when the desktop turns animations off
+//! (`gtk-enable-animations`, which GNOME's Reduce Motion sets).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+
+/// `NSAnimationContext`'s default duration.
+const DURATION: Duration = Duration::from_millis(250);
+
+/// Whether the desktop allows animations.
+pub fn enabled() -> bool {
+    gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations())
+}
+
+/// AppKit's default timing, ease-in-ease-out: cubic-bezier(0.42, 0, 0.58,
+/// 1), here as the cubic it is close to.
+fn ease_in_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// Run `step` with the eased progress (0 to 1) on every frame of
+/// `widget`'s frame clock for `duration`, then `done`. `step` returns
+/// false to stop early (`done` doesn't run then).
+fn animate(
+    widget: &impl IsA<gtk::Widget>,
+    duration: Duration,
+    step: impl Fn(f64) -> bool + 'static,
+    done: impl FnOnce() + 'static,
+) {
+    let start = Rc::new(Cell::new(None::<i64>));
+    let done = RefCell::new(Some(done));
+    widget.add_tick_callback(move |_, clock| {
+        let now = clock.frame_time();
+        let begun = start.get().unwrap_or_else(|| {
+            start.set(Some(now));
+            now
+        });
+        let t = (now - begun) as f64 / duration.as_micros() as f64;
+        if !step(ease_in_out(t)) {
+            return glib::ControlFlow::Break;
+        }
+        if t >= 1.0 {
+            if let Some(done) = done.borrow_mut().take() {
+                done();
+            }
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+// ---- The sidebar ---------------------------------------------------------
+
+thread_local! {
+    /// The latest slide; an older one stops when a new toggle starts.
+    static SLIDING: Cell<u32> = const { Cell::new(0) };
+    /// The sidebar's width when it last slid out, to slide back to.
+    static SIDEBAR_WIDTH: Cell<i32> = const { Cell::new(0) };
+}
+
+/// Slide the sidebar out (or in) by animating the split's divider, then
+/// hide it (or leave it at its width). Returns false, and does nothing,
+/// when animations are off or the split isn't laid out yet; the caller
+/// then shows or hides it at once.
+pub fn slide_sidebar(paned: &gtk::Paned, sidebar: &gtk::Widget, show: bool) -> bool {
+    if !enabled() || !paned.is_mapped() {
+        return false;
+    }
+    let generation = SLIDING.with(|s| {
+        s.set(s.get() + 1);
+        s.get()
+    });
+    let current = |generation: u32| SLIDING.with(|s| s.get()) == generation;
+
+    // The divider goes below the sidebar's minimum width on the way, so
+    // the sidebar may shrink while it moves (GtkPaned clips it).
+    paned.set_shrink_start_child(true);
+    let width = if show {
+        let width = sidebar_width(paned, sidebar);
+        paned.set_position(0);
+        sidebar.set_visible(true);
+        width
+    } else {
+        let width = paned.position();
+        SIDEBAR_WIDTH.with(|w| w.set(width));
+        width
+    };
+    let (from, to) = if show { (0, width) } else { (width, 0) };
+
+    let step = {
+        let paned = paned.downgrade();
+        move |p: f64| {
+            if !current(generation) {
+                return false;
+            }
+            if let Some(paned) = paned.upgrade() {
+                let x = f64::from(from) + f64::from(to - from) * p;
+                paned.set_position(x.round() as i32);
+            }
+            true
+        }
+    };
+    let done = {
+        let paned = paned.downgrade();
+        let sidebar = sidebar.downgrade();
+        move || {
+            if !current(generation) {
+                return;
+            }
+            let (Some(paned), Some(sidebar)) = (paned.upgrade(), sidebar.upgrade()) else {
+                return;
+            };
+            if !show {
+                sidebar.set_visible(false);
+            }
+            paned.set_position(width);
+            paned.set_shrink_start_child(false);
+        }
+    };
+    animate(paned, DURATION, step, done);
+    true
+}
+
+/// The width the sidebar had before it slid out, or its natural width.
+fn sidebar_width(paned: &gtk::Paned, sidebar: &gtk::Widget) -> i32 {
+    let saved = SIDEBAR_WIDTH.with(Cell::get);
+    if saved > 0 {
+        saved
+    } else {
+        paned
+            .position()
+            .max(sidebar.measure(gtk::Orientation::Horizontal, -1).1)
+    }
+}
+
+// ---- Scrolling -----------------------------------------------------------
+
+/// Keys that move the selection (Viaduct's shortcuts and the list's own).
+fn moves_selection(key: gtk::gdk::Key) -> bool {
+    use gtk::gdk::Key;
+    matches!(
+        key,
+        Key::Up
+            | Key::Down
+            | Key::KP_Up
+            | Key::KP_Down
+            | Key::Home
+            | Key::End
+            | Key::j
+            | Key::k
+            | Key::n
+            | Key::N
+    )
+}
+
+/// Scroll `scroller` smoothly when the keyboard moves the selection out of
+/// view, as NetNewsWire scrolls its timeline and sidebar with
+/// `animator()`. The list still decides where to scroll; this eases the
+/// view from where it was to there over 0.25 s. Scrolling by wheel,
+/// touchpad or scroll bar is untouched.
+pub fn smooth_keyboard_scrolling(window: &impl IsA<gtk::Window>, scroller: &gtk::ScrolledWindow) {
+    let adjustment = scroller.vadjustment();
+    let state = Rc::new(ScrollState::default());
+    state.last.set(adjustment.value());
+
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let state = state.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let plain = !modifiers.intersects(
+                gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK,
+            );
+            if plain && moves_selection(key) {
+                state.key_at.set(Some(Instant::now()));
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    window.as_ref().add_controller(keys);
+
+    let weak_scroller = scroller.downgrade();
+    adjustment.connect_value_changed(move |adjustment| {
+        let value = adjustment.value();
+        // Our own change. GtkAdjustment's value-changed doesn't recurse:
+        // a change made inside the handler comes back after it returns.
+        let ours = state
+            .expect
+            .take()
+            .is_some_and(|expected| (expected - value).abs() < 0.5);
+        if state.setting.get() || ours {
+            return;
+        }
+        let from = state.last.replace(value);
+        let fresh = state
+            .key_at
+            .get()
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(200));
+        if let Some(target) = state.target.get() {
+            // The list holding its scroll target while we ease toward it:
+            // keep easing.
+            if (value - target).abs() < 0.5 {
+                state.set(adjustment, state.shown.get());
+                return;
+            }
+            // The list rounding our value to a whole row offset.
+            if (value - state.shown.get()).abs() < 2.0 {
+                return;
+            }
+            // Anything else (a wheel, a new key): give way to it.
+            state.target.set(None);
+            if !fresh {
+                return;
+            }
+        }
+        if !fresh || !enabled() || (value - from).abs() < 1.0 {
+            return;
+        }
+        let Some(scroller) = weak_scroller.upgrade() else {
+            return;
+        };
+        let start = if state.target.get().is_some() {
+            state.shown.get()
+        } else {
+            from
+        };
+        state.key_at.set(None);
+        state.target.set(Some(value));
+        let generation = state.generation.get() + 1;
+        state.generation.set(generation);
+        state.set(adjustment, start);
+
+        let step = {
+            let state = state.clone();
+            let adjustment = adjustment.clone();
+            move |p: f64| {
+                if state.generation.get() != generation || state.target.get().is_none() {
+                    return false;
+                }
+                state.set(&adjustment, start + (value - start) * p);
+                true
+            }
+        };
+        let done = {
+            let state = state.clone();
+            let adjustment = adjustment.clone();
+            move || {
+                if state.generation.get() == generation {
+                    state.set(&adjustment, value);
+                    state.target.set(None);
+                }
+            }
+        };
+        animate(&scroller, DURATION, step, done);
+    });
+}
+
+#[derive(Default)]
+struct ScrollState {
+    /// The value before the latest change.
+    last: Cell<f64>,
+    /// When a selection key was last pressed.
+    key_at: Cell<Option<Instant>>,
+    /// Where the list wants to be while we ease toward it.
+    target: Cell<Option<f64>>,
+    /// The value we last showed.
+    shown: Cell<f64>,
+    /// Set while we change the value ourselves.
+    setting: Cell<bool>,
+    /// The value we set, until its (possibly late) change signal arrives.
+    expect: Cell<Option<f64>>,
+    generation: Cell<u32>,
+}
+
+impl ScrollState {
+    fn set(&self, adjustment: &gtk::Adjustment, value: f64) {
+        self.setting.set(true);
+        self.expect.set(Some(value));
+        adjustment.set_value(value);
+        self.setting.set(false);
+        self.shown.set(value);
+        self.last.set(adjustment.value());
+    }
+}
+
+// ---- Disclosure ----------------------------------------------------------
+
+thread_local! {
+    /// Rows a folder's expansion just added, to fade in when they bind.
+    static APPEARING: RefCell<Vec<(glib::WeakRef<gtk::TreeListRow>, Instant)>> =
+        RefCell::default();
+}
+
+/// Note the rows an expansion adds to the sidebar's tree model (`inner`,
+/// before the list hears of them), so [`appear`] can fade them in. A
+/// rebuild of the whole tree adds rows too, but not right under their
+/// own parent's row, so it doesn't count.
+pub fn note_expanded_rows(inner: &gio::ListModel, position: u32, removed: u32, added: u32) {
+    if removed != 0 || added == 0 || position == 0 || !enabled() {
+        return;
+    }
+    let row = |i: u32| inner.item(i).and_downcast::<gtk::TreeListRow>();
+    let (Some(parent), Some(first)) = (row(position - 1), row(position)) else {
+        return;
+    };
+    if first.parent().as_ref() != Some(&parent) || !parent.is_expanded() {
+        return;
+    }
+    let now = Instant::now();
+    APPEARING.with_borrow_mut(|rows| {
+        rows.retain(|(row, at)| row.upgrade().is_some() && at.elapsed() < DURATION);
+        rows.extend(
+            (position..position + added)
+                .filter_map(row)
+                .map(|r| (r.downgrade(), now)),
+        );
+    });
+}
+
+/// Fade `widget` in if it is being bound to a row an expansion just
+/// added (`nnw.css`, `.nnw-appear`).
+pub fn appear(row: &gtk::TreeListRow, widget: &gtk::Widget) {
+    let fresh = APPEARING.with_borrow(|rows| {
+        rows.iter()
+            .any(|(r, at)| at.elapsed() < DURATION && r.upgrade().is_some_and(|r| &r == row))
+    });
+    if !fresh {
+        widget.remove_css_class("nnw-appear");
+        return;
+    }
+    widget.add_css_class("nnw-appear");
+    let widget = widget.downgrade();
+    glib::timeout_add_local_once(DURATION, move || {
+        if let Some(widget) = widget.upgrade() {
+            widget.remove_css_class("nnw-appear");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn easing_starts_and_ends_at_rest_and_never_turns_back() {
+        assert_eq!(ease_in_out(0.0), 0.0);
+        assert_eq!(ease_in_out(1.0), 1.0);
+        assert!((ease_in_out(0.5) - 0.5).abs() < 1e-9);
+        // Clamped outside 0..1 (a late frame overshoots t).
+        assert_eq!(ease_in_out(1.4), 1.0);
+        let mut last = 0.0;
+        for i in 1..=100 {
+            let v = ease_in_out(f64::from(i) / 100.0);
+            assert!(v >= last);
+            last = v;
+        }
+        // Slow at both ends, as ease-in-ease-out is.
+        assert!(ease_in_out(0.1) < 0.1);
+        assert!(ease_in_out(0.9) > 0.9);
+    }
+
+    #[test]
+    fn selection_keys_are_the_navigation_keys() {
+        use gtk::gdk::Key;
+        for key in [Key::Down, Key::Up, Key::j, Key::k, Key::n] {
+            assert!(moves_selection(key));
+        }
+        for key in [Key::space, Key::Return, Key::a] {
+            assert!(!moves_selection(key));
+        }
+    }
+}

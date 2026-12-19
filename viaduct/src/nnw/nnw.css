@@ -810,3 +810,77 @@ window.nnw-alert label.nnw-alert-body {
   color: var(--nnw-label);
 }
 window.nnw-alert button { min-height: 28px; }
+
+/* ---- Motion (nnw/motion.rs) ------------------------------------------- */
+
+/* GTK drops every transition and animation here when the desktop turns
+ * animations off (gtk-enable-animations). */
+
+/* Selection is instant, as in AppKit tables (GTK's theme fades it). */
+.nnw-sidebar listview > row,
+.nnw-sidebar treeexpander,
+.nnw-timeline listview > row,
+.nnw-timeline listview > row label {
+  transition: none;
+}
+
+/* The disclosure chevron turns a quarter turn as the folder opens or
+ * closes, as NSOutlineView's does, and the folder's feeds fade in under
+ * it as they come into view. */
+.nnw-sidebar treeexpander expander {
+  -gtk-icon-source: -gtk-icontheme("pan-end-symbolic");
+  -gtk-icon-transform: rotate(0deg);
+  transition: -gtk-icon-transform 200ms ease-in-out;
+}
+.nnw-sidebar treeexpander expander:checked {
+  -gtk-icon-source: -gtk-icontheme("pan-end-symbolic");
+  -gtk-icon-transform: rotate(90deg);
+}
+.nnw-sidebar treeexpander expander:dir(rtl) {
+  -gtk-icon-source: -gtk-icontheme("pan-start-symbolic");
+}
+.nnw-sidebar treeexpander expander:dir(rtl):checked {
+  -gtk-icon-transform: rotate(-90deg);
+}
+/* On a focused selection the chevron turns white with the row's text. */
+.nnw-sidebar listview:focus-within > row:selected > treeexpander:not(.nnw-group) expander {
+  color: var(--nnw-on-selection);
+}
+@keyframes nnw-appear {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+.nnw-sidebar treeexpander.nnw-appear { animation: nnw-appear 200ms ease-out; }
+
+/* Sheets and alerts come in over 0.2 s (AppKit slides a sheet down from
+ * the title bar; a window here can only fade and settle). */
+@keyframes nnw-sheet-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes nnw-sheet-settle {
+  from { transform: translateY(-10px); }
+  to { transform: none; }
+}
+window.nnw-sheet,
+window.nnw-alert { animation: nnw-sheet-in 200ms ease-out; }
+window.nnw-sheet > box,
+window.nnw-alert > box { animation: nnw-sheet-settle 220ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+/* Tahoe's glass buttons light up under the pointer gradually. */
+.nnw-toolbar button.nnw-glass,
+.nnw-toolbar menubutton.nnw-glass > button,
+.nnw-toolbar button.nnw-capsule-button,
+.nnw-toolbar menubutton.nnw-capsule-button > button,
+.nnw-statusbar menubutton > button {
+  transition: background-color 150ms ease-out, filter 150ms ease-out;
+}
+
+/* No glow at a list's ends: macOS scroll views show none. */
+.nnw-sidebar scrolledwindow > overshoot,
+.nnw-timeline scrolledwindow > overshoot,
+.nnw-sidebar scrolledwindow > undershoot,
+.nnw-timeline scrolledwindow > undershoot {
+  background: none;
+  box-shadow: none;
+}
