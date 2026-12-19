@@ -195,11 +195,12 @@ fn update_fonts(settings: &gio::Settings, provider: &gtk::CssProvider) {
     let ui = crate::nnw::ui_font_fallback(font_ui(settings));
     if !ui.is_empty() {
         // `window` is GTK's root selector for application widgets; the
-        // rule cascades to every label/entry/button inside. Specifying
-        // a single family + the inherit fallback so weight / style are
-        // unchanged.
+        // rule cascades to every label/entry/button inside. Popovers
+        // (menus) and tooltips are surfaces of their own that don't
+        // inherit it, so they're named too. Specifying a single family +
+        // the inherit fallback so weight / style are unchanged.
         css.push_str(&format!(
-            "window {{ font-family: \"{}\", inherit; }}\n",
+            "window, popover, tooltip {{ font-family: \"{}\", inherit; }}\n",
             css_escape(&ui)
         ));
     }

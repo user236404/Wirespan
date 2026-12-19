@@ -236,12 +236,9 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
     ),
     ("sheet-label", "#262626", "#dcdcdc"),
     // Menus: Tahoe's menu material over a dark window measures #474644
-    // (the + menu); its rim is a lighter hairline.
-    (
-        "menu-bg",
-        "rgba(242, 242, 242, 0.98)",
-        "rgba(71, 70, 68, 0.98)",
-    ),
+    // (the + menu); its rim is a lighter hairline. Solid: GTK has no
+    // blur, and text showing through unblurred reads as a glitch.
+    ("menu-bg", "#f2f2f2", "#474644"),
     (
         "menu-rim",
         "rgba(0, 0, 0, 0.13)",

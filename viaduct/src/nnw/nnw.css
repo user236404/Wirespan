@@ -521,6 +521,16 @@ windowcontrols.nnw-traffic:backdrop:not(:hover) > button {
 
 /* ---- Every window ---------------------------------------------------- */
 
+/* A popover's own node spans its whole surface, the shadow's margin
+ * included, and vir-gtk's base sheet paints every `.background` (which
+ * GtkPopover carries) with the window color: a gray box around the
+ * rounded panel. Only the panel (contents) is drawn. */
+popover,
+popover.background {
+  background: none;
+  box-shadow: none;
+  border: none;
+}
 popover > contents {
   border-radius: 10px;
   border-color: var(--nnw-glass-border);

@@ -55,6 +55,29 @@ mod tests {
             .collect()
     }
 
+    /// GTK parses the whole sheet, in both modes, without one error: a
+    /// declaration GTK rejects is dropped silently at run time.
+    #[gtk::test]
+    fn sheet_parses_cleanly() {
+        if gtk::init().is_err() {
+            return; // no display to test against
+        }
+        for dark in [false, true] {
+            let provider = gtk::CssProvider::new();
+            let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            {
+                let errors = errors.clone();
+                provider.connect_parsing_error(move |_, section, error| {
+                    errors
+                        .borrow_mut()
+                        .push(format!("{}: {error}", section.to_str()));
+                });
+            }
+            provider.load_from_string(&sheet(dark));
+            assert!(errors.borrow().is_empty(), "{:#?}", errors.borrow());
+        }
+    }
+
     #[test]
     fn sheet_sets_no_font_family() {
         assert!(!SHEET.contains("font-family"));
