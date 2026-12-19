@@ -183,7 +183,7 @@ pub fn install(window: &ViaductWindow) {
     left.add_css_class("nnw-status-left");
     // The count label expands within the section, not the section itself.
     left.set_hexpand(false);
-    left.append(&gear_button(window));
+    left.append(&gear_button(window, &actions));
     let progress = imp.refresh_progress_bar.get();
     bar.remove(&progress);
     progress.set_width_request(40);
@@ -248,60 +248,44 @@ pub fn install(window: &ViaductWindow) {
     });
 }
 
-/// The gear menu (`statusBarViewGearMenu`): Refresh and the sidebar
-/// toggle, New Feed and New Folder, then the commands Viaduct's main menu
-/// held (sorting, OPML, accounts, Preferences), since that menu's button
-/// is gone in this layout.
-fn gear_button(window: &ViaductWindow) -> gtk::MenuButton {
+/// The gear menu (`statusBarViewGearMenu`, MainWindowController.swift and
+/// SidebarViewController+ContextualMenus.swift): Refresh and the sidebar
+/// toggle; New Feed and New Folder; then, when something is selected, its
+/// name as a dim header with its own commands indented under it, grouped
+/// as NetNewsWire groups them. It is built anew each time it opens.
+///
+/// For a feed: Mark All as Read; Open Home Page; Copy Feed URL and Copy
+/// Home Page URL; the Notify About New Articles and Always Use Reader View
+/// toggles; Rename, Move to Folder (Viaduct's; NetNewsWire moves feeds by
+/// dragging) and Delete. A folder or a smart feed has Mark All as Read
+/// (Viaduct can't rename or delete folders); a custom smart feed also has
+/// Delete.
+///
+/// The commands of Viaduct's main menu (sorting, OPML, accounts,
+/// Preferences, Quit), whose button is gone in this layout and which live
+/// in NetNewsWire's menu bar, follow under More.
+fn gear_button(window: &ViaductWindow, actions: &gio::SimpleActionGroup) -> gtk::MenuButton {
     let menu = gio::Menu::new();
 
     let top = gio::Menu::new();
     top.append(Some("Refresh"), Some("win.refresh"));
     top.append(Some("Hide Sidebar"), Some("win.toggle-sidebar"));
     menu.append_section(None, &top);
-    let sidebar = window.imp().sidebar_view.get();
-    sidebar.connect_visible_notify(move |sidebar| {
-        let label = if sidebar.get_visible() {
-            "Hide Sidebar"
-        } else {
-            "Show Sidebar"
-        };
-        top.remove(1);
-        top.insert(1, Some(label), Some("win.toggle-sidebar"));
-    });
 
     let add = gio::Menu::new();
     add.append(Some("New Feed…"), Some("win.add-feed"));
     add.append(Some("New Folder…"), Some("win.new-folder"));
-    add.append(Some("New Smart Feed…"), Some("win.new-smart-feed"));
     menu.append_section(None, &add);
 
-    let sort = gio::Menu::new();
-    for (label, target) in [
-        ("Newest First", "newest-first"),
-        ("Oldest First", "oldest-first"),
-        ("Title, A to Z", "title-ascending"),
-        ("Title, Z to A", "title-descending"),
-    ] {
-        let item = gio::MenuItem::new(Some(label), None);
-        item.set_action_and_target_value(Some("win.timeline-sort"), Some(&target.to_variant()));
-        sort.append_item(&item);
-    }
-    let view = gio::Menu::new();
-    view.append_submenu(Some("Sort Articles"), &sort);
-    view.append(Some("Show Read Articles"), Some("win.show-read"));
-    menu.append_section(None, &view);
+    // The selection's groups go between New Folder and More, rebuilt each
+    // time the menu opens (each a section of its own, so GTK separates
+    // them as NetNewsWire does).
+    let more = more_menu(window);
+    menu.append_section(None, &more);
 
-    // Viaduct's main menu, less its first section (the three items above).
-    if let Some(primary) = by_id(sidebar.upcast_ref(), "menu_btn")
-        .and_downcast::<gtk::MenuButton>()
-        .and_then(|button| button.menu_model())
-    {
-        for index in 1..primary.n_items() {
-            if let Some(section) = primary.item_link(index, gio::MENU_LINK_SECTION) {
-                menu.append_section(None, &section);
-            }
-        }
+    // No shortcuts beside the items, as in NetNewsWire's gear menu.
+    for section in [&top, &add] {
+        hide_accels(section);
     }
 
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -319,7 +303,344 @@ fn gear_button(window: &ViaductWindow) -> gtk::MenuButton {
     button.add_css_class("nnw-gear");
     button.update_property(&[gtk::accessible::Property::Label("Actions")]);
     menu_like(&button, gtk::Align::Start);
+
+    let gear = Rc::new(GearFeed {
+        feed: RefCell::default(),
+        actions: actions.clone(),
+    });
+    install_gear_actions(window, &gear);
+    {
+        let window = window.downgrade();
+        button.connect_active_notify(move |button| {
+            if !button.is_active() {
+                return;
+            }
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let showing = window.imp().sidebar_view.get().get_visible();
+            top.remove(1);
+            let toggle = gio::MenuItem::new(
+                Some(if showing {
+                    "Hide Sidebar"
+                } else {
+                    "Show Sidebar"
+                }),
+                Some("win.toggle-sidebar"),
+            );
+            toggle.set_attribute_value("accel", Some(&"".to_variant()));
+            top.insert_item(1, &toggle);
+            // Drop the last time's groups (everything between New Folder
+            // and More), then add this time's.
+            while menu.n_items() > 3 {
+                menu.remove(2);
+            }
+            for (i, group) in selection_groups(&window, &gear).iter().enumerate() {
+                menu.insert_section(2 + i as i32, None, group);
+            }
+        });
+    }
     button
+}
+
+/// Items under a selection's header sit one level in (NSMenuItem's
+/// indentationLevel 1, about 12pt): two en spaces of the 13pt menu font.
+const INDENT: &str = "\u{2002}\u{2002}";
+
+/// Give every item in `menu` an empty accel, so no shortcut shows.
+fn hide_accels(menu: &gio::Menu) {
+    let items: Vec<gio::MenuItem> = (0..menu.n_items())
+        .map(|i| gio::MenuItem::from_model(menu, i))
+        .collect();
+    menu.remove_all();
+    for item in items {
+        item.set_attribute_value("accel", Some(&"".to_variant()));
+        menu.append_item(&item);
+    }
+}
+
+fn item(label: &str, action: &str) -> gio::MenuItem {
+    let item = gio::MenuItem::new(Some(&format!("{INDENT}{label}")), Some(action));
+    item.set_attribute_value("accel", Some(&"".to_variant()));
+    item
+}
+
+fn section(items: &[gio::MenuItem]) -> gio::Menu {
+    let section = gio::Menu::new();
+    for item in items {
+        section.append_item(item);
+    }
+    section
+}
+
+/// The feed the gear menu's feed commands act on, and the `nnw` action
+/// group its own commands live in.
+struct GearFeed {
+    feed: RefCell<Option<crate::models::Feed>>,
+    actions: gio::SimpleActionGroup,
+}
+
+/// The gear menu's groups for what the sidebar has selected now, and
+/// point Viaduct's feed, folder and smart feed commands at it (they act
+/// on the "clicked" item, as from a right-click).
+fn selection_groups(window: &ViaductWindow, gear: &GearFeed) -> Vec<gio::Menu> {
+    use crate::ui::sidebar::SidebarItem;
+    let mut block = Vec::new();
+    gear.feed.replace(None);
+    let sidebar = window.imp().sidebar_view.get();
+    let Some(selected) = crate::ui::sidebar::selected_sidebar_item(&sidebar.selection()) else {
+        return block;
+    };
+    // The dim header: an item with no command, which GTK shows disabled.
+    let header = |name: &str| {
+        let header = gio::MenuItem::new(Some(name), Some("nnw.gear-header"));
+        header.set_attribute_value("accel", Some(&"".to_variant()));
+        header
+    };
+    match selected {
+        SidebarItem::Feed(feed) => {
+            let name = crate::ui::sidebar_view::display_name_for_feed(&feed);
+            *sidebar.imp().right_clicked_feed.borrow_mut() = Some(feed.clone());
+            block.push(section(&[
+                header(&name),
+                item("Mark All as Read", "win.mark-feed-read"),
+            ]));
+            if feed.home_page_url.is_some() {
+                block.push(section(&[item("Open Home Page", "nnw.open-home-page")]));
+            }
+            let mut copies = vec![item("Copy Feed URL", "win.copy-feed-url")];
+            if feed.home_page_url.is_some() {
+                copies.push(item("Copy Home Page URL", "nnw.copy-home-page-url"));
+            }
+            block.push(section(&copies));
+            block.push(section(&[
+                item("Notify About New Articles", "nnw.feed-notify"),
+                item("Always Use Reader View", "nnw.feed-reader-view"),
+            ]));
+            block.push(section(&[
+                item("Rename", "win.rename-feed"),
+                item("Move to Folder…", "win.move-feed"),
+                item("Delete", "win.delete-feed"),
+            ]));
+            load_feed_settings(window, &gear.actions, &feed);
+            gear.feed.replace(Some(feed));
+        }
+        SidebarItem::Folder(folder) => {
+            let name = folder.name.clone();
+            *sidebar.imp().right_clicked_folder.borrow_mut() = Some(folder);
+            block.push(section(&[
+                header(&name),
+                item("Mark All as Read", "win.mark-folder-read"),
+            ]));
+        }
+        SidebarItem::SmartFeed(name) => {
+            block.push(section(&[
+                header(&name),
+                item("Mark All as Read", "win.mark-all-read"),
+            ]));
+        }
+        SidebarItem::CustomSmartFeed(smart) => {
+            let name = smart.name.clone();
+            *window.imp().right_clicked_smart_feed.borrow_mut() = Some(smart);
+            block.push(section(&[
+                header(&name),
+                item("Mark All as Read", "win.mark-all-read"),
+            ]));
+            block.push(section(&[item("Delete", "win.delete-smart-feed")]));
+        }
+        SidebarItem::SmartFeedGroup | SidebarItem::CustomSmartFeedsGroup => {}
+    }
+    block
+}
+
+/// The gear menu's own commands, in the `nnw` group: the disabled header,
+/// the home page commands and the two feed settings.
+fn install_gear_actions(window: &ViaductWindow, gear: &Rc<GearFeed>) {
+    let actions = &gear.actions;
+    let header = gio::SimpleAction::new("gear-header", None);
+    header.set_enabled(false);
+    actions.add_action(&header);
+
+    let open = gio::SimpleAction::new("open-home-page", None);
+    {
+        let gear = gear.clone();
+        let window = window.downgrade();
+        open.connect_activate(move |_, _| {
+            let url = gear
+                .feed
+                .borrow()
+                .as_ref()
+                .and_then(|feed| feed.home_page_url.clone());
+            if let (Some(url), Some(window)) = (url, window.upgrade()) {
+                gtk::UriLauncher::new(&url).launch(Some(&window), gio::Cancellable::NONE, |_| {});
+            }
+        });
+    }
+    actions.add_action(&open);
+
+    let copy = gio::SimpleAction::new("copy-home-page-url", None);
+    {
+        let gear = gear.clone();
+        let window = window.downgrade();
+        copy.connect_activate(move |_, _| {
+            let url = gear
+                .feed
+                .borrow()
+                .as_ref()
+                .and_then(|feed| feed.home_page_url.clone());
+            if let (Some(url), Some(window)) = (url, window.upgrade()) {
+                window.clipboard().set_text(&url);
+            }
+        });
+    }
+    actions.add_action(&copy);
+
+    for (name, which) in [
+        ("feed-notify", FeedSetting::Notify),
+        ("feed-reader-view", FeedSetting::ReaderView),
+    ] {
+        let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
+        let gear = gear.clone();
+        let window = window.downgrade();
+        action.connect_change_state(move |action, value| {
+            let Some(on) = value.and_then(|v| v.get::<bool>()) else {
+                return;
+            };
+            action.set_state(&on.to_variant());
+            let feed = gear.feed.borrow().clone();
+            if let (Some(feed), Some(window)) = (feed, window.upgrade()) {
+                save_feed_setting(&window, feed, which, on);
+            }
+        });
+        actions.add_action(&action);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FeedSetting {
+    Notify,
+    ReaderView,
+}
+
+/// Show the feed's two settings on the toggles (unset until they load).
+fn load_feed_settings(
+    window: &ViaductWindow,
+    actions: &gio::SimpleActionGroup,
+    feed: &crate::models::Feed,
+) {
+    let set = |name: &str, on: bool| {
+        if let Some(action) = actions
+            .lookup_action(name)
+            .and_downcast::<gio::SimpleAction>()
+        {
+            action.set_state(&on.to_variant());
+        }
+    };
+    set("feed-notify", false);
+    set("feed-reader-view", false);
+    let account = window.account();
+    let id = feed.id.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    crate::spawn_on_runtime(async move {
+        let _ = tx.send(account.fetch_feed_settings(id).await);
+    });
+    let actions = actions.downgrade();
+    glib::spawn_future_local(async move {
+        let (Ok(Ok(Some(settings))), Some(actions)) = (rx.await, actions.upgrade()) else {
+            return;
+        };
+        for (name, on) in [
+            ("feed-notify", settings.new_article_notifications_enabled),
+            ("feed-reader-view", settings.reader_view_always_enabled),
+        ] {
+            if let Some(action) = actions
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
+                action.set_state(&on.to_variant());
+            }
+        }
+    });
+}
+
+/// Store one of the feed's settings, as the Feed Settings dialog does.
+fn save_feed_setting(
+    window: &ViaductWindow,
+    feed: crate::models::Feed,
+    which: FeedSetting,
+    on: bool,
+) {
+    let account = window.account();
+    crate::spawn_on_runtime(async move {
+        let existing = account
+            .fetch_feed_settings(feed.id.clone())
+            .await
+            .ok()
+            .flatten();
+        let mut settings = existing.unwrap_or_else(|| crate::models::FeedSettings {
+            feed_id: feed.id.clone(),
+            feed_url: feed.url.clone(),
+            home_page_url: feed.home_page_url.clone(),
+            icon_url: None,
+            favicon_url: None,
+            edited_name: feed.edited_name.clone(),
+            content_hash: None,
+            last_modified: None,
+            etag: None,
+            date_created: None,
+            max_age: None,
+            authors_json: None,
+            folder_relationship_json: None,
+            last_check_date: None,
+            reader_view_always_enabled: false,
+            new_article_notifications_enabled: false,
+            last_response_code: None,
+            favicon_discovery_at: None,
+        });
+        match which {
+            FeedSetting::Notify => settings.new_article_notifications_enabled = on,
+            FeedSetting::ReaderView => settings.reader_view_always_enabled = on,
+        }
+        if let Err(error) = account.upsert_feed_settings(settings).await {
+            tracing::warn!(?error, "feed setting upsert failed");
+        }
+    });
+}
+
+/// More: Viaduct's main menu (sorting, the read filter, OPML, accounts,
+/// Preferences, Quit), which NetNewsWire keeps in the menu bar.
+fn more_menu(window: &ViaductWindow) -> gio::Menu {
+    let more = gio::Menu::new();
+    let sort = gio::Menu::new();
+    for (label, target) in [
+        ("Newest First", "newest-first"),
+        ("Oldest First", "oldest-first"),
+        ("Title, A to Z", "title-ascending"),
+        ("Title, Z to A", "title-descending"),
+    ] {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some("win.timeline-sort"), Some(&target.to_variant()));
+        sort.append_item(&item);
+    }
+    let view = gio::Menu::new();
+    view.append_submenu(Some("Sort Articles"), &sort);
+    view.append(Some("Show Read Articles"), Some("win.show-read"));
+    more.append_section(None, &view);
+    // Viaduct's main menu, less its first section (New Feed and the like).
+    let sidebar = window.imp().sidebar_view.get();
+    if let Some(primary) = by_id(sidebar.upcast_ref(), "menu_btn")
+        .and_downcast::<gtk::MenuButton>()
+        .and_then(|button| button.menu_model())
+    {
+        for index in 1..primary.n_items() {
+            if let Some(section) = primary.item_link(index, gio::MENU_LINK_SECTION) {
+                more.append_section(None, &section);
+            }
+        }
+    }
+    let menu = gio::Menu::new();
+    menu.append_submenu(Some("More"), &more);
+    menu
 }
 
 /// Open the button's popover as AppKit opens a pop-up menu: no arrow,
@@ -334,24 +655,29 @@ fn menu_like(button: &gtk::MenuButton, align: gtk::Align) {
 
 /// The theme pop-up button: the current theme's name with up-and-down
 /// chevrons, a menu of the themes, then Viaduct's text size and line
-/// spacing controls (the article pane's own button is gone here).
+/// spacing controls (the article pane's own button is gone here) where
+/// NetNewsWire has Open Themes Folder and Open Themes Gallery (Viaduct's
+/// themes are built in, so it has neither).
 fn theme_button(window: &ViaductWindow) -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    let themes = gio::Menu::new();
-    let add_theme = |title: &str, nick: &str| {
+    let theme_item = |title: &str, nick: &str| {
         let item = gio::MenuItem::new(Some(title), None);
         item.set_action_and_target_value(Some("nnw.article-theme"), Some(&nick.to_variant()));
-        themes.append_item(&item);
+        item
     };
-    // As NetNewsWire lists them: Default, then the rest by name.
+    // As NetNewsWire lists them (ArticleThemesManager+Menu.swift): Default,
+    // a separator, then the rest by name, the current one checked.
+    let default = gio::Menu::new();
+    default.append_item(&theme_item("Default", DEFAULT_THEME));
+    menu.append_section(None, &default);
     let mut others: Vec<_> = crate::ui::article_renderer::THEMES
         .iter()
         .filter(|theme| theme.id != DEFAULT_THEME)
         .collect();
     others.sort_by_key(|theme| theme.display_name.to_lowercase());
-    add_theme("Default", DEFAULT_THEME);
+    let themes = gio::Menu::new();
     for theme in others {
-        add_theme(theme.display_name, &theme_nick(theme.id));
+        themes.append_item(&theme_item(theme.display_name, &theme_nick(theme.id)));
     }
     menu.append_section(None, &themes);
 

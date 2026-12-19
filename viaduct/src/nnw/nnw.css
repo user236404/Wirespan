@@ -541,8 +541,10 @@ popover > contents {
 /* ---- Menus (NSMenu on Tahoe) ----------------------------------------- */
 
 /* The + menu measures a #474644 panel in dark mode with a lighter
- * hairline rim, 8pt corners, 5pt above and below the items; items are
- * 24pt rows of 13pt text, 16pt in from the panel's edge. The highlight
+ * hairline rim, 10pt corners, 5pt above and below the items; items are
+ * 24pt rows of 13pt text, 15pt in from the panel's edge (14pt here: GTK
+ * keeps a check column in any menu with a toggle, where AppKit adds one
+ * only while an item is checked, so the inset splits the difference). The highlight
  * is an accent pill 5pt in from the sides. Menus open with no arrow,
  * lined up with their button (toolbar.rs, statusbar.rs). */
 popover.menu > contents,
@@ -550,7 +552,7 @@ dropdown > popover > contents,
 popover.nnw-menu > contents {
   padding: 5px;
   border: 1px solid var(--nnw-menu-rim);
-  border-radius: 8px;
+  border-radius: 10px;
   background-color: var(--nnw-menu-bg);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.35);
   color: var(--nnw-menu-label);
@@ -559,7 +561,7 @@ popover.menu > arrow,
 dropdown > popover > arrow { background: none; border: none; }
 popover.menu modelbutton {
   min-height: 24px;
-  padding: 0 11px;
+  padding: 0 11px 0 7px;
   border-radius: 5px;
   font-size: 13px;
   color: var(--nnw-menu-label);
@@ -579,15 +581,30 @@ popover.menu modelbutton > accelerator {
   color: var(--nnw-label-secondary);
 }
 popover.menu modelbutton:hover > accelerator { color: var(--nnw-on-selection-secondary); }
-popover.menu modelbutton > check,
-popover.menu modelbutton > radio {
-  min-width: 12px;
-  min-height: 12px;
-  margin-right: 6px;
-  border: none;
+/* Toggles and choices show a check mark when on and nothing when off,
+ * in a column before the text, as AppKit menus do. */
+popover.menu check,
+popover.menu radio,
+popover.menu check:checked,
+popover.menu radio:checked,
+popover.menu check:hover,
+popover.menu radio:hover {
+  min-width: 10px;
+  min-height: 10px;
+  margin-right: 3px;
+  border: 0 none transparent;
+  border-radius: 0;
+  outline: none;
   background: none;
   box-shadow: none;
   color: inherit;
+  -gtk-icon-source: none;
+  -gtk-icon-shadow: none;
+}
+popover.menu check:checked,
+popover.menu radio:checked {
+  -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+  -gtk-icon-size: 10px;
 }
 popover.menu modelbutton > arrow { color: inherit; }
 popover.menu separator {
