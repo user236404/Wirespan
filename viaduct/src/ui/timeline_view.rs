@@ -48,6 +48,8 @@ mod imp {
         pub selected_feed_id: RefCell<Option<String>>,
         /// Pending debounced FTS5 timeout, restarted on every keystroke.
         pub search_timeout: RefCell<Option<glib::SourceId>>,
+        /// The list holds search results (possibly none), not a feed's.
+        pub showing_search: std::cell::Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -272,6 +274,7 @@ impl TimelineView {
         let n_existing = store.n_items();
         let nodes: Vec<ArticleNode> = articles.into_iter().map(ArticleNode::new).collect();
         self.set_empty_state(false);
+        self.imp().showing_search.set(false);
         store.splice(0, n_existing, &nodes);
     }
 
@@ -283,6 +286,7 @@ impl TimelineView {
         // A search that matched nothing should explain itself, not fall back
         // to the generic "select a feed" empty state.
         self.set_empty_state(results.is_empty());
+        self.imp().showing_search.set(true);
         let nodes: Vec<ArticleNode> = results
             .into_iter()
             .map(|(article, snippet)| ArticleNode::with_snippet(article, snippet))
@@ -292,6 +296,7 @@ impl TimelineView {
 
     pub fn clear(&self) {
         self.set_empty_state(false);
+        self.imp().showing_search.set(false);
         let store = self.store();
         let n = store.n_items();
         if n > 0 {
@@ -381,13 +386,14 @@ impl TimelineView {
         self.imp().search_bar.is_search_mode()
     }
 
-    /// Whether the timeline is in search mode with a query typed, even
-    /// one that matched nothing. Mark All as Read and the post-refresh
-    /// reload go by this, not by whether the rows carry snippets: an empty
-    /// result has no rows to tell from, so a search that matched nothing
-    /// was taken for the feed's own list.
+    /// Whether the timeline shows search results, even none. Mark All as
+    /// Read, the post-refresh reload and Next Unread go by this, not by
+    /// whether the rows carry snippets: an empty result has no rows to
+    /// tell from, so a search that matched nothing was taken for the
+    /// feed's own list. It follows what the list holds rather than the
+    /// search bar, which the NetNewsWire look keeps hidden.
     pub fn is_searching(&self) -> bool {
-        self.search_active() && !self.imp().search_entry.text().trim().is_empty()
+        self.imp().showing_search.get()
     }
 
     /// Pull keyboard focus into the search entry. Called by the window's
