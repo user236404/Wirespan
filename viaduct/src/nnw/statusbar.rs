@@ -212,7 +212,7 @@ pub fn install(window: &ViaductWindow) {
     install_link(window, &link, &shown, &actions);
 
     // ---- The theme menu.
-    bar.append(&theme_button(window));
+    bar.append(&theme_button(&actions));
 
     // The left section is as wide as the sidebar, or just its content
     // when the sidebar is hidden.
@@ -655,10 +655,10 @@ fn menu_like(button: &gtk::MenuButton, align: gtk::Align) {
 
 /// The theme pop-up button: the current theme's name with up-and-down
 /// chevrons, a menu of the themes, then Viaduct's text size and line
-/// spacing controls (the article pane's own button is gone here) where
-/// NetNewsWire has Open Themes Folder and Open Themes Gallery (Viaduct's
-/// themes are built in, so it has neither).
-fn theme_button(window: &ViaductWindow) -> gtk::MenuButton {
+/// spacing (the article pane's own button is gone here) where NetNewsWire
+/// has Open Themes Folder and Open Themes Gallery (Viaduct's themes are
+/// built in, so it has neither).
+fn theme_button(actions: &gio::SimpleActionGroup) -> gtk::MenuButton {
     let menu = gio::Menu::new();
     let theme_item = |title: &str, nick: &str| {
         let item = gio::MenuItem::new(Some(title), None);
@@ -681,29 +681,18 @@ fn theme_button(window: &ViaductWindow) -> gtk::MenuButton {
     }
     menu.append_section(None, &themes);
 
+    // Viaduct's text size and line spacing, as two compact menu rows
+    // with steppers, then Reset as an ordinary item.
     const APPEARANCE: &str = "nnw-article-appearance";
-    let appearance = by_id(
-        window.imp().article_pane.get().upcast_ref(),
-        "appearance_btn",
-    )
-    .and_downcast::<gtk::MenuButton>()
-    .and_then(|button| button.popover())
-    .and_then(|popover| {
-        let child = popover.child();
-        popover.set_child(None::<&gtk::Widget>);
-        child
-    });
-    if appearance.is_some() {
-        let item = gio::MenuItem::new(None, None);
-        item.set_attribute_value("custom", Some(&APPEARANCE.to_variant()));
-        let section = gio::Menu::new();
-        section.append_item(&item);
-        menu.append_section(None, &section);
-    }
+    let item = gio::MenuItem::new(None, None);
+    item.set_attribute_value("custom", Some(&APPEARANCE.to_variant()));
+    let section = gio::Menu::new();
+    section.append_item(&item);
+    let reset = gio::MenuItem::new(Some("Reset Text Size and Spacing"), Some("nnw.reset-text"));
+    section.append_item(&reset);
+    menu.append_section(None, &section);
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
-    if let Some(appearance) = appearance {
-        popover.add_child(&appearance, APPEARANCE);
-    }
+    popover.add_child(&text_controls(actions), APPEARANCE);
 
     let title = gtk::Label::new(None);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 3);
@@ -741,6 +730,137 @@ fn theme_button(window: &ViaductWindow) -> gtk::MenuButton {
         super::connect_appearance_changed(update);
     }
     button
+}
+
+/// One of the theme menu's steppers: a setting, its range and step, and
+/// how its value reads.
+struct TextStepper {
+    name: &'static str,
+    key: &'static str,
+    min: i32,
+    max: i32,
+    step: i32,
+    show: fn(i32) -> String,
+}
+
+/// Text size (75 to 200 %, by 5) and line spacing (1.0 to 2.5×, by 0.1):
+/// a menu row each, the name on the left and a small stepper on the
+/// right, written straight to the settings the article pane follows.
+/// Reset (`nnw.reset-text`) is dim while both are at their defaults.
+fn text_controls(actions: &gio::SimpleActionGroup) -> gtk::Box {
+    use crate::preferences::keys::{ARTICLE_FONT_SCALE, ARTICLE_LINE_HEIGHT};
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    column.add_css_class("nnw-text-controls");
+    let Some(settings) = crate::preferences::settings() else {
+        return column;
+    };
+    let rows = [
+        TextStepper {
+            name: "Text Size",
+            key: ARTICLE_FONT_SCALE,
+            min: 75,
+            max: 200,
+            step: 5,
+            show: |v| format!("{v}%"),
+        },
+        TextStepper {
+            name: "Line Spacing",
+            key: ARTICLE_LINE_HEIGHT,
+            min: 100,
+            max: 250,
+            step: 10,
+            show: |v| {
+                let text = format!("{:.2}", f64::from(v) / 100.0);
+                format!("{}×", text.trim_end_matches('0').trim_end_matches('.'))
+            },
+        },
+    ];
+    for TextStepper {
+        name,
+        key,
+        min,
+        max,
+        step,
+        show,
+    } in rows
+    {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.add_css_class("nnw-text-row");
+        let label = gtk::Label::new(Some(name));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        row.append(&label);
+
+        let stepper = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        stepper.add_css_class("nnw-stepper");
+        stepper.set_valign(gtk::Align::Center);
+        let less = gtk::Button::from_icon_name(icons::WINDOW_MINIMIZE);
+        let value = gtk::Label::new(None);
+        value.add_css_class("nnw-stepper-value");
+        let more = gtk::Button::from_icon_name(icons::ADD);
+        less.update_property(&[gtk::accessible::Property::Label(&format!("Smaller {name}"))]);
+        more.update_property(&[gtk::accessible::Property::Label(&format!("Larger {name}"))]);
+        stepper.append(&less);
+        stepper.append(&value);
+        stepper.append(&more);
+        row.append(&stepper);
+        column.append(&row);
+
+        let sync = {
+            let settings = settings.clone();
+            let (value, less, more) = (value.downgrade(), less.downgrade(), more.downgrade());
+            move || {
+                let current = settings.int(key);
+                if let (Some(value), Some(less), Some(more)) =
+                    (value.upgrade(), less.upgrade(), more.upgrade())
+                {
+                    value.set_text(&show(current));
+                    less.set_sensitive(current > min);
+                    more.set_sensitive(current < max);
+                }
+            }
+        };
+        sync();
+        settings.connect_changed(Some(key), move |_, _| sync());
+        for (button, delta) in [(&less, -step), (&more, step)] {
+            let settings = settings.clone();
+            button.connect_clicked(move |_| {
+                // Snap to the step, so a value set elsewhere lands on it.
+                let current = settings.int(key);
+                let next = ((current + delta) / step * step).clamp(min, max);
+                if let Err(error) = settings.set_int(key, next) {
+                    tracing::warn!("{key} {next}: {error}");
+                }
+            });
+        }
+    }
+
+    let reset = gio::SimpleAction::new("reset-text", None);
+    let at_defaults = {
+        let settings = settings.clone();
+        move || settings.int(ARTICLE_FONT_SCALE) == 100 && settings.int(ARTICLE_LINE_HEIGHT) == 150
+    };
+    reset.set_enabled(!at_defaults());
+    {
+        let settings = settings.clone();
+        reset.connect_activate(move |_, _| {
+            for key in [ARTICLE_FONT_SCALE, ARTICLE_LINE_HEIGHT] {
+                settings.reset(key);
+            }
+        });
+    }
+    {
+        let reset = reset.downgrade();
+        settings.connect_changed(None, move |_, key| {
+            if (key == ARTICLE_FONT_SCALE || key == ARTICLE_LINE_HEIGHT)
+                && let Some(reset) = reset.upgrade()
+            {
+                reset.set_enabled(!at_defaults());
+            }
+        });
+    }
+    actions.add_action(&reset);
+    column
 }
 
 /// What the link label shows: the hovered link while there is one,

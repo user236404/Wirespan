@@ -567,7 +567,10 @@ popover.menu modelbutton {
   color: var(--nnw-menu-label);
   transition: none;
 }
-popover.menu modelbutton label { color: inherit; }
+popover.menu modelbutton label {
+  font-size: 13px;
+  color: inherit;
+}
 popover.menu modelbutton:hover,
 popover.menu modelbutton:selected {
   background-color: var(--nnw-accent);
@@ -613,6 +616,45 @@ popover.menu separator {
   background-color: var(--nnw-menu-separator);
 }
 popover.menu .title { font-weight: 700; }
+
+/* The theme menu's text size and line spacing (statusbar.rs): menu rows,
+ * the name in line with the themes above and a small stepper at the
+ * right edge, a 22pt capsule of − value + as AppKit's steppers and
+ * segmented controls are drawn. */
+.nnw-text-controls { padding: 2px 0; }
+.nnw-text-row {
+  min-height: 28px;
+  padding: 0 7px 0 22px;
+}
+popover.menu .nnw-text-row > label {
+  font-size: 13px;
+  color: var(--nnw-menu-label);
+}
+.nnw-stepper {
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 1px var(--nnw-menu-rim);
+}
+.nnw-stepper > button {
+  min-width: 24px;
+  min-height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--nnw-menu-label);
+}
+.nnw-stepper > button image { -gtk-icon-size: 10px; }
+.nnw-stepper > button:hover { background-color: var(--nnw-glass-hover); }
+.nnw-stepper > button:active { background-color: var(--nnw-glass-pressed); }
+.nnw-stepper > button:disabled { color: var(--nnw-label-disabled); }
+popover.menu .nnw-stepper-value {
+  min-width: 40px;
+  font-size: 12px;
+  font-feature-settings: "tnum";
+  color: var(--nnw-menu-label);
+}
 
 /* A pop-up button's list (the sheets' Folder and Account): the same
  * panel and rows, with a check before the chosen one. */
