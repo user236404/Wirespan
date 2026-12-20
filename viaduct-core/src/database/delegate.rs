@@ -255,6 +255,30 @@ pub trait AccountDelegate: Send + Sync {
     {
         Box::pin(async move { Ok(None) })
     }
+
+    /// Rename a folder server-side. `folder` is the folder as it is
+    /// now: its old name, server id and feeds. NNW counterpart:
+    /// `renameFolder(with:to:)`.
+    fn server_rename_folder(
+        &self,
+        _account: Arc<Account>,
+        _folder: &crate::models::Folder,
+        _new_name: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    /// Delete a folder and the feeds in it server-side. `kept` holds the
+    /// ids of its feeds that also sit outside it: those stay subscribed
+    /// and only leave this folder. NNW counterpart: `removeFolder(with:)`.
+    fn server_delete_folder(
+        &self,
+        _account: Arc<Account>,
+        _folder: &crate::models::Folder,
+        _kept: &[String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async move { Ok(()) })
+    }
 }
 
 pub struct LocalAccountDelegate;
@@ -842,6 +866,57 @@ impl AccountDelegate for InoreaderAccountDelegate {
                 (Some(source), None) => self.caller.delete_tagging(&token, &feed_id, &source).await,
                 (None, None) => Ok(()),
             }
+        })
+    }
+
+    /// The folder is a label: rename it in place. A folder with no
+    /// feeds has no label on the server yet (labels exist only as
+    /// taggings), so there is nothing to rename there.
+    fn server_rename_folder(
+        &self,
+        _account: Arc<Account>,
+        folder: &crate::models::Folder,
+        new_name: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+        let old_name = folder.name.clone();
+        let tagged = !folder.feeds.is_empty();
+        let new_name = new_name.to_string();
+        Box::pin(async move {
+            if !tagged {
+                return Ok(());
+            }
+            let token = self.get_auth_token().await?;
+            self.caller.rename_tag(&token, &old_name, &new_name).await
+        })
+    }
+
+    /// Unsubscribe each feed in the folder, or only untag one that is
+    /// also in another folder, then delete the label (NNW's
+    /// `removeFolderImpl`).
+    fn server_delete_folder(
+        &self,
+        _account: Arc<Account>,
+        folder: &crate::models::Folder,
+        kept: &[String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+        let name = folder.name.clone();
+        let feed_ids: Vec<String> = folder.feeds.iter().map(|f| f.id.clone()).collect();
+        let kept = kept.to_vec();
+        Box::pin(async move {
+            if feed_ids.is_empty() {
+                return Ok(());
+            }
+            let token = self.get_auth_token().await?;
+            for id in &feed_ids {
+                if kept.contains(id) {
+                    self.caller.delete_tagging(&token, id, &name).await?;
+                } else {
+                    self.caller.delete_subscription(&token, id).await?;
+                }
+            }
+            self.caller
+                .delete_tag(&token, &format!("user/-/label/{name}"))
+                .await
         })
     }
 
@@ -1811,9 +1886,74 @@ impl AccountDelegate for MinifluxAccountDelegate {
         })
     }
 
+    /// The folder is a category: rename it by its id. A folder with no
+    /// category yet (created here, no feed added) has nothing to rename
+    /// on the server.
+    fn server_rename_folder(
+        &self,
+        account: Arc<Account>,
+        folder: &crate::models::Folder,
+        new_name: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+        let category_id = miniflux_category_id(folder);
+        let new_name = new_name.to_string();
+        Box::pin(async move {
+            let Some(category_id) = category_id else {
+                return Ok(());
+            };
+            let endpoint = self.endpoint(&account).await?;
+            let credentials = self.credentials().await?;
+            self.caller
+                .rename_category(&endpoint, &credentials, category_id, &new_name)
+                .await
+        })
+    }
+
+    /// Deleting a category deletes its feeds on the server too. A folder
+    /// with no category yet has its feeds deleted one by one. A Miniflux
+    /// feed has one category, so none of them is kept elsewhere.
+    fn server_delete_folder(
+        &self,
+        account: Arc<Account>,
+        folder: &crate::models::Folder,
+        _kept: &[String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+        let category_id = miniflux_category_id(folder);
+        let feed_ids: Vec<String> = folder.feeds.iter().map(|f| f.id.clone()).collect();
+        Box::pin(async move {
+            if category_id.is_none() && feed_ids.is_empty() {
+                return Ok(());
+            }
+            let endpoint = self.endpoint(&account).await?;
+            let credentials = self.credentials().await?;
+            if let Some(category_id) = category_id {
+                return self
+                    .caller
+                    .delete_category(&endpoint, &credentials, category_id)
+                    .await;
+            }
+            for id in &feed_ids {
+                let feed_id: i64 = id.parse().map_err(|_| {
+                    ViaductError::Miniflux(crate::network::miniflux::MinifluxError::Server(
+                        format!("feed id {id} is not a Miniflux integer id"),
+                    ))
+                })?;
+                self.caller
+                    .delete_feed(&endpoint, &credentials, feed_id)
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+
     fn is_miniflux(&self) -> bool {
         true
     }
+}
+
+/// A folder's Miniflux category id, from the id stamped on it.
+fn miniflux_category_id(folder: &crate::models::Folder) -> Option<i64> {
+    folder.external_id.as_deref()?.parse().ok()
 }
 
 #[cfg(test)]

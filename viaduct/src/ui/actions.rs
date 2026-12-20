@@ -97,6 +97,15 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     register(window, "new-folder", |w| w.act_new_folder());
     // v2.4.0 per-feed settings
     register(window, "feed-settings", |w| w.act_feed_settings());
+    // NetNewsWire's contextual menu: the feed's home page and its two
+    // settings, and Rename and Delete for a folder.
+    register(window, "open-home-page", |w| w.act_open_clicked_home_page());
+    register(window, "copy-home-page-url", |w| {
+        w.act_copy_clicked_home_page_url()
+    });
+    window.install_feed_setting_toggles();
+    register(window, "rename-folder", |w| w.act_rename_clicked_folder());
+    register(window, "delete-folder", |w| w.act_delete_clicked_folder());
     // v2.6.0: drag-and-drop sidebar reorder fires this action after a
     // successful drop to repopulate the tree.
     register(window, "reload-sidebar", |w| {

@@ -236,9 +236,16 @@ impl SidebarView {
         feed_popover.set_parent(&imp.sidebar_list_view.get());
         let _ = imp.feed_popover.set(feed_popover);
 
-        // ---- Sidebar folder popover (smaller — just mark-read) ----
+        // ---- Sidebar folder popover ----
+        // In NetNewsWire's appearance both menus are rebuilt for the
+        // clicked row as they open (`show_feed_popover`,
+        // `show_folder_popover`).
         let folder_menu = gio::Menu::new();
         folder_menu.append(Some("Mark All as Read"), Some("win.mark-folder-read"));
+        let folder_edit = gio::Menu::new();
+        folder_edit.append(Some("Rename Folder…"), Some("win.rename-folder"));
+        folder_edit.append(Some("Delete Folder"), Some("win.delete-folder"));
+        folder_menu.append_section(None, &folder_edit);
         let folder_popover = gtk::PopoverMenu::from_model(Some(&folder_menu));
         folder_popover.set_has_arrow(false);
         crate::nnw::menu_at_pointer(&folder_popover);
@@ -266,14 +273,13 @@ impl SidebarView {
             else {
                 return;
             };
+            let unread = pick_unread_count_at(listview.upcast_ref::<gtk::Widget>(), x, y);
             match item {
                 SidebarItem::Feed(feed) => {
-                    *view.imp().right_clicked_feed.borrow_mut() = Some(feed);
-                    view.show_feed_popover(x, y);
+                    view.show_feed_popover(feed, unread, x, y);
                 }
                 SidebarItem::Folder(folder) => {
-                    *view.imp().right_clicked_folder.borrow_mut() = Some(folder);
-                    view.show_folder_popover(x, y);
+                    view.show_folder_popover(folder, unread, x, y);
                 }
                 SidebarItem::CustomSmartFeed(sf) => {
                     if let Some(window) = view
@@ -390,6 +396,16 @@ impl SidebarView {
 
     pub fn take_right_clicked_folder(&self) -> Option<crate::models::Folder> {
         self.imp().right_clicked_folder.borrow_mut().take()
+    }
+
+    /// The selected row's unread count (a folder's is its feeds' sum).
+    pub fn selected_unread_count(&self) -> u32 {
+        self.selection()
+            .selected_item()
+            .and_downcast::<gtk::TreeListRow>()
+            .and_then(|row| row.item().and_downcast::<TreeNode>())
+            .map(|node| node.unread_count())
+            .unwrap_or(0)
     }
 
     pub fn controller(&self) -> Option<Rc<TreeController>> {
@@ -752,8 +768,40 @@ impl SidebarView {
 
     // -------------------- Internal helpers --------------------
 
-    fn show_feed_popover(&self, x: f64, y: f64) {
+    /// The feed's menu at the pointer. In NetNewsWire's appearance it is
+    /// NetNewsWire's contextual menu for this feed (`menuForFeed`), with
+    /// its two settings checked as stored.
+    fn show_feed_popover(&self, feed: crate::models::Feed, unread: u32, x: f64, y: f64) {
+        if crate::nnw::layout_enabled() {
+            if let Some(window) = self
+                .root()
+                .and_downcast::<crate::ui::window::ViaductWindow>()
+            {
+                window.show_clicked_feed_settings(&feed);
+            }
+            let groups = crate::nnw::context_menu::feed(&feed, unread);
+            *self.imp().right_clicked_feed.borrow_mut() = Some(feed);
+            self.popup_menu(&groups, x, y);
+            return;
+        }
         let Some(popover) = self.imp().feed_popover.get() else {
+            return;
+        };
+        *self.imp().right_clicked_feed.borrow_mut() = Some(feed);
+        let rect = gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1);
+        popover.set_pointing_to(Some(&rect));
+        popover.popup();
+    }
+
+    /// The folder's menu at the pointer: NetNewsWire's (`menuForFolder`)
+    /// in its appearance.
+    fn show_folder_popover(&self, folder: crate::models::Folder, unread: u32, x: f64, y: f64) {
+        *self.imp().right_clicked_folder.borrow_mut() = Some(folder);
+        if crate::nnw::layout_enabled() {
+            self.popup_menu(&crate::nnw::context_menu::folder(unread), x, y);
+            return;
+        }
+        let Some(popover) = self.imp().folder_popover.get() else {
             return;
         };
         let rect = gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1);
@@ -761,13 +809,25 @@ impl SidebarView {
         popover.popup();
     }
 
-    fn show_folder_popover(&self, x: f64, y: f64) {
-        let Some(popover) = self.imp().folder_popover.get() else {
-            return;
-        };
+    /// A menu of `groups` at the pointer, built for this click. It goes
+    /// once it has closed (on idle: GTK closes a menu before it runs the
+    /// chosen command, which needs the popover still in the window).
+    fn popup_menu(&self, groups: &[crate::nnw::context_menu::Group], x: f64, y: f64) {
+        let popover = gtk::PopoverMenu::from_model(Some(&menu_from(groups)));
+        popover.set_has_arrow(false);
+        crate::nnw::menu_at_pointer(&popover);
+        popover.set_parent(&self.imp().sidebar_list_view.get());
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
         let rect = gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1);
         popover.set_pointing_to(Some(&rect));
-        popover.popup();
+        // GTK shows a new menu's separators from an idle of its own, after
+        // the popover would have measured itself without them and opened
+        // too short to show the last items. Opening on a later idle lets
+        // them count.
+        glib::idle_add_local_once(move || popover.popup());
     }
 
     fn show_smart_feed_popover(&self, x: f64, y: f64) {
@@ -886,6 +946,38 @@ fn pick_sidebar_item_at(listview: &gtk::Widget, x: f64, y: f64) -> Option<Sideba
         walker = w.parent();
     }
     None
+}
+
+/// The unread count of the row under (`x`, `y`): its tree node's, found
+/// through the row's expander.
+fn pick_unread_count_at(listview: &gtk::Widget, x: f64, y: f64) -> u32 {
+    let mut walker = listview.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(widget) = walker {
+        if let Some(expander) = widget.downcast_ref::<gtk::TreeExpander>() {
+            return expander
+                .item()
+                .and_downcast::<TreeNode>()
+                .map(|node| node.unread_count())
+                .unwrap_or(0);
+        }
+        walker = widget.parent();
+    }
+    0
+}
+
+/// A menu of `groups`, one section each, so GTK draws NetNewsWire's
+/// separators between them. A fresh model each time the popover opens:
+/// a popover keeps the size it had for the model it was built with.
+fn menu_from(groups: &[crate::nnw::context_menu::Group]) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for group in groups {
+        let section = gio::Menu::new();
+        for (label, action) in group {
+            section.append(Some(label), Some(action));
+        }
+        menu.append_section(None, &section);
+    }
+    menu
 }
 
 /// Stable identity of a sidebar row across tree rebuilds: a feed by URL

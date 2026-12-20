@@ -183,6 +183,17 @@ pub(crate) mod imp {
 /// back). Mirrors the old outer `AdwBreakpoint` at 600sp.
 const SIDEBAR_AUTOHIDE_WIDTH: i32 = 600;
 
+/// The right-clicked feed's two settings, as window actions
+/// (`win.feed-notify`, `win.feed-reader-view`).
+pub(crate) const FEED_NOTIFY: &str = "feed-notify";
+pub(crate) const FEED_READER_VIEW: &str = "feed-reader-view";
+
+#[derive(Clone, Copy)]
+enum FeedSetting {
+    Notify,
+    ReaderView,
+}
+
 glib::wrapper! {
     pub struct ViaductWindow(ObjectSubclass<imp::ViaductWindow>)
         @extends gtk::Widget, gtk::Window, gtk::ApplicationWindow,
@@ -1541,6 +1552,143 @@ impl ViaductWindow {
         self.show_toast("Feed URL copied.");
     }
 
+    /// Open Home Page (NNW's contextual menu): the right-clicked feed's
+    /// home page in the browser.
+    pub(crate) fn act_open_clicked_home_page(&self) {
+        let Some(feed) = self.imp().sidebar_view.get().take_right_clicked_feed() else {
+            return;
+        };
+        let Some(url) = feed.home_page_url.filter(|url| !url.is_empty()) else {
+            return;
+        };
+        // The same scheme gate as an article's link: a feed sets its own
+        // home page URL.
+        if !crate::ui::article_renderer::is_openable_url(&url) {
+            tracing::warn!(%url, "refusing to open a non-web home page");
+            self.show_toast("This feed's home page can't be opened");
+            return;
+        }
+        crate::ui::open_uri::open(
+            self,
+            &url,
+            "Couldn't open the home page: no web browser is set up",
+        );
+    }
+
+    /// Copy Home Page URL (NNW's contextual menu).
+    pub(crate) fn act_copy_clicked_home_page_url(&self) {
+        let Some(feed) = self.imp().sidebar_view.get().take_right_clicked_feed() else {
+            return;
+        };
+        let Some(url) = feed.home_page_url.filter(|url| !url.is_empty()) else {
+            return;
+        };
+        self.clipboard().set_text(&url);
+        self.show_toast("Home page URL copied.");
+    }
+
+    /// `win.feed-notify` and `win.feed-reader-view`: NNW's Notify About
+    /// New Articles and Always Use Reader View, checked when the
+    /// right-clicked feed has them on. A menu shows the feed's settings
+    /// with [`Self::show_clicked_feed_settings`] as it opens.
+    pub(crate) fn install_feed_setting_toggles(&self) {
+        for (name, which) in [
+            (FEED_NOTIFY, FeedSetting::Notify),
+            (FEED_READER_VIEW, FeedSetting::ReaderView),
+        ] {
+            let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
+            let window = self.downgrade();
+            action.connect_change_state(move |action, value| {
+                let (Some(on), Some(window)) =
+                    (value.and_then(|v| v.get::<bool>()), window.upgrade())
+                else {
+                    return;
+                };
+                let Some(feed) = window.imp().sidebar_view.get().take_right_clicked_feed() else {
+                    return;
+                };
+                action.set_state(&on.to_variant());
+                window.save_feed_setting(feed, which, on);
+            });
+            self.add_action(&action);
+        }
+    }
+
+    /// Show `feed`'s two settings on the toggles: off until they load.
+    pub(crate) fn show_clicked_feed_settings(&self, feed: &crate::models::Feed) {
+        let set = |window: &Self, name: &str, on: bool| {
+            if let Some(action) = window
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
+                action.set_state(&on.to_variant());
+            }
+        };
+        set(self, FEED_NOTIFY, false);
+        set(self, FEED_READER_VIEW, false);
+        let account = self.account();
+        let id = feed.id.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::spawn_on_runtime(async move {
+            let _ = tx.send(account.fetch_feed_settings(id).await);
+        });
+        let window = self.downgrade();
+        glib::spawn_future_local(async move {
+            let (Ok(Ok(Some(settings))), Some(window)) = (rx.await, window.upgrade()) else {
+                return;
+            };
+            set(
+                &window,
+                FEED_NOTIFY,
+                settings.new_article_notifications_enabled,
+            );
+            set(
+                &window,
+                FEED_READER_VIEW,
+                settings.reader_view_always_enabled,
+            );
+        });
+    }
+
+    /// Store one of the feed's settings, as the Feed Settings dialog does.
+    fn save_feed_setting(&self, feed: crate::models::Feed, which: FeedSetting, on: bool) {
+        let account = self.account();
+        crate::spawn_on_runtime(async move {
+            let existing = account
+                .fetch_feed_settings(feed.id.clone())
+                .await
+                .ok()
+                .flatten();
+            let mut settings = existing.unwrap_or_else(|| crate::models::FeedSettings {
+                feed_id: feed.id.clone(),
+                feed_url: feed.url.clone(),
+                home_page_url: feed.home_page_url.clone(),
+                icon_url: None,
+                favicon_url: None,
+                edited_name: feed.edited_name.clone(),
+                content_hash: None,
+                last_modified: None,
+                etag: None,
+                date_created: None,
+                max_age: None,
+                authors_json: None,
+                folder_relationship_json: None,
+                last_check_date: None,
+                reader_view_always_enabled: false,
+                new_article_notifications_enabled: false,
+                last_response_code: None,
+                favicon_discovery_at: None,
+            });
+            match which {
+                FeedSetting::Notify => settings.new_article_notifications_enabled = on,
+                FeedSetting::ReaderView => settings.reader_view_always_enabled = on,
+            }
+            if let Err(error) = account.upsert_feed_settings(settings).await {
+                tracing::warn!(?error, "feed setting upsert failed");
+            }
+        });
+    }
+
     /// Confirmation-gated feed removal. Presents an `Alert`
     /// with destructive-action styling on Delete; on confirm, calls
     /// `Account::remove_feed` and reloads the sidebar. Article rows
@@ -2067,6 +2215,151 @@ impl ViaductWindow {
                 window.reload_current_timeline();
             }
         });
+    }
+
+    /// Rename (NNW's contextual menu) for the right-clicked folder: the
+    /// rename sheet in this appearance, an alert in Viaduct's own.
+    pub(crate) fn act_rename_clicked_folder(&self) {
+        let Some(folder) = self.imp().sidebar_view.get().take_right_clicked_folder() else {
+            return;
+        };
+        let name = folder.name;
+
+        if crate::nnw::layout_enabled() {
+            let window = self.downgrade();
+            let old = name.clone();
+            crate::nnw::sheet::rename(self, &name, move |new_name| {
+                if let Some(window) = window.upgrade() {
+                    window.rename_folder(old.clone(), new_name);
+                }
+            });
+            return;
+        }
+
+        let alert = Alert::new(
+            Some("Rename folder"),
+            Some("Choose a new name for this folder."),
+        );
+        alert.add_response("cancel", "Cancel");
+        alert.add_response("save", "Save");
+        alert.set_response_appearance("save", Appearance::Suggested);
+        alert.set_default_response(Some("save"));
+        let entry = gtk::Entry::builder()
+            .text(&name)
+            .activates_default(true)
+            .build();
+        entry.select_region(0, -1);
+        alert.set_extra_child(Some(&entry));
+        {
+            let entry = entry.clone();
+            glib::idle_add_local_once(move || {
+                entry.grab_focus();
+            });
+        }
+        let window = self.downgrade();
+        alert.connect_response(move |response| {
+            if response != "save" {
+                return;
+            }
+            if let Some(window) = window.upgrade() {
+                window.rename_folder(name.clone(), entry.text().to_string());
+            }
+        });
+        alert.present(Some(self));
+    }
+
+    /// Rename the folder `name` (`Account::rename_folder`) and show it.
+    fn rename_folder(&self, name: String, new_name: String) {
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() || trimmed == name {
+            return;
+        }
+        let taken = self
+            .imp()
+            .sidebar_view
+            .get()
+            .list_folder_names()
+            .contains(&trimmed);
+        if taken {
+            self.show_toast("A folder with that name already exists.");
+            return;
+        }
+        let account = self.account();
+        let window = self.downgrade();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::spawn_on_runtime(async move {
+            let _ = tx.send(account.rename_folder(&name, trimmed).await);
+        });
+        glib::spawn_future_local(async move {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            match rx.await {
+                Ok(Ok(true)) => window.reload_sidebar_after_opml_change(),
+                Ok(Ok(false)) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(?e, "rename_folder failed");
+                    window.show_toast("Couldn't rename the folder. See the log.");
+                }
+                Err(_) => {}
+            }
+        });
+    }
+
+    /// Delete (NNW's contextual menu) for the right-clicked folder, after
+    /// NetNewsWire's confirmation. The feeds in it go too, as there.
+    pub(crate) fn act_delete_clicked_folder(&self) {
+        let Some(folder) = self.imp().sidebar_view.get().take_right_clicked_folder() else {
+            return;
+        };
+        let name = folder.name;
+        let feeds = folder.feeds.len();
+        let detail = match feeds {
+            0 => format!("Are you sure you want to delete the “{name}” folder?"),
+            1 => format!(
+                "Are you sure you want to delete the “{name}” folder? The feed in it will be deleted too."
+            ),
+            n => format!(
+                "Are you sure you want to delete the “{name}” folder? The {n} feeds in it will be deleted too."
+            ),
+        };
+        let alert = Alert::new(Some("Delete Folder"), Some(&detail));
+        alert.add_response("cancel", "Cancel");
+        alert.add_response("delete", "Delete");
+        alert.set_response_appearance("delete", Appearance::Destructive);
+        alert.set_default_response(Some("cancel"));
+
+        let window = self.downgrade();
+        alert.connect_response(move |response| {
+            if response != "delete" {
+                return;
+            }
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let account = window.account();
+            let folder_name = name.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            crate::spawn_on_runtime(async move {
+                let _ = tx.send(account.remove_folder(&folder_name).await);
+            });
+            let window = window.downgrade();
+            glib::spawn_future_local(async move {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                match rx.await {
+                    Ok(Ok(true)) => window.reload_sidebar_after_opml_change(),
+                    Ok(Ok(false)) => {}
+                    Ok(Err(e)) => {
+                        tracing::warn!(?e, "remove_folder failed");
+                        window.show_toast("Couldn't delete the folder. See the log.");
+                    }
+                    Err(_) => {}
+                }
+            });
+        });
+        alert.present(Some(self));
     }
 
     /// Position and present the timeline row's context popover. Called
