@@ -313,9 +313,10 @@ nnw-thumbnail.nnw-loaded { background-color: transparent; }
 /* Round style (nnw/toolbar.rs sets the layout to close, minimize,
  * maximize on the left, where NetNewsWire's lights sit): GTK 4's own
  * window buttons as GNOME draws them, 24pt circles of the glyph's color
- * at a tenth with GTK's glyphs on them, a little stronger under the
- * pointer and pressed, dimmed in a window in the background. The first
- * is 18pt from the window's edge and the sidebar toggle 14pt after the
+ * at a tenth, a little stronger under the pointer and pressed. They are
+ * plain dots until the pointer comes over the group, when GTK's glyphs
+ * fade in on all three, as the lights' glyphs do on a Mac. The first is
+ * 18pt from the window's edge and the sidebar toggle 14pt after the
  * last. They are GTK's own window controls, so each does what the
  * desktop does for it. */
 windowcontrols.nnw-round {
@@ -340,10 +341,12 @@ windowcontrols.nnw-round > button > image {
   -gtk-icon-size: 16px;
   margin: 0;
   padding: 0;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
 }
+windowcontrols.nnw-round:hover > button > image { opacity: 1; }
 windowcontrols.nnw-round > button:hover { background-color: var(--nnw-window-button-hover); }
 windowcontrols.nnw-round > button:active { background-color: var(--nnw-window-button-pressed); }
-windowcontrols.nnw-round:backdrop:not(:hover) > button > image { opacity: 0.5; }
 
 /* Desktop style: the desktop's own layout, as quiet round buttons. */
 .nnw-toolbar windowcontrols:not(.nnw-round) > button {
