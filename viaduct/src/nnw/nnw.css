@@ -821,6 +821,14 @@ window.nnw-dialog button.image-button.flat {
  * right edge. */
 window.nnw-sheet dropdown > button,
 window.nnw-dialog dropdown > button { padding: 0 6px 0 10px; }
+/* The chosen item shows in a list row inside the button, which the
+ * theme gave a hover fill of its own: only the part behind the text
+ * changed. The button highlights as one instead. */
+dropdown > button > box > stack > row,
+dropdown > button > box > stack > row.activatable:hover {
+  background: none;
+  box-shadow: none;
+}
 dropdown.nnw-popup > button > box > arrow,
 window.nnw-dialog dropdown > button > box > arrow {
   -gtk-icon-source: -gtk-icontheme("nnw-caret-up-down-symbolic");
