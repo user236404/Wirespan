@@ -35,8 +35,9 @@
 //!   gray) plus 6.5 % of its brightness; the edge light 3.5 % of its
 //!   brightness and a little of its color.
 //! - The toolbar band over the timeline and the article is the sidebar's
-//!   color (#2B2A29 and #2A2928), not the panes' (palette `band-bg`), and
-//!   takes no top light.
+//!   color (#2B2A29 and #2A2928), not the panes' (palette `band-bg`).
+//!   It takes the same top light, weaker: 60 % of the sidebar's at the
+//!   sidebar's edge, fading to 25 % at the window's right edge.
 //! - The window's edge is a dark hairline outside and, inside it, a 1pt
 //!   light rim (white at 10 %) over the glass (`.nnw-rim`).
 //!
@@ -70,6 +71,12 @@ const FAR_BLUR: f32 = 0.1;
 const TOP_EXTENT: f32 = 5.0;
 /// The grain's tile, in points.
 const GRAIN_TILE: i32 = 128;
+/// The top light in the toolbar band over the timeline and the article,
+/// as a share of the sidebar's: this much at the sidebar's edge, fading
+/// evenly to the last at the window's right edge, so it weakens as the
+/// bar goes darker away from the sidebar.
+const BAND_LIGHT_AT_SIDEBAR: f32 = 0.6;
+const BAND_LIGHT_AT_RIGHT: f32 = 0.25;
 
 /// One part of the light at the window's top: at the edge, how much of
 /// the lightly blurred wallpaper's color (its difference from gray) and
@@ -768,17 +775,45 @@ pub enum Surface {
     #[default]
     Sidebar,
     /// A toolbar strip over the timeline or the article. Glass in dark
-    /// mode, where the strip is the sidebar's color; in light mode it is
-    /// the pane's own white, which the glass leaves alone.
+    /// mode, where the strip is the sidebar's color, its top light weaker
+    /// away from the sidebar ([`band_strength`]); in light mode it is the
+    /// pane's own white, which the glass leaves alone.
     Band,
     /// A whole window (the video window): lit at the top.
     Frame,
 }
 
-impl Surface {
-    fn lit(self) -> bool {
-        self != Surface::Band
-    }
+/// How much of the sidebar's top light comes through the toolbar band at
+/// `x` (window coordinates), with the sidebar's edge at `edge` and the
+/// window `width` wide.
+fn band_strength(x: f32, edge: f32, width: f32) -> f32 {
+    let span = (width - edge).max(1.0);
+    let t = ((x - edge) / span).clamp(0.0, 1.0);
+    BAND_LIGHT_AT_SIDEBAR + (BAND_LIGHT_AT_RIGHT - BAND_LIGHT_AT_SIDEBAR) * t
+}
+
+/// The right edge of the sidebar's glass in `window`, in its
+/// coordinates: 0 while the sidebar is hidden.
+fn sidebar_edge(window: &gtk::Window) -> f32 {
+    STATE.with_borrow(|state| {
+        state
+            .surfaces
+            .iter()
+            .filter_map(|weak| weak.upgrade())
+            .filter(|layer| {
+                layer.imp().surface.get() == Surface::Sidebar
+                    && layer.is_mapped()
+                    && layer
+                        .root()
+                        .is_some_and(|root| &root == window.upcast_ref::<gtk::Root>())
+            })
+            .find_map(|layer| {
+                layer
+                    .compute_point(window, &graphene::Point::new(layer.width() as f32, 0.0))
+                    .map(|point| point.x())
+            })
+            .unwrap_or(0.0)
+    })
 }
 
 mod imp {
@@ -787,6 +822,9 @@ mod imp {
     #[derive(Default)]
     pub struct GlassLayer {
         pub surface: Cell<Surface>,
+        /// Where the layer was in its window when last drawn: what it
+        /// draws depends on it.
+        pub drawn_at: Cell<Option<(f32, f32)>>,
     }
 
     #[glib::object_subclass]
@@ -819,6 +857,21 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             self.draw(snapshot);
         }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.parent_size_allocate(width, height, baseline);
+            // GTK keeps a moved widget's drawing, but the glass shows the
+            // part of the wallpaper behind it: draw again once it moves
+            // (a toolbar strip as the sidebar or a divider moves).
+            let obj = self.obj();
+            let at = obj.root().and_then(|root| {
+                obj.compute_point(&root, &graphene::Point::zero())
+                    .map(|point| (point.x(), point.y()))
+            });
+            if at.is_some() && at != self.drawn_at.get() {
+                obj.queue_draw();
+            }
+        }
     }
 
     impl GlassLayer {
@@ -836,6 +889,7 @@ mod imp {
             let Some(origin) = obj.compute_point(&window, &graphene::Point::zero()) else {
                 return;
             };
+            self.drawn_at.set(Some((origin.x(), origin.y())));
             let Some(monitor) = window
                 .surface()
                 .and_then(|s| WidgetExt::display(&window).monitor_at_surface(&s))
@@ -863,15 +917,44 @@ mod imp {
 
             snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, width, height));
             snapshot.append_scaled_texture(&layers.body, gsk::ScalingFilter::Linear, &picture);
-            for (texture, light) in layers.top.iter().filter(|_| surface.lit()) {
+            // In the band, the top light weakens away from the sidebar:
+            // a second mask, across.
+            let across = (surface == Surface::Band).then(|| {
+                let edge = sidebar_edge(&window);
+                let right = window.width() as f32;
+                [
+                    gsk::ColorStop::new(
+                        0.0,
+                        gdk::RGBA::new(1.0, 1.0, 1.0, band_strength(edge, edge, right)),
+                    ),
+                    gsk::ColorStop::new(
+                        1.0,
+                        gdk::RGBA::new(1.0, 1.0, 1.0, band_strength(right, edge, right)),
+                    ),
+                ]
+                .map(|stop| (stop, edge - origin.x(), right - origin.x()))
+            });
+            for (texture, light) in &layers.top {
                 let top = -origin.y();
                 let extent = TOP_EXTENT * light.falloff;
                 if top + extent <= 0.0 {
                     continue;
                 }
+                let lit = graphene::Rect::new(0.0, 0.0, width, (top + extent).min(height));
+                if let Some(stops) = &across {
+                    let (_, from, to) = stops[0];
+                    snapshot.push_mask(gsk::MaskMode::Alpha);
+                    snapshot.append_linear_gradient(
+                        &lit,
+                        &graphene::Point::new(from, 0.0),
+                        &graphene::Point::new(to.max(from + 1.0), 0.0),
+                        &stops.map(|(stop, _, _)| stop),
+                    );
+                    snapshot.pop();
+                }
                 snapshot.push_mask(gsk::MaskMode::Alpha);
                 snapshot.append_linear_gradient(
-                    &graphene::Rect::new(0.0, 0.0, width, (top + extent).min(height)),
+                    &lit,
                     &graphene::Point::new(0.0, top),
                     &graphene::Point::new(0.0, top + extent),
                     &top_light_stops(*light),
@@ -879,6 +962,9 @@ mod imp {
                 snapshot.pop();
                 snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Linear, &picture);
                 snapshot.pop();
+                if across.is_some() {
+                    snapshot.pop();
+                }
             }
             // The grain, lined up with the window so surfaces side by
             // side show one sheet of glass.
@@ -1137,6 +1223,21 @@ mod tests {
 
     /// The sky gives the sidebar's top the measured colors all the way
     /// down, and none past the glow's extent.
+    #[test]
+    fn the_band_light_weakens_away_from_the_sidebar() {
+        // Sidebar edge at 260 in a window 1200 wide.
+        assert_eq!(band_strength(260.0, 260.0, 1200.0), BAND_LIGHT_AT_SIDEBAR);
+        assert_eq!(band_strength(1200.0, 260.0, 1200.0), BAND_LIGHT_AT_RIGHT);
+        let middle = band_strength(730.0, 260.0, 1200.0);
+        assert!((middle - (BAND_LIGHT_AT_SIDEBAR + BAND_LIGHT_AT_RIGHT) / 2.0).abs() < 1e-6);
+        // Left of the edge (under the sidebar) and past the window: held.
+        assert_eq!(band_strength(0.0, 260.0, 1200.0), BAND_LIGHT_AT_SIDEBAR);
+        assert_eq!(band_strength(1500.0, 260.0, 1200.0), BAND_LIGHT_AT_RIGHT);
+        // Sidebar hidden: the fade runs across the whole window.
+        assert_eq!(band_strength(0.0, 0.0, 1200.0), BAND_LIGHT_AT_SIDEBAR);
+        const { assert!(BAND_LIGHT_AT_RIGHT < BAND_LIGHT_AT_SIDEBAR && BAND_LIGHT_AT_SIDEBAR < 1.0) };
+    }
+
     #[test]
     fn the_top_light_matches_the_screenshots() {
         for &(d, want) in MEASURED {

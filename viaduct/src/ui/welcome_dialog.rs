@@ -214,10 +214,10 @@ pub fn present(parent: &ViaductWindow) {
 
     scroller.set_child(Some(&outer));
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.append(&header);
-    content.append(&scroller);
-    dialog.set_child(Some(&content));
+    dialog.set_child(Some(&scroller));
+    // The header is the window's titlebar: in the content, GTK drew its
+    // own title bar above it as well and the window showed two.
+    dialog.set_titlebar(Some(&header));
 
     // Always mark as shown when the dialog closes by any path — close
     // button or escape key (a modal `gtk::Window` doesn't close on an

@@ -103,20 +103,17 @@ pub fn present(parent: &ViaductWindow) {
         .child(&content)
         .build();
 
-    let outer = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .build();
-    outer.append(&gtk::HeaderBar::new());
-    outer.append(&scroller);
-
     let window = gtk::Window::builder()
         .title("Preferences")
         .transient_for(parent)
         .modal(true)
         .default_width(600)
         .default_height(700)
-        .child(&outer)
+        .child(&scroller)
         .build();
+    // The header is the window's titlebar: in the content, GTK drew its
+    // own title bar above it as well and the window showed two.
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
     crate::ui::close_on_escape(&window);
     window.present();
 }
@@ -152,20 +149,17 @@ fn present_unavailable(parent: &ViaductWindow) {
         .child(&content)
         .build();
 
-    let outer = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .build();
-    outer.append(&gtk::HeaderBar::new());
-    outer.append(&scroller);
-
     let window = gtk::Window::builder()
         .title("Preferences")
         .transient_for(parent)
         .modal(true)
         .default_width(600)
         .default_height(400)
-        .child(&outer)
+        .child(&scroller)
         .build();
+    // The header is the window's titlebar: in the content, GTK drew its
+    // own title bar above it as well and the window showed two.
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
     crate::ui::close_on_escape(&window);
     window.present();
 }

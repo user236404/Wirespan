@@ -948,6 +948,70 @@ impl Account {
         .await
     }
 
+    /// Rename the folder `name` to `new_name` (trimmed). NNW:
+    /// `Folder.rename(to:)`. The server half runs first, as for every
+    /// sidebar edit. Returns false when nothing changed: an empty or
+    /// unchanged name, no such folder, or another folder already has
+    /// the new name.
+    pub async fn rename_folder(
+        self: &std::sync::Arc<Self>,
+        name: &str,
+        new_name: String,
+    ) -> Result<bool> {
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() || trimmed == name {
+            return Ok(false);
+        }
+        let opml = self.load_opml().await?;
+        if opml.folders.iter().any(|f| f.name == trimmed) {
+            return Ok(false);
+        }
+        let Some(folder) = opml.folders.iter().find(|f| f.name == name).cloned() else {
+            return Ok(false);
+        };
+        self.delegate
+            .server_rename_folder(self.clone(), &folder, &trimmed)
+            .await?;
+        let name = name.to_string();
+        self.update_opml(|opml| {
+            if opml.folders.iter().any(|f| f.name == trimmed) {
+                return (false, false);
+            }
+            match opml.folders.iter_mut().find(|f| f.name == name) {
+                Some(folder) => {
+                    folder.name = trimmed;
+                    (true, true)
+                }
+                None => (false, false),
+            }
+        })
+        .await
+    }
+
+    /// Delete the folder `name` and the feeds in it, as NetNewsWire's
+    /// Delete does. A feed that also sits outside the folder (top level
+    /// or in another folder) stays there. Their articles are pruned by
+    /// the next `cleanup_at_startup`, as for `remove_feed`. Returns true
+    /// when a folder was removed.
+    pub async fn remove_folder(self: &std::sync::Arc<Self>, name: &str) -> Result<bool> {
+        let opml = self.load_opml().await?;
+        let Some(folder) = opml.folders.iter().find(|f| f.name == name).cloned() else {
+            return Ok(false);
+        };
+        let kept = feeds_kept_elsewhere(&opml, &folder);
+        self.delegate
+            .server_delete_folder(self.clone(), &folder, &kept)
+            .await?;
+        let name = name.to_string();
+        self.update_opml(|opml| {
+            let before = opml.folders.len();
+            opml.folders.retain(|f| f.name != name);
+            let removed = opml.folders.len() != before;
+            (removed, removed)
+        })
+        .await
+    }
+
     /// v2.1.0: relocate a feed between standalone-list and folders.
     /// `target_folder = None` moves to the standalone list; `Some(name)`
     /// moves into that folder, creating it if it doesn't exist. Sweeps
@@ -1615,6 +1679,28 @@ fn place_feed(opml: &mut OpmlFile, feed: Feed, folder: Option<String>) -> (bool,
 
 /// Drop every entry for `feed_url`, top level and folders. Empty folders
 /// stay (NNW: folders are user-curated). Returns whether one was removed.
+/// The ids of `folder`'s feeds that are also at the top level or in
+/// another folder, so deleting the folder leaves them subscribed.
+fn feeds_kept_elsewhere(opml: &OpmlFile, folder: &Folder) -> Vec<String> {
+    let elsewhere: HashSet<&str> = opml
+        .standalone_feeds
+        .iter()
+        .chain(
+            opml.folders
+                .iter()
+                .filter(|other| other.name != folder.name)
+                .flat_map(|other| other.feeds.iter()),
+        )
+        .map(|feed| feed.url.as_str())
+        .collect();
+    folder
+        .feeds
+        .iter()
+        .filter(|feed| elsewhere.contains(feed.url.as_str()))
+        .map(|feed| feed.id.clone())
+        .collect()
+}
+
 fn remove_feed_entries(opml: &mut OpmlFile, feed_url: &str) -> bool {
     let before =
         opml.standalone_feeds.len() + opml.folders.iter().map(|f| f.feeds.len()).sum::<usize>();
@@ -1735,6 +1821,36 @@ fn status_flag_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A feed that is also top level or in another folder survives the
+    /// folder's deletion; one only in the folder goes with it.
+    #[test]
+    fn feeds_outside_the_folder_are_kept() {
+        let feed = |url: &str| Feed {
+            id: format!("id:{url}"),
+            url: url.to_string(),
+            name: None,
+            edited_name: None,
+            home_page_url: None,
+        };
+        let folder = |name: &str, urls: &[&str]| Folder {
+            name: name.to_string(),
+            external_id: None,
+            feeds: urls.iter().map(|u| feed(u)).collect(),
+        };
+        let opml = OpmlFile {
+            folders: vec![folder("News", &["a", "b", "c"]), folder("Tech", &["c"])],
+            standalone_feeds: vec![feed("b")],
+        };
+        assert_eq!(
+            feeds_kept_elsewhere(&opml, &opml.folders[0]),
+            vec!["id:b".to_string(), "id:c".to_string()]
+        );
+        assert_eq!(
+            feeds_kept_elsewhere(&opml, &opml.folders[1]),
+            vec!["id:c".to_string()]
+        );
+    }
 
     /// Marking read keeps the stored star and changing a star keeps the
     /// stored read flag; unchanged and repeated ids write nothing.

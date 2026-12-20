@@ -254,12 +254,9 @@ pub fn install(window: &ViaductWindow) {
 /// name as a dim header with its own commands indented under it, grouped
 /// as NetNewsWire groups them. It is built anew each time it opens.
 ///
-/// For a feed: Mark All as Read; Open Home Page; Copy Feed URL and Copy
-/// Home Page URL; the Notify About New Articles and Always Use Reader View
-/// toggles; Rename, Move to Folder (Viaduct's; NetNewsWire moves feeds by
-/// dragging) and Delete. A folder or a smart feed has Mark All as Read
-/// (Viaduct can't rename or delete folders); a custom smart feed also has
-/// Delete.
+/// A feed or a folder has NetNewsWire's contextual menu for it
+/// ([`super::context_menu`], the same one a right-click opens). A smart
+/// feed has Mark All as Read; a custom smart feed also has Delete.
 ///
 /// The commands of Viaduct's main menu (sorting, OPML, accounts,
 /// Preferences, Quit), whose button is gone in this layout and which live
@@ -304,11 +301,9 @@ fn gear_button(window: &ViaductWindow, actions: &gio::SimpleActionGroup) -> gtk:
     button.update_property(&[gtk::accessible::Property::Label("Actions")]);
     menu_like(&button, gtk::Align::Start);
 
-    let gear = Rc::new(GearFeed {
-        feed: RefCell::default(),
-        actions: actions.clone(),
-    });
-    install_gear_actions(window, &gear);
+    let header = gio::SimpleAction::new("gear-header", None);
+    header.set_enabled(false);
+    actions.add_action(&header);
     {
         let window = window.downgrade();
         button.connect_active_notify(move |button| {
@@ -335,7 +330,7 @@ fn gear_button(window: &ViaductWindow, actions: &gio::SimpleActionGroup) -> gtk:
             while menu.n_items() > 3 {
                 menu.remove(2);
             }
-            for (i, group) in selection_groups(&window, &gear).iter().enumerate() {
+            for (i, group) in selection_groups(&window).iter().enumerate() {
                 menu.insert_section(2 + i as i32, None, group);
             }
         });
@@ -373,65 +368,52 @@ fn section(items: &[gio::MenuItem]) -> gio::Menu {
     section
 }
 
-/// The feed the gear menu's feed commands act on, and the `nnw` action
-/// group its own commands live in.
-struct GearFeed {
-    feed: RefCell<Option<crate::models::Feed>>,
-    actions: gio::SimpleActionGroup,
-}
-
 /// The gear menu's groups for what the sidebar has selected now, and
 /// point Viaduct's feed, folder and smart feed commands at it (they act
 /// on the "clicked" item, as from a right-click).
-fn selection_groups(window: &ViaductWindow, gear: &GearFeed) -> Vec<gio::Menu> {
+fn selection_groups(window: &ViaductWindow) -> Vec<gio::Menu> {
     use crate::ui::sidebar::SidebarItem;
     let mut block = Vec::new();
-    gear.feed.replace(None);
     let sidebar = window.imp().sidebar_view.get();
     let Some(selected) = crate::ui::sidebar::selected_sidebar_item(&sidebar.selection()) else {
         return block;
     };
+    let unread = sidebar.selected_unread_count();
     // The dim header: an item with no command, which GTK shows disabled.
     let header = |name: &str| {
         let header = gio::MenuItem::new(Some(name), Some("nnw.gear-header"));
         header.set_attribute_value("accel", Some(&"".to_variant()));
         header
     };
+    // NetNewsWire's contextual menu for the item, under its name.
+    let under = |name: &str, groups: Vec<super::context_menu::Group>| {
+        let mut menus: Vec<gio::Menu> = groups
+            .iter()
+            .map(|group| {
+                let items: Vec<gio::MenuItem> = group
+                    .iter()
+                    .map(|(label, action)| item(label, action))
+                    .collect();
+                section(&items)
+            })
+            .collect();
+        let named = header(name);
+        match menus.first() {
+            Some(first) => first.prepend_item(&named),
+            None => menus.push(section(&[named])),
+        }
+        menus
+    };
     match selected {
         SidebarItem::Feed(feed) => {
             let name = crate::ui::sidebar_view::display_name_for_feed(&feed);
-            *sidebar.imp().right_clicked_feed.borrow_mut() = Some(feed.clone());
-            block.push(section(&[
-                header(&name),
-                item("Mark All as Read", "win.mark-feed-read"),
-            ]));
-            if feed.home_page_url.is_some() {
-                block.push(section(&[item("Open Home Page", "nnw.open-home-page")]));
-            }
-            let mut copies = vec![item("Copy Feed URL", "win.copy-feed-url")];
-            if feed.home_page_url.is_some() {
-                copies.push(item("Copy Home Page URL", "nnw.copy-home-page-url"));
-            }
-            block.push(section(&copies));
-            block.push(section(&[
-                item("Notify About New Articles", "nnw.feed-notify"),
-                item("Always Use Reader View", "nnw.feed-reader-view"),
-            ]));
-            block.push(section(&[
-                item("Rename", "win.rename-feed"),
-                item("Move to Folder…", "win.move-feed"),
-                item("Delete", "win.delete-feed"),
-            ]));
-            load_feed_settings(window, &gear.actions, &feed);
-            gear.feed.replace(Some(feed));
+            block = under(&name, super::context_menu::feed(&feed, unread));
+            window.show_clicked_feed_settings(&feed);
+            *sidebar.imp().right_clicked_feed.borrow_mut() = Some(feed);
         }
         SidebarItem::Folder(folder) => {
-            let name = folder.name.clone();
+            block = under(&folder.name, super::context_menu::folder(unread));
             *sidebar.imp().right_clicked_folder.borrow_mut() = Some(folder);
-            block.push(section(&[
-                header(&name),
-                item("Mark All as Read", "win.mark-folder-read"),
-            ]));
         }
         SidebarItem::SmartFeed(name) => {
             block.push(section(&[
@@ -451,160 +433,6 @@ fn selection_groups(window: &ViaductWindow, gear: &GearFeed) -> Vec<gio::Menu> {
         SidebarItem::SmartFeedGroup | SidebarItem::CustomSmartFeedsGroup => {}
     }
     block
-}
-
-/// The gear menu's own commands, in the `nnw` group: the disabled header,
-/// the home page commands and the two feed settings.
-fn install_gear_actions(window: &ViaductWindow, gear: &Rc<GearFeed>) {
-    let actions = &gear.actions;
-    let header = gio::SimpleAction::new("gear-header", None);
-    header.set_enabled(false);
-    actions.add_action(&header);
-
-    let open = gio::SimpleAction::new("open-home-page", None);
-    {
-        let gear = gear.clone();
-        let window = window.downgrade();
-        open.connect_activate(move |_, _| {
-            let url = gear
-                .feed
-                .borrow()
-                .as_ref()
-                .and_then(|feed| feed.home_page_url.clone());
-            if let (Some(url), Some(window)) = (url, window.upgrade()) {
-                gtk::UriLauncher::new(&url).launch(Some(&window), gio::Cancellable::NONE, |_| {});
-            }
-        });
-    }
-    actions.add_action(&open);
-
-    let copy = gio::SimpleAction::new("copy-home-page-url", None);
-    {
-        let gear = gear.clone();
-        let window = window.downgrade();
-        copy.connect_activate(move |_, _| {
-            let url = gear
-                .feed
-                .borrow()
-                .as_ref()
-                .and_then(|feed| feed.home_page_url.clone());
-            if let (Some(url), Some(window)) = (url, window.upgrade()) {
-                window.clipboard().set_text(&url);
-            }
-        });
-    }
-    actions.add_action(&copy);
-
-    for (name, which) in [
-        ("feed-notify", FeedSetting::Notify),
-        ("feed-reader-view", FeedSetting::ReaderView),
-    ] {
-        let action = gio::SimpleAction::new_stateful(name, None, &false.to_variant());
-        let gear = gear.clone();
-        let window = window.downgrade();
-        action.connect_change_state(move |action, value| {
-            let Some(on) = value.and_then(|v| v.get::<bool>()) else {
-                return;
-            };
-            action.set_state(&on.to_variant());
-            let feed = gear.feed.borrow().clone();
-            if let (Some(feed), Some(window)) = (feed, window.upgrade()) {
-                save_feed_setting(&window, feed, which, on);
-            }
-        });
-        actions.add_action(&action);
-    }
-}
-
-#[derive(Clone, Copy)]
-enum FeedSetting {
-    Notify,
-    ReaderView,
-}
-
-/// Show the feed's two settings on the toggles (unset until they load).
-fn load_feed_settings(
-    window: &ViaductWindow,
-    actions: &gio::SimpleActionGroup,
-    feed: &crate::models::Feed,
-) {
-    let set = |name: &str, on: bool| {
-        if let Some(action) = actions
-            .lookup_action(name)
-            .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_state(&on.to_variant());
-        }
-    };
-    set("feed-notify", false);
-    set("feed-reader-view", false);
-    let account = window.account();
-    let id = feed.id.clone();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    crate::spawn_on_runtime(async move {
-        let _ = tx.send(account.fetch_feed_settings(id).await);
-    });
-    let actions = actions.downgrade();
-    glib::spawn_future_local(async move {
-        let (Ok(Ok(Some(settings))), Some(actions)) = (rx.await, actions.upgrade()) else {
-            return;
-        };
-        for (name, on) in [
-            ("feed-notify", settings.new_article_notifications_enabled),
-            ("feed-reader-view", settings.reader_view_always_enabled),
-        ] {
-            if let Some(action) = actions
-                .lookup_action(name)
-                .and_downcast::<gio::SimpleAction>()
-            {
-                action.set_state(&on.to_variant());
-            }
-        }
-    });
-}
-
-/// Store one of the feed's settings, as the Feed Settings dialog does.
-fn save_feed_setting(
-    window: &ViaductWindow,
-    feed: crate::models::Feed,
-    which: FeedSetting,
-    on: bool,
-) {
-    let account = window.account();
-    crate::spawn_on_runtime(async move {
-        let existing = account
-            .fetch_feed_settings(feed.id.clone())
-            .await
-            .ok()
-            .flatten();
-        let mut settings = existing.unwrap_or_else(|| crate::models::FeedSettings {
-            feed_id: feed.id.clone(),
-            feed_url: feed.url.clone(),
-            home_page_url: feed.home_page_url.clone(),
-            icon_url: None,
-            favicon_url: None,
-            edited_name: feed.edited_name.clone(),
-            content_hash: None,
-            last_modified: None,
-            etag: None,
-            date_created: None,
-            max_age: None,
-            authors_json: None,
-            folder_relationship_json: None,
-            last_check_date: None,
-            reader_view_always_enabled: false,
-            new_article_notifications_enabled: false,
-            last_response_code: None,
-            favicon_discovery_at: None,
-        });
-        match which {
-            FeedSetting::Notify => settings.new_article_notifications_enabled = on,
-            FeedSetting::ReaderView => settings.reader_view_always_enabled = on,
-        }
-        if let Err(error) = account.upsert_feed_settings(settings).await {
-            tracing::warn!(?error, "feed setting upsert failed");
-        }
-    });
 }
 
 /// More: Viaduct's main menu (sorting, the read filter, OPML, accounts,

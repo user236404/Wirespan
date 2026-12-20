@@ -73,18 +73,17 @@ pub fn present(parent: &ViaductWindow) {
         }
     });
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.append(&header);
-    content.append(&stack);
-
     let window = gtk::Window::builder()
         .title("Activity Log")
         .transient_for(parent)
         .modal(true)
         .default_width(640)
         .default_height(560)
-        .child(&content)
+        .child(&stack)
         .build();
+    // The header is the window's titlebar: in the content, GTK drew its
+    // own title bar above it as well and the window showed two.
+    window.set_titlebar(Some(&header));
     crate::ui::close_on_escape(&window);
     window.present();
 }
