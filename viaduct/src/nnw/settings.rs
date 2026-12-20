@@ -385,22 +385,36 @@ pub(crate) struct Pane {
     rows: Cell<i32>,
     /// The space above the next labeled row.
     gap: Cell<i32>,
+    /// The labels' column width, or -1 to fit the longest label.
+    label_width: i32,
 }
 
 impl Pane {
+    /// A Settings pane: margins all round and a fixed labels' column, so
+    /// the panes line up as the tabs change.
     pub(crate) fn new() -> Self {
-        let grid = gtk::Grid::builder()
-            .column_spacing(LABEL_GAP)
-            .margin_top(MARGIN)
-            .margin_bottom(MARGIN + 4)
-            .margin_start(MARGIN)
-            .margin_end(MARGIN)
-            .build();
+        let pane = Self::form();
+        pane.grid.set_margin_top(MARGIN);
+        pane.grid.set_margin_bottom(MARGIN + 4);
+        pane.grid.set_margin_start(MARGIN);
+        pane.grid.set_margin_end(MARGIN);
+        Self {
+            label_width: LABEL_COLUMN,
+            ..pane
+        }
+    }
+
+    /// A form inside another window's content: no margins of its own,
+    /// and the labels' column as wide as its longest label (the account
+    /// sheets' layout).
+    pub(crate) fn form() -> Self {
+        let grid = gtk::Grid::builder().column_spacing(LABEL_GAP).build();
         grid.add_css_class("nnw-settings-pane");
         Self {
             grid,
             rows: Cell::new(0),
             gap: Cell::new(0),
+            label_width: -1,
         }
     }
 
@@ -413,11 +427,17 @@ impl Pane {
             .xalign(1.0)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Baseline)
-            .width_request(LABEL_COLUMN)
+            .width_request(self.label_width)
             .build();
         text.add_css_class("nnw-settings-label");
         let control = control.as_ref();
-        control.set_halign(gtk::Align::Start);
+        if control.is::<gtk::Entry>() || control.is::<gtk::PasswordEntry>() {
+            // Text fields take the column's width.
+            control.set_halign(gtk::Align::Fill);
+            control.set_hexpand(true);
+        } else {
+            control.set_halign(gtk::Align::Start);
+        }
         if control.is::<gtk::Box>() {
             // A column of radio buttons: the label sits on the first.
             control.set_valign(gtk::Align::Start);
@@ -458,7 +478,7 @@ impl Pane {
             .xalign(0.0)
             .wrap(true)
             .max_width_chars(44)
-            .width_chars(44)
+            .width_chars(if self.label_width > 0 { 44 } else { -1 })
             .margin_top(HELP_GAP)
             .build();
         label.add_css_class("nnw-settings-help");
@@ -508,6 +528,11 @@ impl Pane {
 
     pub(crate) fn widget(&self) -> gtk::Widget {
         self.grid.clone().upcast()
+    }
+
+    /// How many rows the pane has.
+    pub(crate) fn len(&self) -> i32 {
+        self.rows.get()
     }
 }
 

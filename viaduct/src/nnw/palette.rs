@@ -91,6 +91,13 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
         "rgba(0, 0, 0, 0.07)",
         "rgba(255, 255, 255, 0.07)",
     ),
+    // A grouped form's box in a dialog (Tahoe's grouped Form): a lighter
+    // panel on the window's glass.
+    (
+        "group-bg",
+        "rgba(255, 255, 255, 0.55)",
+        "rgba(255, 255, 255, 0.04)",
+    ),
     (
         "status-line",
         "rgba(0, 0, 0, 0.10)",
