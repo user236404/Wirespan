@@ -869,6 +869,15 @@ pub fn sanitize_and_rewrite_image_srcs(html: &str) -> String {
 /// the new `ArticleRenderer` GObject creates its own per-renderer context
 /// so the scheme can't leak between hypothetical future windows.
 pub fn install_font_uri_scheme(ctx: &webkit6::WebContext) {
+    // Secure, like https: an article page takes the article's own address
+    // as its base, and on an https page WebKit refuses a font from a
+    // scheme it doesn't count as secure (mixed content). The font then
+    // fell back down the theme's list, and where that ends in `serif`,
+    // fontconfig can pick URW's Standard Symbols PS, which draws Latin
+    // text as Greek letters (seen in Plum on Fedora).
+    if let Some(security) = ctx.security_manager() {
+        security.register_uri_scheme_as_secure(VIADUCT_FONT_SCHEME);
+    }
     ctx.register_uri_scheme(VIADUCT_FONT_SCHEME, |request| {
         let uri = request.uri().map(|s| s.to_string()).unwrap_or_default();
         match lookup_bundled_font(&uri) {

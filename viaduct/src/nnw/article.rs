@@ -158,6 +158,21 @@ pub fn font(family: &str, variant: &str) -> Option<(&'static [u8], &'static str)
 
 const FONT_FACES: &str = include_str!("article-fonts.css");
 
+/// Point the article pane's generic `serif` at Source Serif 4, which
+/// Viaduct installs (`fonts.rs`), rather than fontconfig's choice. Every
+/// theme's font list ends in a generic name, reached only when the fonts
+/// before it can't load; on some desktops (Fedora with URW's fonts)
+/// fontconfig answers `serif` with Standard Symbols PS, which draws Latin
+/// text as Greek letters. Called from `ArticleRenderer::bootstrap`.
+pub fn guard_generic_fonts(view: &webkit6::WebView) {
+    if !super::layout_enabled() {
+        return;
+    }
+    if let Some(settings) = webkit6::prelude::WebViewExt::settings(view) {
+        settings.set_serif_font_family("Source Serif 4");
+    }
+}
+
 /// The class NetNewsWire puts on the article body for its default text
 /// size, which every theme sizes for itself.
 pub const TEXT_SIZE_CLASS: &str = "mediumText";

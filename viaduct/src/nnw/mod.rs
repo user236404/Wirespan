@@ -38,6 +38,8 @@
 //! * `ui/article_renderer.rs::render_themed` → [`article::theme_css`]
 //!   and `lookup_bundled_font` → [`article::font`]: each article theme in
 //!   its own fonts, text size and line spacing, as on a Mac.
+//! * `ui/article_renderer_widget.rs::bootstrap` →
+//!   [`article::guard_generic_fonts`] (a safe generic serif).
 //!
 //! * `viaduct-core/src/network/cache.rs::cache_filename`, made `pub` so
 //!   [`thumbnails`] can read Viaduct's image disk cache directly.
