@@ -83,12 +83,12 @@ thread_local! {
 
 /// Whether the article's focus came from moving through the timeline.
 pub fn handed_off() -> bool {
-    layout_on() && HANDED_OFF.get()
+    HANDED_OFF.get()
 }
 
 /// The timeline is about to hand the article the focus.
 pub fn begin_hand_off() {
-    if layout_on() && !HANDED_OFF.replace(true) {
+    if !HANDED_OFF.replace(true) {
         super::timeline::refresh_reading_focus();
     }
 }
@@ -107,10 +107,6 @@ pub fn focus_moved(window: &ViaductWindow) {
     if HANDED_OFF.get() && !window.article_has_focus() {
         HANDED_OFF.set(false);
     }
-}
-
-fn layout_on() -> bool {
-    super::layout_enabled()
 }
 
 /// Add the arrows to each pane. Called once from [`super::install`].

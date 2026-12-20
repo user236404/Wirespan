@@ -87,8 +87,6 @@ mod imp {
     #[template(file = "sidebar_view.ui")]
     pub struct SidebarView {
         #[template_child]
-        pub mark_all_read_btn: TemplateChild<gtk::Button>,
-        #[template_child]
         pub sync_btn: TemplateChild<gtk::Button>,
         #[template_child]
         pub sync_btn_stack: TemplateChild<gtk::Stack>,
@@ -109,8 +107,6 @@ mod imp {
         pub selection: OnceCell<gtk::SingleSelection>,
         pub feed_names: OnceCell<FeedNameMap>,
         pub feed_urls: OnceCell<FeedUrlMap>,
-        pub feed_popover: OnceCell<gtk::PopoverMenu>,
-        pub folder_popover: OnceCell<gtk::PopoverMenu>,
         pub smart_feed_popover: OnceCell<gtk::PopoverMenu>,
         /// Right-click context. The gesture handler stashes the model
         /// object before showing the popover; action bodies on
@@ -210,47 +206,6 @@ impl SidebarView {
         // per-feed rendering special cases (NNW #5460).
         let feed_urls: FeedUrlMap = Rc::new(RefCell::new(HashMap::new()));
         let _ = imp.feed_urls.set(feed_urls);
-
-        // ---- Sidebar feed popover ----
-        let feed_menu = gio::Menu::new();
-        let read_section = gio::Menu::new();
-        read_section.append(Some("Mark All as Read"), Some("win.mark-feed-read"));
-        feed_menu.append_section(None, &read_section);
-        let net_section = gio::Menu::new();
-        net_section.append(Some("Refresh"), Some("win.refresh-feed"));
-        net_section.append(Some("Copy Feed URL"), Some("win.copy-feed-url"));
-        feed_menu.append_section(None, &net_section);
-        // v2.1.0 + v2.4.0: feed organization + settings
-        let edit_section = gio::Menu::new();
-        edit_section.append(Some("Rename Feed…"), Some("win.rename-feed"));
-        edit_section.append(Some("Move to Folder…"), Some("win.move-feed"));
-        edit_section.append(Some("Feed Settings…"), Some("win.feed-settings"));
-        feed_menu.append_section(None, &edit_section);
-        let danger_section = gio::Menu::new();
-        danger_section.append(Some("Delete Feed"), Some("win.delete-feed"));
-        feed_menu.append_section(None, &danger_section);
-
-        let feed_popover = gtk::PopoverMenu::from_model(Some(&feed_menu));
-        feed_popover.set_has_arrow(false);
-        crate::nnw::menu_at_pointer(&feed_popover);
-        feed_popover.set_parent(&imp.sidebar_list_view.get());
-        let _ = imp.feed_popover.set(feed_popover);
-
-        // ---- Sidebar folder popover ----
-        // In NetNewsWire's appearance both menus are rebuilt for the
-        // clicked row as they open (`show_feed_popover`,
-        // `show_folder_popover`).
-        let folder_menu = gio::Menu::new();
-        folder_menu.append(Some("Mark All as Read"), Some("win.mark-folder-read"));
-        let folder_edit = gio::Menu::new();
-        folder_edit.append(Some("Rename Folder…"), Some("win.rename-folder"));
-        folder_edit.append(Some("Delete Folder"), Some("win.delete-folder"));
-        folder_menu.append_section(None, &folder_edit);
-        let folder_popover = gtk::PopoverMenu::from_model(Some(&folder_menu));
-        folder_popover.set_has_arrow(false);
-        crate::nnw::menu_at_pointer(&folder_popover);
-        folder_popover.set_parent(&imp.sidebar_list_view.get());
-        let _ = imp.folder_popover.set(folder_popover);
 
         // ---- Custom Smart Feed popover (v2.7.0) — just delete ----
         let sf_menu = gio::Menu::new();
@@ -356,10 +311,6 @@ impl SidebarView {
 
     pub fn search_btn(&self) -> gtk::ToggleButton {
         self.imp().search_btn.get()
-    }
-
-    pub fn mark_all_read_btn(&self) -> gtk::Button {
-        self.imp().mark_all_read_btn.get()
     }
 
     pub fn sync_btn(&self) -> gtk::Button {
@@ -755,12 +706,6 @@ impl SidebarView {
     /// but ugly in the logs.
     pub fn unparent_popovers(&self) {
         let imp = self.imp();
-        if let Some(p) = imp.feed_popover.get() {
-            p.unparent();
-        }
-        if let Some(p) = imp.folder_popover.get() {
-            p.unparent();
-        }
         if let Some(p) = imp.smart_feed_popover.get() {
             p.unparent();
         }
@@ -768,45 +713,24 @@ impl SidebarView {
 
     // -------------------- Internal helpers --------------------
 
-    /// The feed's menu at the pointer. In NetNewsWire's appearance it is
-    /// NetNewsWire's contextual menu for this feed (`menuForFeed`), with
+    /// The feed's menu at the pointer: NetNewsWire's contextual menu for this feed (`menuForFeed`), with
     /// its two settings checked as stored.
     fn show_feed_popover(&self, feed: crate::models::Feed, unread: u32, x: f64, y: f64) {
-        if crate::nnw::layout_enabled() {
-            if let Some(window) = self
-                .root()
-                .and_downcast::<crate::ui::window::ViaductWindow>()
-            {
-                window.show_clicked_feed_settings(&feed);
-            }
-            let groups = crate::nnw::context_menu::feed(&feed, unread);
-            *self.imp().right_clicked_feed.borrow_mut() = Some(feed);
-            self.popup_menu(&groups, x, y);
-            return;
+        if let Some(window) = self
+            .root()
+            .and_downcast::<crate::ui::window::ViaductWindow>()
+        {
+            window.show_clicked_feed_settings(&feed);
         }
-        let Some(popover) = self.imp().feed_popover.get() else {
-            return;
-        };
+        let groups = crate::nnw::context_menu::feed(&feed, unread);
         *self.imp().right_clicked_feed.borrow_mut() = Some(feed);
-        let rect = gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1);
-        popover.set_pointing_to(Some(&rect));
-        popover.popup();
+        self.popup_menu(&groups, x, y);
     }
 
-    /// The folder's menu at the pointer: NetNewsWire's (`menuForFolder`)
-    /// in its appearance.
+    /// The folder's menu at the pointer: NetNewsWire's (`menuForFolder`).
     fn show_folder_popover(&self, folder: crate::models::Folder, unread: u32, x: f64, y: f64) {
         *self.imp().right_clicked_folder.borrow_mut() = Some(folder);
-        if crate::nnw::layout_enabled() {
-            self.popup_menu(&crate::nnw::context_menu::folder(unread), x, y);
-            return;
-        }
-        let Some(popover) = self.imp().folder_popover.get() else {
-            return;
-        };
-        let rect = gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1);
-        popover.set_pointing_to(Some(&rect));
-        popover.popup();
+        self.popup_menu(&crate::nnw::context_menu::folder(unread), x, y);
     }
 
     /// A menu of `groups` at the pointer, built for this click. It goes

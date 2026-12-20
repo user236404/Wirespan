@@ -2,9 +2,7 @@
 // Copyright (c) 2026 Viaduct contributors
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-//! The "NetNewsWire (macOS)" appearance: a second, selectable look that
-//! follows NetNewsWire 7 on macOS 26 (Tahoe), next to Viaduct's own
-//! Kanagawa design, which it leaves untouched.
+//! Viaduct's look: NetNewsWire 7 on macOS 26 (Tahoe).
 //!
 //! Measurements come from NetNewsWire's source in `.netnewswire/Mac/`
 //! (cell layouts, the status bar, the colorsets); the overall Tahoe look
@@ -16,10 +14,9 @@
 //!
 //! * `theme.rs::apply` → [`style::apply`] and [`palette::palette`]
 //!   (colors; live).
-//! * `theme.rs::install_stylesheet` → [`connect_appearance_changed`].
 //! * `preferences.rs::update_fonts` → [`ui_font_fallback`] (Inter; live).
 //! * `ui/window.rs::ViaductWindow::new` → [`install`] (layout; at startup).
-//! * `ui/preferences_dialog.rs::present` → [`prefs`].
+//! * `ui/preferences_dialog.rs::present` → [`settings::present`].
 //! * `ui/timeline.rs::setup_timeline_list_view` → [`timeline::factory`]
 //!   (the row layout; at startup).
 //! * `ui/sidebar.rs::setup_sidebar_list_view` → [`sidebar::model`] and
@@ -27,7 +24,7 @@
 //! * `ui/refresh.rs::format_last_refresh` and the refresh progress poll →
 //!   [`statusbar::last_refresh_text`] and [`statusbar::progress_text`]
 //!   (the status bar's wording).
-//! * `preferences.rs::resolve_article_theme` → [`enabled`]: "auto" picks
+//! * `preferences.rs::resolve_article_theme`: "auto" picks
 //!   NetNewsWire's Default theme (`data/themes/default/`, registered in
 //!   `ui/article_renderer.rs::THEMES` with a `default` schema nick, which
 //!   `ui/preferences_dialog.rs` maps like the others).
@@ -76,10 +73,9 @@ pub mod toolbar;
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 
-/// GSettings keys this appearance adds (schema:
+/// GSettings keys the NetNewsWire look adds (schema:
 /// `data/io.github.virinvictus.Viaduct.gschema.xml`).
 pub mod keys {
-    pub const APPEARANCE: &str = "appearance";
     pub const WINDOW_BUTTONS: &str = "window-buttons";
     pub const SIDEBAR_GLOW: &str = "sidebar-glow";
     pub const TIMELINE_THUMBNAILS: &str = "timeline-thumbnails";
@@ -87,36 +83,13 @@ pub mod keys {
     pub const GLASS_WALLPAPER: &str = "glass-wallpaper";
 }
 
-/// The `appearance` nick that selects this look.
-pub const APPEARANCE_NNW: &str = "netnewswire";
-
 /// The family that stands in for SF Pro. Bundled (`fonts.rs`).
 pub const UI_FONT: &str = "Inter";
 
-/// Whether the appearance setting selects this look right now. Colors and
-/// the stylesheet follow this live.
-pub fn enabled() -> bool {
-    crate::preferences::settings()
-        .map(|s| s.string(keys::APPEARANCE) == APPEARANCE_NNW)
-        .unwrap_or(false)
-}
-
-/// Whether this look's window layout is in effect: [`enabled`] as it was
-/// when the main window was built. The layout changes only on restart, so
-/// every layout hook asks this rather than [`enabled`].
-pub fn layout_enabled() -> bool {
-    use std::cell::OnceCell;
-    thread_local! {
-        static AT_START: OnceCell<bool> = const { OnceCell::new() };
-    }
-    AT_START.with(|cell| *cell.get_or_init(enabled))
-}
-
 /// The UI font family: the user's own choice when they made one, Inter
-/// when this look is on and they didn't, otherwise unchanged (empty means
-/// the system font).
+/// when they didn't.
 pub fn ui_font_fallback(configured: String) -> String {
-    if configured.is_empty() && enabled() {
+    if configured.is_empty() {
         UI_FONT.to_owned()
     } else {
         configured
@@ -124,24 +97,14 @@ pub fn ui_font_fallback(configured: String) -> String {
 }
 
 /// A context menu opens as AppKit opens one: its top left corner at the
-/// pointer, rather than centered under it. Does nothing unless this
-/// layout is on.
+/// pointer, rather than centered under it.
 pub fn menu_at_pointer(popover: &impl IsA<gtk::Popover>) {
-    if layout_enabled() {
-        popover.as_ref().set_halign(gtk::Align::Start);
-        popover.as_ref().set_position(gtk::PositionType::Bottom);
-    }
-}
-
-/// Run `f` whenever the appearance setting changes.
-pub fn connect_appearance_changed<F: Fn() + 'static>(f: F) {
-    if let Some(settings) = crate::preferences::settings() {
-        settings.connect_changed(Some(keys::APPEARANCE), move |_, _| f());
-    }
+    popover.as_ref().set_halign(gtk::Align::Start);
+    popover.as_ref().set_position(gtk::PositionType::Bottom);
 }
 
 /// Apply this look's layout to the main window. Called once, from
-/// `ViaductWindow::new`, only when [`layout_enabled`].
+/// `ViaductWindow::new`.
 pub fn install(window: &crate::ui::window::ViaductWindow) {
     let imp = window.imp();
     window.add_css_class("nnw");

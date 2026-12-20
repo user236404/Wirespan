@@ -173,11 +173,7 @@ pub fn apply_fonts(settings: &gio::Settings) {
     );
 
     update_fonts(settings, &provider);
-    for key in [
-        keys::FONT_UI,
-        keys::FONT_MONOSPACE,
-        crate::nnw::keys::APPEARANCE,
-    ] {
+    for key in [keys::FONT_UI, keys::FONT_MONOSPACE] {
         settings.connect_changed(
             Some(key),
             glib::clone!(
@@ -366,21 +362,12 @@ pub fn article_theme_nick(settings: &gio::Settings) -> String {
 }
 
 /// Resolve the current article theme: explicit selection wins; "auto"
-/// pairs Sepia (light) with Tiqoe Dark (dark) like the v1.1.0 default.
-/// `is_dark` should be `crate::theme::is_dark()` taken fresh on the GTK
-/// thread.
-pub fn resolve_article_theme(
-    settings: &gio::Settings,
-    is_dark: bool,
-) -> crate::ui::article_renderer::Theme {
+/// is NetNewsWire's Default.
+pub fn resolve_article_theme(settings: &gio::Settings) -> crate::ui::article_renderer::Theme {
     let nick = article_theme_nick(settings);
     if nick == "auto" || nick.is_empty() {
-        // The NetNewsWire (macOS) appearance reads in NetNewsWire's
-        // Default, which does light and dark itself.
-        if crate::nnw::enabled() {
-            return crate::ui::article_renderer::theme_by_id("default");
-        }
-        return crate::ui::article_renderer::select_for_dark_mode(is_dark);
+        // NetNewsWire's Default, which does light and dark itself.
+        return crate::ui::article_renderer::theme_by_id("default");
     }
     // Schema nicks use dashes (`tiqoe-dark`) but Theme::id uses
     // underscores (`tiqoe_dark`) to match the data/themes/ directory
@@ -388,11 +375,6 @@ pub fn resolve_article_theme(
     let id = nick.replace('-', "_");
     crate::ui::article_renderer::theme_by_id(&id)
 }
-
-// Phase 20d: `apply_article_theme_accent` / `refresh_accent` are removed. They
-// propagated the article theme's accent into the GTK chrome (v1.2.0), which
-// fought the owned Kanagawa stylesheet. The chrome is now consistently
-// Kanagawa; the article pane keeps its per-theme accent via `render_themed`.
 
 #[cfg(test)]
 mod tests {

@@ -77,21 +77,20 @@ fn theme_nick(id: &str) -> String {
     id.replace('_', "-")
 }
 
-/// NetNewsWire's own theme, which "auto" picks in this appearance.
+/// NetNewsWire's own theme, which "auto" picks.
 const DEFAULT_THEME: &str = "default";
 
-/// The picker's entry for a stored nick: "auto" is NetNewsWire's Default
-/// while this appearance is on, as NetNewsWire has no "automatic" theme.
-fn picked(nick: &str, appearance_on: bool) -> &str {
+/// The picker's entry for a stored nick: "auto" is NetNewsWire's Default,
+/// as NetNewsWire has no "automatic" theme.
+fn picked(nick: &str) -> &str {
     match nick {
-        "auto" | "" if appearance_on => DEFAULT_THEME,
-        "" => "auto",
+        "auto" | "" => DEFAULT_THEME,
         nick => nick,
     }
 }
 
 /// The nick to store for a picker entry: picking Default goes back to
-/// "auto", the appearance's own default.
+/// "auto", the default.
 fn stored(entry: &str) -> &str {
     if entry == DEFAULT_THEME {
         "auto"
@@ -104,7 +103,7 @@ fn stored(entry: &str) -> &str {
 /// [`picked`] and [`stored`].
 fn theme_action(settings: &gio::Settings) -> gio::SimpleAction {
     let key = crate::preferences::keys::ARTICLE_THEME;
-    let state = || picked(&settings.string(key), super::enabled()).to_variant();
+    let state = || picked(&settings.string(key)).to_variant();
     let action =
         gio::SimpleAction::new_stateful("article-theme", Some(glib::VariantTy::STRING), &state());
     action.connect_change_state(glib::clone!(
@@ -128,7 +127,7 @@ fn theme_action(settings: &gio::Settings) -> gio::SimpleAction {
         move || {
             if let Some(action) = action.upgrade() {
                 let nick = settings.string(key);
-                action.set_state(&picked(&nick, super::enabled()).to_variant());
+                action.set_state(&picked(&nick).to_variant());
             }
         }
     };
@@ -136,16 +135,12 @@ fn theme_action(settings: &gio::Settings) -> gio::SimpleAction {
         let sync = sync.clone();
         settings.connect_changed(Some(key), move |_, _| sync());
     }
-    super::connect_appearance_changed(sync);
     action
 }
 
 /// The theme menu's title for a schema nick.
-fn theme_title(nick: &str, appearance_on: bool) -> String {
-    let nick = picked(nick, appearance_on);
-    if nick == "auto" {
-        return "Automatic".to_owned();
-    }
+fn theme_title(nick: &str) -> String {
+    let nick = picked(nick);
     let id = nick.replace('-', "_");
     crate::ui::article_renderer::THEMES
         .iter()
@@ -169,14 +164,6 @@ pub fn install(window: &ViaductWindow) {
     if let Some(settings) = crate::preferences::settings() {
         actions.add_action(&theme_action(&settings));
     }
-    // The article pane reads in Default while this appearance is on:
-    // re-render when it is switched.
-    let pane = imp.article_pane.get().downgrade();
-    super::connect_appearance_changed(move || {
-        if let Some(pane) = pane.upgrade() {
-            pane.refresh_render();
-        }
-    });
 
     // ---- Left section: gear, progress, count.
     let left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -498,11 +485,9 @@ fn theme_button(actions: &gio::SimpleActionGroup) -> gtk::MenuButton {
     let default = gio::Menu::new();
     default.append_item(&theme_item("Default", DEFAULT_THEME));
     menu.append_section(None, &default);
-    // Viaduct's own Adwaita theme isn't NetNewsWire's, so it stays in
-    // Preferences only.
     let mut others: Vec<_> = crate::ui::article_renderer::THEMES
         .iter()
-        .filter(|theme| !matches!(theme.id, DEFAULT_THEME | "adwaita"))
+        .filter(|theme| theme.id != DEFAULT_THEME)
         .collect();
     others.sort_by_key(|theme| theme.display_name.to_lowercase());
     let themes = gio::Menu::new();
@@ -548,7 +533,7 @@ fn theme_button(actions: &gio::SimpleActionGroup) -> gtk::MenuButton {
             let settings = settings.clone();
             move || {
                 if let Some(title) = title.upgrade() {
-                    title.set_text(&theme_title(&settings.string(key), super::enabled()));
+                    title.set_text(&theme_title(&settings.string(key)));
                 }
             }
         };
@@ -557,7 +542,6 @@ fn theme_button(actions: &gio::SimpleActionGroup) -> gtk::MenuButton {
             let update = update.clone();
             settings.connect_changed(Some(key), move |_, _| update());
         }
-        super::connect_appearance_changed(update);
     }
     button
 }
@@ -818,25 +802,22 @@ mod tests {
 
     #[test]
     fn theme_names_round_trip_through_nicks() {
-        assert_eq!(theme_title("auto", false), "Automatic");
-        assert_eq!(theme_title("auto", true), "Default");
+        assert_eq!(theme_title("auto"), "Default");
         for theme in crate::ui::article_renderer::THEMES {
             let nick = theme_nick(theme.id);
-            assert_eq!(theme_title(&nick, true), theme.display_name);
+            assert_eq!(theme_title(&nick), theme.display_name);
             if theme.id != DEFAULT_THEME {
-                assert_eq!(stored(picked(&nick, true)), nick);
+                assert_eq!(stored(picked(&nick)), nick);
             }
         }
     }
 
-    /// In this appearance "auto" is Default, and picking Default goes
-    /// back to "auto".
+    /// "auto" is Default, and picking Default goes back to "auto".
     #[test]
     fn default_stands_for_auto() {
-        assert_eq!(picked("auto", true), "default");
-        assert_eq!(picked("", true), "default");
-        assert_eq!(picked("auto", false), "auto");
-        assert_eq!(picked("sepia", true), "sepia");
+        assert_eq!(picked("auto"), "default");
+        assert_eq!(picked(""), "default");
+        assert_eq!(picked("sepia"), "sepia");
         assert_eq!(stored("default"), "auto");
         assert_eq!(stored("tiqoe-dark"), "tiqoe-dark");
     }

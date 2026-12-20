@@ -65,18 +65,16 @@ fn install_bundled_into(dir: &std::path::Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The stock names the GResource bundle must cover (the ten the audit
+    /// The stock names the GResource bundle must cover (the ones the audit
     /// found missing under a hidden theme; see ATTRIBUTIONS.md and
     /// `data/icons/viaduct.gresource.xml`). The bundle is the fallthrough
     /// backstop: a theme that carries a name still wins.
     const BUNDLED_STOCK_NAMES: &[&str] = &[
-        "checkbox-checked-symbolic",
         "view-sort-descending-symbolic",
         "edit-undo-symbolic",
         "view-paged-symbolic",
         "send-to-symbolic",
         "format-justify-fill-symbolic",
-        "font-x-generic-symbolic",
         "audio-x-generic-symbolic",
         "image-x-generic-symbolic",
         "video-x-generic-symbolic",
@@ -121,7 +119,7 @@ mod tests {
             let alias = format!("alias=\"{name}.svg\"");
             assert!(manifest.contains(&alias), "bundle must carry {name}");
         }
-        // The NetNewsWire appearance's own glyphs (`nnw-` aliases) are
+        // NetNewsWire's own glyphs (`nnw-` aliases) are
         // checked in `nnw::icons`.
         assert_eq!(
             manifest.matches("alias=\"").count() - manifest.matches("alias=\"nnw-").count(),

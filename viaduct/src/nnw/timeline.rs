@@ -4,8 +4,7 @@
 
 //! The timeline row of NetNewsWire for Mac (`TimelineTableCellView`,
 //! laid out by `TimelineCellLayout` with `TimelineCellAppearance`'s
-//! metrics), as a list item factory that replaces Viaduct's own when the
-//! appearance's layout is on.
+//! metrics), as the timeline's list item factory.
 //!
 //! ```text
 //!  ● [icon]  Title, as many of three lines as it needs

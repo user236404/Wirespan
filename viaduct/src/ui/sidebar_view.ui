@@ -81,15 +81,6 @@
               </object>
             </property>
             <child type="start">
-              <object class="GtkButton" id="mark_all_read_btn">
-                <property name="icon-name">checkbox-checked-symbolic</property>
-                <property name="tooltip-text">Mark all as read</property>
-                <accessibility>
-                  <property name="label">Mark all as read</property>
-                </accessibility>
-              </object>
-            </child>
-            <child type="start">
               <object class="GtkButton" id="sync_btn">
                 <property name="tooltip-text">Sync Now</property>
                 <property name="action-name">win.refresh</property>

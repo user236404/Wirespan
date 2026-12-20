@@ -8,7 +8,6 @@
 
   <enum id="io.github.virinvictus.Viaduct.ArticleTheme">
     <value nick="auto" value="0"/>
-    <value nick="adwaita" value="1"/>
     <value nick="sepia" value="2"/>
     <value nick="appanoose" value="3"/>
     <value nick="biblioteca" value="4"/>
@@ -41,10 +40,6 @@
     <value nick="hidden" value="2"/>
   </enum>
 
-  <enum id="io.github.virinvictus.Viaduct.Appearance">
-    <value nick="viaduct" value="0"/>
-    <value nick="netnewswire" value="1"/>
-  </enum>
 
   <enum id="io.github.virinvictus.Viaduct.WindowButtons">
     <value nick="mac" value="0"/>
@@ -261,31 +256,16 @@
       <default>"auto"</default>
       <summary>Article reading theme</summary>
       <description>
-        Which NetNewsWire-ported theme renders the article reading pane.
-        "auto" pairs Sepia with light mode and Tiqoe Dark with dark mode
-        (in the NetNewsWire (macOS) appearance it picks NetNewsWire's
-        Default, which has light and dark modes of its own);
-        the other values pin a specific theme regardless of system color
-        scheme. The selected theme's accent color also propagates across
-        the GTK chrome (sidebar selection, focus rings, switches) so the
-        entire window visually echoes the reading pane.
-      </description>
-    </key>
-
-    <key name="appearance" enum="io.github.virinvictus.Viaduct.Appearance">
-      <default>"viaduct"</default>
-      <summary>Window appearance</summary>
-      <description>
-        "viaduct" is Viaduct's own Kanagawa design. "netnewswire" follows
-        NetNewsWire 7 on macOS (toolbar capsules, timeline unread dots,
-        status bar). Colors switch immediately; the window layout switches
-        the next time viaduct starts.
+        Which NetNewsWire theme renders the article reading pane. "auto"
+        is NetNewsWire's Default, which has light and dark modes of its
+        own; the other values pin a specific theme regardless of system
+        color scheme.
       </description>
     </key>
 
     <key name="window-buttons" enum="io.github.virinvictus.Viaduct.WindowButtons">
       <default>"mac"</default>
-      <summary>Window buttons in the NetNewsWire appearance</summary>
+      <summary>Window buttons</summary>
       <description>
         "mac" draws the close, minimize and maximize buttons on the left as
         GTK 4's round buttons. "desktop" keeps the desktop's own
@@ -296,7 +276,7 @@
 
     <key name="sidebar-glow" type="b">
       <default>true</default>
-      <summary>Sidebar glow in the NetNewsWire appearance</summary>
+      <summary>Sidebar glow</summary>
       <description>
         Tints the sidebar's right edge with the colors of the timeline rows
         beside it (favicons, the selection), like macOS 26's glass sidebar.
@@ -305,7 +285,7 @@
 
     <key name="timeline-thumbnails" enum="io.github.virinvictus.Viaduct.TimelineThumbnails">
       <default>"none"</default>
-      <summary>Article thumbnails in the NetNewsWire appearance</summary>
+      <summary>Article thumbnails</summary>
       <description>
         As NetNewsWire's Timeline setting: "small" shows each article's
         image as a square on the right of its timeline row, "large" under
@@ -316,7 +296,7 @@
 
     <key name="glass" type="b">
       <default>true</default>
-      <summary>Glass in the NetNewsWire appearance</summary>
+      <summary>Glass</summary>
       <description>
         Light from the wallpaper shows through the sidebar, the toolbar
         band and the video window, blurred as through frosted glass and

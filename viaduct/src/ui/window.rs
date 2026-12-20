@@ -235,9 +235,7 @@ impl ViaductWindow {
             .bootstrap(window.image_cache());
         window.wire_models();
         crate::ui::actions::install(&window, app);
-        if crate::nnw::layout_enabled() {
-            crate::nnw::install(&window);
-        }
+        crate::nnw::install(&window);
 
         // Clean shutdown for the v1.7.1 right-click popovers. The
         // popovers are parented to the list views via `set_parent` in
@@ -487,8 +485,8 @@ impl ViaductWindow {
 
         // Re-render the article pane when:
         //   * the user changes the article-theme GSetting, or
-        //   * the libadwaita color scheme flips (so "auto" mode swaps
-        //     Sepia ↔ Tiqoe Dark live).
+        //   * the color scheme flips (so each theme's dark overlay
+        //     follows live).
         // No-op when no article is selected — `refresh_render` clears the
         // pane in that case.
         let pane_for_theme = imp.article_pane.get().downgrade();
@@ -602,19 +600,6 @@ impl ViaductWindow {
         self.wire_sidebar_selection();
 
         self.wire_timeline_selection();
-
-        // Mark-all-read button (lives in the sidebar header bar) — fires
-        // the same action as Ctrl+K so click and keyboard share a code
-        // path.
-        let window_weak_for_mark = self.downgrade();
-        imp.sidebar_view
-            .get()
-            .mark_all_read_btn()
-            .connect_clicked(move |_| {
-                if let Some(window) = window_weak_for_mark.upgrade() {
-                    window.act_mark_all_read();
-                }
-            });
 
         // Search wiring (v1.8.0 + Phase 18) lives entirely inside
         // TimelineView::bootstrap now — including the bidirectional
@@ -1772,55 +1757,13 @@ impl ViaductWindow {
         };
         let current_name = display_name_for_feed(&feed);
 
-        if crate::nnw::layout_enabled() {
-            let window = self.downgrade();
-            let feed_url = feed.url.clone();
-            crate::nnw::sheet::rename(self, &current_name, move |new_name| {
-                if let Some(window) = window.upgrade() {
-                    window.rename_feed(feed_url.clone(), new_name);
-                }
-            });
-            return;
-        }
-
-        let alert = Alert::new(
-            Some("Rename feed"),
-            Some("Choose a display name for this feed in the sidebar."),
-        );
-        alert.add_response("cancel", "Cancel");
-        alert.add_response("save", "Save");
-        alert.set_response_appearance("save", Appearance::Suggested);
-        alert.set_default_response(Some("save"));
-
-        let entry = gtk::Entry::builder()
-            .text(&current_name)
-            .activates_default(true)
-            .build();
-        entry.select_region(0, -1);
-        alert.set_extra_child(Some(&entry));
-
-        let window_weak = self.downgrade();
+        let window = self.downgrade();
         let feed_url = feed.url.clone();
-        let entry_for_response = entry.clone();
-
-        // Focus the entry once the window is up so the user can type
-        // immediately; select_region pre-selects the name to overwrite.
-        let entry_for_focus = entry.clone();
-        glib::idle_add_local_once(move || {
-            entry_for_focus.grab_focus();
-        });
-
-        alert.connect_response(move |response| {
-            if response != "save" {
-                return;
+        crate::nnw::sheet::rename(self, &current_name, move |new_name| {
+            if let Some(window) = window.upgrade() {
+                window.rename_feed(feed_url.clone(), new_name);
             }
-            let Some(window) = window_weak.upgrade() else {
-                return;
-            };
-            let new_name = entry_for_response.text().to_string();
-            window.rename_feed(feed_url.clone(), new_name);
         });
-        alert.present(Some(self));
     }
 
     /// Rename the feed at `url` (`Account::rename_feed`; an empty name
@@ -1856,52 +1799,12 @@ impl ViaductWindow {
     /// `Account::create_folder`. The folder appears in the sidebar
     /// (empty until the user moves feeds into it via "Move to Folder…").
     pub(crate) fn act_new_folder(&self) {
-        if crate::nnw::layout_enabled() {
-            let window = self.downgrade();
-            crate::nnw::sheet::add_folder(self, move |name| {
-                if let Some(window) = window.upgrade() {
-                    window.create_folder(name);
-                }
-            });
-            return;
-        }
-        let alert = Alert::new(
-            Some("New folder"),
-            Some("Folders group related feeds in the sidebar."),
-        );
-        alert.add_response("cancel", "Cancel");
-        alert.add_response("create", "Create");
-        alert.set_response_appearance("create", Appearance::Suggested);
-        alert.set_default_response(Some("create"));
-
-        let entry = gtk::Entry::builder()
-            .placeholder_text("Folder name")
-            .activates_default(true)
-            .build();
-        alert.set_extra_child(Some(&entry));
-
-        let window_weak = self.downgrade();
-        let entry_for_response = entry.clone();
-
-        let entry_for_focus = entry.clone();
-        glib::idle_add_local_once(move || {
-            entry_for_focus.grab_focus();
-        });
-
-        alert.connect_response(move |response| {
-            if response != "create" {
-                return;
+        let window = self.downgrade();
+        crate::nnw::sheet::add_folder(self, move |name| {
+            if let Some(window) = window.upgrade() {
+                window.create_folder(name);
             }
-            let Some(window) = window_weak.upgrade() else {
-                return;
-            };
-            let name = entry_for_response.text().to_string();
-            if name.trim().is_empty() {
-                return;
-            }
-            window.create_folder(name);
         });
-        alert.present(Some(self));
     }
 
     /// Create the folder `name` (`Account::create_folder`) and show it.
@@ -2217,55 +2120,21 @@ impl ViaductWindow {
         });
     }
 
-    /// Rename (NNW's contextual menu) for the right-clicked folder: the
-    /// rename sheet in this appearance, an alert in Viaduct's own.
+    /// Rename (NNW's contextual menu) for the right-clicked folder, in
+    /// NetNewsWire's rename sheet.
     pub(crate) fn act_rename_clicked_folder(&self) {
         let Some(folder) = self.imp().sidebar_view.get().take_right_clicked_folder() else {
             return;
         };
         let name = folder.name;
 
-        if crate::nnw::layout_enabled() {
-            let window = self.downgrade();
-            let old = name.clone();
-            crate::nnw::sheet::rename(self, &name, move |new_name| {
-                if let Some(window) = window.upgrade() {
-                    window.rename_folder(old.clone(), new_name);
-                }
-            });
-            return;
-        }
-
-        let alert = Alert::new(
-            Some("Rename folder"),
-            Some("Choose a new name for this folder."),
-        );
-        alert.add_response("cancel", "Cancel");
-        alert.add_response("save", "Save");
-        alert.set_response_appearance("save", Appearance::Suggested);
-        alert.set_default_response(Some("save"));
-        let entry = gtk::Entry::builder()
-            .text(&name)
-            .activates_default(true)
-            .build();
-        entry.select_region(0, -1);
-        alert.set_extra_child(Some(&entry));
-        {
-            let entry = entry.clone();
-            glib::idle_add_local_once(move || {
-                entry.grab_focus();
-            });
-        }
         let window = self.downgrade();
-        alert.connect_response(move |response| {
-            if response != "save" {
-                return;
-            }
+        let old = name.clone();
+        crate::nnw::sheet::rename(self, &name, move |new_name| {
             if let Some(window) = window.upgrade() {
-                window.rename_folder(name.clone(), entry.text().to_string());
+                window.rename_folder(old.clone(), new_name);
             }
         });
-        alert.present(Some(self));
     }
 
     /// Rename the folder `name` (`Account::rename_folder`) and show it.
@@ -2437,9 +2306,6 @@ impl ViaductWindow {
     /// has it, unless moving through the timeline handed it the focus
     /// (`nnw::arrows`).
     pub(crate) fn arrows_stay_in_pane(&self) -> bool {
-        if !crate::nnw::layout_enabled() {
-            return false;
-        }
         let Some(focus) = gtk::prelude::GtkWindowExt::focus(self) else {
             return false;
         };
@@ -2485,7 +2351,6 @@ impl ViaductWindow {
             let _ = imp.timeline_view.get().list_view().grab_focus();
         }
         if animate
-            && crate::nnw::layout_enabled()
             && crate::nnw::motion::slide_sidebar(
                 &imp.outer_split_view.get(),
                 sidebar.upcast_ref(),
@@ -3028,7 +2893,7 @@ impl ViaductWindow {
     fn build_nav_capture_controller(for_article: bool) -> gtk::ShortcutController {
         let controller = gtk::ShortcutController::new();
         controller.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let arrows_scroll = for_article && crate::nnw::layout_enabled();
+        let arrows_scroll = for_article;
 
         const NAV_BINDINGS: &[(&str, &str)] = &[
             ("Down", "win.select-next"),

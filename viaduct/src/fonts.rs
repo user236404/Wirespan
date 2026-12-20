@@ -14,8 +14,7 @@
 use viaduct_core::error::Result;
 use viaduct_core::paths::fonts_dir;
 
-/// Inter and Source Serif 4, which the NetNewsWire (macOS) appearance's
-/// article pane also loads straight from the binary (`nnw/article.rs`),
+/// Inter and Source Serif 4, which the article pane also loads straight from the binary (`nnw/article.rs`),
 /// so it never depends on what the desktop has installed.
 pub const INTER_REGULAR: &[u8] = include_bytes!("../../data/fonts/Inter-Regular.ttf");
 pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../../data/fonts/Inter-SemiBold.ttf");

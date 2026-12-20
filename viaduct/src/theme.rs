@@ -37,8 +37,7 @@ const APP_SHEET: &str = "\
 list, listview { background-color: transparent; }
 row.activatable:hover { background-color: var(--c-grid); }
 /* The lifted selection (Conservatory's idiom): a selected row raises to
- * the raised surface and gains a 2px accent edge on its leading side. A
- * solid dragonRed wash read as permanent garish chrome, not a highlight. */
+ * the raised surface and gains a 2px accent edge on its leading side. */
 row:selected {
   background-color: var(--c-bg-raised);
   color: var(--c-fg);
@@ -84,8 +83,6 @@ button.destructive-action {
   padding: 0 7px;
   font-size: 80%;
 }
-.viaduct-row-read { opacity: 0.55; }
-.viaduct-timeline-thumb { border-radius: 3px; }
 .viaduct-avatar-image { border-radius: 999px; }
 ";
 
@@ -99,17 +96,10 @@ fn global_owner() -> gtk::Settings {
 pub fn install_stylesheet() {
     apply();
     connect_dark_changed(&global_owner(), |_| apply());
-    crate::nnw::connect_appearance_changed(apply);
 }
 
 fn apply() {
-    let palette = if crate::nnw::enabled() {
-        crate::nnw::palette::palette(is_dark())
-    } else if is_dark() {
-        vir_gtk::theme::Palette::dragon()
-    } else {
-        vir_gtk::theme::Palette::lotus()
-    };
+    let palette = crate::nnw::palette::palette(is_dark());
     let crate_tier = format!(
         "{}{}",
         vir_gtk::theme::base_css(&palette),

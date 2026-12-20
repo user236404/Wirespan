@@ -30,18 +30,6 @@
         <child>
           <object class="GtkHeaderBar">
             <property name="show-title-buttons">False</property>
-            <property name="title-widget">
-              <object class="ViaductWindowTitle" id="article_title"/>
-            </property>
-            <child type="end">
-              <object class="GtkMenuButton" id="appearance_btn">
-                <property name="icon-name">font-x-generic-symbolic</property>
-                <property name="tooltip-text">Article appearance</property>
-                <accessibility>
-                  <property name="label">Article appearance</property>
-                </accessibility>
-              </object>
-            </child>
             <child type="end">
               <object class="GtkMenuButton" id="share_btn">
                 <property name="icon-name">send-to-symbolic</property>

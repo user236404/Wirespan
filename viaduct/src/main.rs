@@ -335,24 +335,14 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
     // Phase 20b: dark/light resolves through theme.rs, the shim over
     // vir_gtk::portal, before anything below reads `theme::is_dark()`.
     viaduct::theme::init(viaduct::preferences::settings());
-    // Phase 20d: install the owned Kanagawa stylesheet at USER+1 (beating any
-    // system gtk.css), and keep it following dark/light flips.
+    // Install the owned stylesheet at USER+1 (beating any system gtk.css),
+    // and keep it following dark/light flips.
     viaduct::theme::install_stylesheet();
 
     if let Some(settings) = viaduct::preferences::settings() {
         viaduct::preferences::apply_color_scheme(&settings);
         viaduct::preferences::apply_fonts(&settings);
     }
-    // Phase 20d: the chrome is Kanagawa, consistently. The v1.2.0 feature that
-    // painted the GTK chrome with the *article theme's* accent (so the window
-    // echoed the reading pane) is retired — it fought the owned Kanagawa sheet.
-    // The article pane still uses its theme accent (`render_themed`), which is
-    // where reading-pane theming belongs.
-    // Phase 20d: the sidebar/timeline refinement classes (viaduct-sidebar-
-    // heading, viaduct-unread-badge, viaduct-row-read, viaduct-timeline-thumb)
-    // moved into the owned Kanagawa stylesheet (theme.rs). The old
-    // `apply_sidebar_styling` provider referenced `@accent_fg_color`, a dead
-    // libadwaita colour, and sat below the owned sheet's priority anyway.
     let window = ui::window::ViaductWindow::new(app, account);
     window.present();
 }

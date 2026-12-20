@@ -165,9 +165,6 @@ const FONT_FACES: &str = include_str!("article-fonts.css");
 /// fontconfig answers `serif` with Standard Symbols PS, which draws Latin
 /// text as Greek letters. Called from `ArticleRenderer::bootstrap`.
 pub fn guard_generic_fonts(view: &webkit6::WebView) {
-    if !super::layout_enabled() {
-        return;
-    }
     if let Some(settings) = webkit6::prelude::WebViewExt::settings(view) {
         settings.set_serif_font_family("Source Serif 4");
     }

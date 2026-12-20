@@ -41,8 +41,8 @@
 //! tests): the text dilutes the blue, so a bare blue bar would come out
 //! stronger than the screenshots.
 //!
-//! The `sidebar-glow` setting turns it off, live. It draws only in the
-//! NetNewsWire appearance, whose sidebar color it is tuned against.
+//! The `sidebar-glow` setting turns it off, live. It is tuned against
+//! NetNewsWire's sidebar color.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -504,13 +504,11 @@ impl SidebarGlow {
     }
 }
 
-/// Whether the glow draws: the `sidebar-glow` setting is on and the
-/// NetNewsWire appearance is in use.
+/// Whether the glow draws: the `sidebar-glow` setting is on.
 fn active() -> bool {
-    super::enabled()
-        && crate::preferences::settings()
-            .map(|s| s.boolean(super::keys::SIDEBAR_GLOW))
-            .unwrap_or(true)
+    crate::preferences::settings()
+        .map(|s| s.boolean(super::keys::SIDEBAR_GLOW))
+        .unwrap_or(true)
 }
 
 /// Put the glow under the sidebar's content and keep it in step with the
@@ -560,7 +558,6 @@ pub fn install(sidebar: &impl IsA<gtk::Widget>, timeline: &gtk::ListView) {
         let invalidate = invalidate.clone();
         crate::theme::connect_dark_changed(&glow, move |_| invalidate());
     }
-    super::connect_appearance_changed(invalidate);
 }
 
 #[cfg(test)]

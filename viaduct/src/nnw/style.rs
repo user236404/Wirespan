@@ -26,15 +26,10 @@ pub fn sheet(dark: bool) -> String {
     format!("{}{}", super::palette::custom_properties(dark), SHEET)
 }
 
-/// Install the sheet when the appearance is selected, remove it when not.
-/// Called from `theme.rs::apply` on startup, on every dark/light flip, and
-/// on every appearance change.
+/// Install the sheet. Called from `theme.rs::apply` on startup and on
+/// every dark/light flip.
 pub fn apply(dark: bool) {
-    if super::enabled() {
-        rung().install(&sheet(dark));
-    } else {
-        rung().remove();
-    }
+    rung().install(&sheet(dark));
 }
 
 #[cfg(test)]

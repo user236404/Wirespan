@@ -614,13 +614,11 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
-/// Whether the glass draws: the `glass` setting is on and the NetNewsWire
-/// appearance is in use.
+/// Whether the glass draws: the `glass` setting is on.
 pub fn active() -> bool {
-    super::enabled()
-        && crate::preferences::settings()
-            .map(|s| s.boolean(keys::GLASS))
-            .unwrap_or(true)
+    crate::preferences::settings()
+        .map(|s| s.boolean(keys::GLASS))
+        .unwrap_or(true)
 }
 
 fn redraw_all() {
@@ -704,7 +702,6 @@ fn start() {
         settings.connect_changed(Some(keys::GLASS), |_, _| refresh());
         settings.connect_changed(Some(keys::GLASS_WALLPAPER), |_, _| refresh());
     }
-    super::connect_appearance_changed(refresh);
     refresh();
 }
 

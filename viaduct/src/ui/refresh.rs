@@ -324,11 +324,7 @@ impl ViaductWindow {
             } else {
                 let fraction = (completed as f64 / total as f64).clamp(0.0, 1.0);
                 bar.set_fraction(fraction);
-                if crate::nnw::layout_enabled() {
-                    label.set_text(&crate::nnw::statusbar::progress_text(completed, total));
-                } else {
-                    label.set_text(&format!("Refreshing feeds… {completed} / {total}"));
-                }
+                label.set_text(&crate::nnw::statusbar::progress_text(completed, total));
             }
             glib::ControlFlow::Continue
         });
@@ -884,18 +880,7 @@ fn current_retention_days() -> i64 {
 /// install) reads "Never refreshed"; today's stamps show the time only,
 /// older ones carry the date so a bar left over the weekend still reads.
 pub(crate) fn format_last_refresh(last: Option<chrono::DateTime<chrono::Local>>) -> String {
-    if crate::nnw::layout_enabled() {
-        return crate::nnw::statusbar::last_refresh_text(last);
-    }
-    let Some(last) = last else {
-        return "Never refreshed".to_string();
-    };
-    let today = chrono::Local::now().date_naive();
-    if last.date_naive() == today {
-        format!("Last refreshed {}", last.format("%H:%M"))
-    } else {
-        format!("Last refreshed {}", last.format("%b %-d, %H:%M"))
-    }
+    crate::nnw::statusbar::last_refresh_text(last)
 }
 
 #[cfg(test)]
@@ -1013,23 +998,6 @@ mod tests {
 
         // Subscription removed (the empty tree also differs from base).
         assert_ne!(base_sig, opml_tree_signature(&tree(Vec::new(), Vec::new())));
-    }
-
-    #[test]
-    fn format_last_refresh_covers_never_today_and_older() {
-        assert_eq!(format_last_refresh(None), "Never refreshed");
-        // Today: time only.
-        let now = chrono::Local::now();
-        assert_eq!(
-            format_last_refresh(Some(now)),
-            format!("Last refreshed {}", now.format("%H:%M"))
-        );
-        // Older: date + time.
-        let yesterday = now - chrono::Duration::days(1);
-        assert_eq!(
-            format_last_refresh(Some(yesterday)),
-            format!("Last refreshed {}", yesterday.format("%b %-d, %H:%M"))
-        );
     }
 
     #[test]

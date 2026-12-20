@@ -257,11 +257,6 @@ fn general(settings: &gio::Settings, parent: &ViaductWindow) -> gtk::Widget {
 fn appearance(settings: &gio::Settings, _parent: &ViaductWindow) -> gtk::Widget {
     let pane = Pane::new();
     pane.row(
-        "Style:",
-        &enum_popup(settings, nnw_keys::APPEARANCE, super::prefs::APPEARANCES),
-    );
-    pane.help("The layout changes the next time viaduct starts.");
-    pane.row(
         "Appearance:",
         &mapped_popup(
             settings,
@@ -284,9 +279,7 @@ fn appearance(settings: &gio::Settings, _parent: &ViaductWindow) -> gtk::Widget 
         ),
     );
 
-    // This look's own options, dimmed while another style is chosen.
     pane.group();
-    let first = pane.rows.get();
     pane.row(
         "Window Buttons:",
         &enum_popup(
@@ -317,15 +310,6 @@ fn appearance(settings: &gio::Settings, _parent: &ViaductWindow) -> gtk::Widget 
     pane.more(&pictures);
     let status = pane.help("");
     super::glass::wallpaper_picker(settings, &pictures, &status);
-    let nnw_only = pane.widgets_from(first);
-    let sync = move |s: &gio::Settings| {
-        let on = s.string(nnw_keys::APPEARANCE) == super::APPEARANCE_NNW;
-        for widget in &nnw_only {
-            widget.set_sensitive(on);
-        }
-    };
-    sync(settings);
-    follow(settings, nnw_keys::APPEARANCE, &pane.grid, sync);
     pane.widget()
 }
 
@@ -498,21 +482,6 @@ impl Pane {
     /// Start a new group of rows, with more space above it.
     pub(crate) fn group(&self) {
         self.gap.set(GROUP_GAP);
-    }
-
-    /// Every widget in rows `first` onward.
-    fn widgets_from(&self, first: i32) -> Vec<gtk::Widget> {
-        let mut widgets = Vec::new();
-        for row in first..self.rows.get() {
-            for column in 0..2 {
-                if let Some(widget) = self.grid.child_at(column, row)
-                    && !widgets.contains(&widget)
-                {
-                    widgets.push(widget);
-                }
-            }
-        }
-        widgets
     }
 
     /// Drop a settings handler the pane made when the pane goes.

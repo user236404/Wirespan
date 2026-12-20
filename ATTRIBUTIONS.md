@@ -40,9 +40,9 @@ Viaduct is built with the following open-source libraries:
 Shipped as a GResource compiled into the binary (`data/icons/viaduct.gresource.xml`,
 source SVGs in `data/icons/hicolor/symbolic/actions/`):
 
-- **Ten stock symbolics** (`checkbox-checked`, `view-sort-descending`, `edit-undo`,
-  `view-paged`, `send-to`, `format-justify-fill`, `font-x-generic`, `audio-x-generic`,
-  `image-x-generic`, `video-x-generic`), copied unmodified from GNOME's
+- **Eight stock symbolics** (`view-sort-descending`, `edit-undo`, `view-paged`,
+  `send-to`, `format-justify-fill`, `audio-x-generic`, `image-x-generic`,
+  `video-x-generic`), copied unmodified from GNOME's
   `adwaita-icon-theme`, which licenses its artwork under the GNU LGPL version 3
   or CC-BY-SA 3.0 United States, at the recipient's choice; this project takes
   the LGPL-3.0 option. They backstop icon lookups in environments whose icon

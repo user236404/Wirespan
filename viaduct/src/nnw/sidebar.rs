@@ -131,14 +131,10 @@ impl SectionedModel {
     }
 }
 
-/// The sidebar's list model: the tree model itself, or (with this
-/// appearance's layout) the tree model wrapped with an account section.
+/// The sidebar's list model: the tree model wrapped with an account
+/// section.
 pub fn model(tree: gtk::TreeListModel) -> gio::ListModel {
-    if super::layout_enabled() {
-        SectionedModel::new(tree.upcast()).upcast()
-    } else {
-        tree.upcast()
-    }
+    SectionedModel::new(tree.upcast()).upcast()
 }
 
 /// Index of the first top-level folder or feed, or `n_items`.
@@ -178,12 +174,8 @@ pub(crate) fn account_name(account: &crate::database::accounts::Account) -> &'st
 
 /// Restyle Viaduct's sidebar rows, and head the account's rows. Call
 /// after Viaduct's own handlers are connected to `factory`, so this bind
-/// runs after its bind. Does nothing unless this layout is on.
+/// runs after its bind.
 pub fn extend(list_view: &gtk::ListView, factory: &gtk::SignalListItemFactory) {
-    if !super::layout_enabled() {
-        return;
-    }
-
     let header_factory = gtk::SignalListItemFactory::new();
     header_factory.connect_setup(|_, header| {
         let header = header

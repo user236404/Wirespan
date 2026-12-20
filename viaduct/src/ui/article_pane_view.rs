@@ -25,7 +25,6 @@ use std::sync::Arc;
 use crate::network::ImageCache;
 use crate::network::video_thumbs::VideoSource;
 use crate::ui::article_renderer;
-use crate::ui::rows;
 
 /// User preference for how to play YouTube / Vimeo videos detected in
 /// articles. Mirrored from the `video-playback-mode` GSetting. Lives here
@@ -35,84 +34,6 @@ pub enum VideoPlaybackMode {
     InPane,
     External,
     Disabled,
-}
-
-/// v2.3.0: build the article-appearance popover. Two `AdwSpinRow`s
-/// (Text size, Line spacing) bound bidirectionally to the GSettings,
-/// plus a Reset button that puts both back to schema defaults. Live
-/// edits trigger a re-render via the `notify::value-changed` chain
-/// from GSettings → `connect_changed` listener (wired in `bootstrap`).
-fn build_appearance_popover() -> gtk::Popover {
-    let popover = gtk::Popover::builder().has_arrow(true).build();
-    popover.add_css_class("menu");
-
-    // Phase 20c: plain-GTK rows. The GSettings bind targets `value` on a
-    // `gtk::SpinButton`, the same property name `adw::SpinRow` exposed, so
-    // the binding is unchanged.
-    let group = rows::group(Some("Article Appearance"), None);
-
-    let (font_row, font_spin) = rows::spin_row(
-        "Text Size",
-        Some("Percentage of theme default"),
-        75.0,
-        200.0,
-        5.0,
-    );
-    let (line_row, line_spin) = rows::spin_row(
-        "Line Spacing",
-        Some("100 = single, 150 = 1.5×, 200 = double"),
-        100.0,
-        250.0,
-        5.0,
-    );
-
-    if let Some(settings) = crate::preferences::settings() {
-        settings
-            .bind(
-                crate::preferences::keys::ARTICLE_FONT_SCALE,
-                &font_spin,
-                "value",
-            )
-            .build();
-        settings
-            .bind(
-                crate::preferences::keys::ARTICLE_LINE_HEIGHT,
-                &line_spin,
-                "value",
-            )
-            .build();
-    }
-
-    group.add(&font_row);
-    group.add(&line_row);
-
-    let reset_btn = gtk::Button::builder()
-        .icon_name("edit-undo-symbolic")
-        .valign(gtk::Align::Center)
-        .build();
-    reset_btn.add_css_class("flat");
-    let reset_row = rows::button_row("Reset to Defaults", None, &reset_btn);
-
-    let font_for_reset = font_spin.clone();
-    let line_for_reset = line_spin.clone();
-    reset_btn.connect_clicked(move |_| {
-        font_for_reset.set_value(100.0);
-        line_for_reset.set_value(150.0);
-    });
-
-    group.add(&reset_row);
-
-    let outer = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
-    outer.append(group.widget());
-    popover.set_child(Some(&outer));
-
-    popover
 }
 
 fn current_video_playback_mode() -> VideoPlaybackMode {
@@ -227,13 +148,9 @@ mod imp {
         #[template_child]
         pub article_stack: TemplateChild<gtk::Stack>,
         #[template_child]
-        pub article_title: TemplateChild<crate::ui::window_title::WindowTitle>,
-        #[template_child]
         pub reader_btn: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub play_video_btn: TemplateChild<gtk::Button>,
-        #[template_child]
-        pub appearance_btn: TemplateChild<gtk::MenuButton>,
         #[template_child]
         pub article_empty_status: TemplateChild<crate::ui::status_page::StatusPage>,
 
@@ -386,11 +303,6 @@ impl ArticlePaneView {
                 });
             }
         }
-
-        // v2.3.0: build the appearance popover lazily and attach it to
-        // the toolbar menu button.
-        imp.appearance_btn
-            .set_popover(Some(&build_appearance_popover()));
     }
 
     /// Set the article being displayed. Resets reader-view state — callers
@@ -412,19 +324,6 @@ impl ArticlePaneView {
             state.feed_url = ctx.feed_url;
             state.feed_home_page_url = ctx.feed_home_page_url;
             state.date_published = ctx.date_published;
-        }
-        // Keep the header bar oriented: article title up top, feed name as
-        // subtitle. Fall back to the feed name as the title for the rare
-        // titleless item so the bar is never blank.
-        {
-            let state = imp.display.borrow();
-            if state.title.is_empty() {
-                imp.article_title.set_title(&state.feed_link_title);
-                imp.article_title.set_subtitle("");
-            } else {
-                imp.article_title.set_title(&state.title);
-                imp.article_title.set_subtitle(&state.feed_link_title);
-            }
         }
         // Untoggle reader without re-firing its handler — the async
         // auto_reader resolution below will set it true if appropriate.
@@ -496,8 +395,6 @@ impl ArticlePaneView {
         imp.display.replace(ArticleDisplayState::default());
         *imp.current_video.borrow_mut() = None;
         imp.play_video_btn.set_visible(false);
-        imp.article_title.set_title("");
-        imp.article_title.set_subtitle("");
     }
 
     /// Drop the article body and idle the WebProcess. Called from
@@ -554,7 +451,7 @@ impl ArticlePaneView {
     /// Public re-render hook for callers that want to apply state changes
     /// outside the pane's control (theme GSetting flip, system dark-mode
     /// toggle). The window subscribes to those signals and calls this so
-    /// "auto" mode swaps Sepia ↔ Tiqoe Dark live without re-selecting.
+    /// the page follows them without re-selecting.
     pub fn refresh_render(&self) {
         self.render_article_body();
     }
@@ -606,10 +503,9 @@ impl ArticlePaneView {
             )
         };
 
-        let is_dark = crate::theme::is_dark();
         let theme = match crate::preferences::settings() {
-            Some(s) => crate::preferences::resolve_article_theme(&s, is_dark),
-            None => article_renderer::select_for_dark_mode(is_dark),
+            Some(s) => crate::preferences::resolve_article_theme(&s),
+            None => article_renderer::theme_by_id("default"),
         };
 
         // NNW `0937d656b`: feeds whose content starts with the article's
@@ -802,9 +698,7 @@ impl ArticlePaneView {
         // (GTK's default one on Wayland, the window manager's on X11),
         // so the dialog showed two, each saying "Video".
         dialog.set_titlebar(Some(&header));
-        if crate::nnw::layout_enabled() {
-            crate::nnw::glass::frame_video(&dialog, &view);
-        }
+        crate::nnw::glass::frame_video(&dialog, &view);
         if let Some(parent) = parent_window.as_ref() {
             dialog.set_transient_for(Some(parent));
         }

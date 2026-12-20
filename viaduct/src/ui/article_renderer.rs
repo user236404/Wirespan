@@ -145,10 +145,6 @@ body {\n\
 }\n\
 ";
 
-/// Viaduct's line spacing, for every appearance but NetNewsWire (macOS),
-/// which scales each theme's own spacing instead (`nnw/article.rs`).
-const VIADUCT_LINE_HEIGHT_CSS: &str = "body { line-height: var(--article-line-height, 1.5); }\n";
-
 /// One bundled NetNewsWire theme. `template.html` is the inner article
 /// shell (header / byline / body / footer); `stylesheet.css` is its CSS.
 /// Both embed at compile time so production builds don't need disk access
@@ -165,53 +161,41 @@ pub struct Theme {
     pub template: &'static str,
     /// CSS to inline into the wrapper's `<style>[[style]]</style>`.
     pub stylesheet: &'static str,
-    /// True for themes designed for dark backgrounds. `select_for_dark_mode`
-    /// uses this to honor `theme::is_dark()`.
-    pub dark: bool,
     /// Hex color (`#rrggbb`) injected into the article page as the
     /// `--accent-color` CSS custom property (`render_themed`), pulled from
-    /// each NNW stylesheet's most distinctive accent. `None` (the Adwaita
-    /// theme) injects nothing, so the theme's own stylesheet colours apply.
-    /// Phase 20d: this drives the WebKit article pane only — the GTK chrome
-    /// is Kanagawa via the owned sheet and no longer echoes the article
-    /// theme.
+    /// each NNW stylesheet's most distinctive accent. `None` (Default,
+    /// Gray, Plum) injects nothing, so the theme's own stylesheet colours apply.
+    /// This drives the WebKit article pane only; the GTK chrome keeps its
+    /// own palette.
     pub accent_hex: Option<&'static str>,
     /// Hand-tuned `@media (prefers-color-scheme: dark)` overlay that
     /// sits AFTER `stylesheet` in the cascade — the original NNW
     /// stylesheet stays byte-perfect, our dark adaptation adds on top.
-    /// `None` for themes that handle dark mode internally (Adwaita
-    /// has prefers-color-scheme baked in) or are already dark-only
-    /// (Tiqoe Dark).
+    /// `None` for themes that are already dark-only (Tiqoe Dark).
     pub dark_overlay: Option<&'static str>,
-    /// The NetNewsWire (macOS) appearance only: CSS that maps the theme's
+    /// CSS that maps the theme's
     /// Mac system-font keywords (`-apple-system`, `ui-serif`, …) to Linux
     /// fonts, layered after `dark_overlay` (`nnw/article.rs`). Named fonts
     /// such as Charter are mapped for every theme there.
     pub linux_fonts: Option<&'static str>,
 }
 
-/// All eight NNW themes ported in v1.1.0. Name and identifier match NNW's
+/// NetNewsWire's article themes, in the order its theme menu lists them:
+/// Default, then the rest by name. Name and identifier match NNW's
 /// `Info.plist` `Name` field; the bundle on disk lives at
 /// `data/themes/<id>/`.
 pub const THEMES: &[Theme] = &[
+    // NetNewsWire's own Default theme, which "auto" picks
+    // (`preferences::resolve_article_theme`).
+    // Its dark mode is built in; the overlay slot carries `linux.css`,
+    // which maps its Apple font names to Linux ones.
     Theme {
-        id: "adwaita",
-        display_name: "Adwaita",
-        template: include_str!("../../../data/themes/adwaita/template.html"),
-        stylesheet: include_str!("../../../data/themes/adwaita/stylesheet.css"),
-        dark: false,
+        id: "default",
+        display_name: "Default",
+        template: include_str!("../../../data/themes/default/template.html"),
+        stylesheet: include_str!("../../../data/themes/default/stylesheet.css"),
         accent_hex: None,
-        dark_overlay: None, // Adwaita stylesheet has prefers-color-scheme baked in
-        linux_fonts: None,
-    },
-    Theme {
-        id: "sepia",
-        display_name: "Sepia",
-        template: include_str!("../../../data/themes/sepia/template.html"),
-        stylesheet: include_str!("../../../data/themes/sepia/stylesheet.css"),
-        dark: false,
-        accent_hex: Some("#7a4d1f"),
-        dark_overlay: Some(include_str!("../../../data/themes/sepia/dark.css")),
+        dark_overlay: Some(include_str!("../../../data/themes/default/linux.css")),
         linux_fonts: None,
     },
     Theme {
@@ -219,7 +203,6 @@ pub const THEMES: &[Theme] = &[
         display_name: "Appanoose",
         template: include_str!("../../../data/themes/appanoose/template.html"),
         stylesheet: include_str!("../../../data/themes/appanoose/stylesheet.css"),
-        dark: false,
         accent_hex: Some("#086aee"),
         dark_overlay: Some(include_str!("../../../data/themes/appanoose/dark.css")),
         linux_fonts: Some(include_str!("../../../data/themes/appanoose/linux.css")),
@@ -229,17 +212,26 @@ pub const THEMES: &[Theme] = &[
         display_name: "Biblioteca",
         template: include_str!("../../../data/themes/biblioteca/template.html"),
         stylesheet: include_str!("../../../data/themes/biblioteca/stylesheet.css"),
-        dark: false,
         accent_hex: Some("#1145a5"),
         dark_overlay: Some(include_str!("../../../data/themes/biblioteca/dark.css")),
         linux_fonts: Some(include_str!("../../../data/themes/biblioteca/linux.css")),
+    },
+    // NetNewsWire 7's Gray and Plum, which share a layout and differ only
+    // in color. Both do light and dark themselves.
+    Theme {
+        id: "gray",
+        display_name: "Gray",
+        template: include_str!("../../../data/themes/gray/template.html"),
+        stylesheet: include_str!("../../../data/themes/gray/stylesheet.css"),
+        accent_hex: None,
+        dark_overlay: None,
+        linux_fonts: None,
     },
     Theme {
         id: "hyperlegible",
         display_name: "Hyperlegible",
         template: include_str!("../../../data/themes/hyperlegible/template.html"),
         stylesheet: include_str!("../../../data/themes/hyperlegible/stylesheet.css"),
-        dark: false,
         accent_hex: Some("#086aee"),
         dark_overlay: Some(include_str!("../../../data/themes/hyperlegible/dark.css")),
         linux_fonts: None,
@@ -249,9 +241,17 @@ pub const THEMES: &[Theme] = &[
         display_name: "NewsFax",
         template: include_str!("../../../data/themes/newsfax/template.html"),
         stylesheet: include_str!("../../../data/themes/newsfax/stylesheet.css"),
-        dark: false,
         accent_hex: Some("#3a3a3a"),
         dark_overlay: Some(include_str!("../../../data/themes/newsfax/dark.css")),
+        linux_fonts: None,
+    },
+    Theme {
+        id: "plum",
+        display_name: "Plum",
+        template: include_str!("../../../data/themes/plum/template.html"),
+        stylesheet: include_str!("../../../data/themes/plum/stylesheet.css"),
+        accent_hex: None,
+        dark_overlay: None,
         linux_fonts: None,
     },
     Theme {
@@ -259,9 +259,17 @@ pub const THEMES: &[Theme] = &[
         display_name: "Promenade",
         template: include_str!("../../../data/themes/promenade/template.html"),
         stylesheet: include_str!("../../../data/themes/promenade/stylesheet.css"),
-        dark: false,
         accent_hex: Some("#086aee"),
         dark_overlay: Some(include_str!("../../../data/themes/promenade/dark.css")),
+        linux_fonts: None,
+    },
+    Theme {
+        id: "sepia",
+        display_name: "Sepia",
+        template: include_str!("../../../data/themes/sepia/template.html"),
+        stylesheet: include_str!("../../../data/themes/sepia/stylesheet.css"),
+        accent_hex: Some("#7a4d1f"),
+        dark_overlay: Some(include_str!("../../../data/themes/sepia/dark.css")),
         linux_fonts: None,
     },
     Theme {
@@ -269,7 +277,6 @@ pub const THEMES: &[Theme] = &[
         display_name: "Tiqoe Dark",
         template: include_str!("../../../data/themes/tiqoe_dark/template.html"),
         stylesheet: include_str!("../../../data/themes/tiqoe_dark/stylesheet.css"),
-        dark: true,
         accent_hex: Some("#b08660"),
         dark_overlay: None, // already dark
         linux_fonts: None,
@@ -279,79 +286,21 @@ pub const THEMES: &[Theme] = &[
         display_name: "Verdana Revival",
         template: include_str!("../../../data/themes/verdana_revival/template.html"),
         stylesheet: include_str!("../../../data/themes/verdana_revival/stylesheet.css"),
-        dark: false,
         accent_hex: Some("#2670c4"),
         dark_overlay: Some(include_str!(
             "../../../data/themes/verdana_revival/dark.css"
         )),
         linux_fonts: None,
     },
-    // NetNewsWire 7's Gray and Plum, which share a layout and differ only
-    // in color. Both do light and dark themselves.
-    Theme {
-        id: "gray",
-        display_name: "Gray",
-        template: include_str!("../../../data/themes/gray/template.html"),
-        stylesheet: include_str!("../../../data/themes/gray/stylesheet.css"),
-        dark: false,
-        accent_hex: None,
-        dark_overlay: None,
-        linux_fonts: None,
-    },
-    Theme {
-        id: "plum",
-        display_name: "Plum",
-        template: include_str!("../../../data/themes/plum/template.html"),
-        stylesheet: include_str!("../../../data/themes/plum/stylesheet.css"),
-        dark: false,
-        accent_hex: None,
-        dark_overlay: None,
-        linux_fonts: None,
-    },
-    // NetNewsWire's own Default theme, which "auto" picks in the
-    // NetNewsWire (macOS) appearance (`preferences::resolve_article_theme`).
-    // Its dark mode is built in; the overlay slot carries `linux.css`,
-    // which maps its Apple font names to Linux ones.
-    Theme {
-        id: "default",
-        display_name: "Default",
-        template: include_str!("../../../data/themes/default/template.html"),
-        stylesheet: include_str!("../../../data/themes/default/stylesheet.css"),
-        dark: false,
-        accent_hex: None,
-        dark_overlay: Some(include_str!("../../../data/themes/default/linux.css")),
-        linux_fonts: None,
-    },
 ];
 
-// Phase 20d: `apply_app_accent` is removed. It painted the article theme's
-// accent across the GTK chrome (v1.2.0), which fought the owned Kanagawa
-// stylesheet (theme.rs). The chrome is Kanagawa; the article pane uses its
-// theme accent directly in `render_themed`.
-
-// Phase 20d: `pick_accent_fg` + `relative_luminance` removed with
-// `apply_app_accent` (their only caller). WCAG accent-fg picking was for
-// the chrome-accent propagation; the owned Kanagawa sheet fixes its own
-// on-accent colour.
-
-/// Look up a theme by id; falls back to Sepia when the id isn't recognized.
+/// Look up a theme by id; falls back to NetNewsWire's Default when the id
+/// isn't recognized.
 pub fn theme_by_id(id: &str) -> Theme {
-    THEMES
-        .iter()
-        .find(|t| t.id == id)
-        .copied()
-        .unwrap_or(THEMES[0])
-}
-
-/// Choose a theme appropriate for the current color scheme (`theme::is_dark()`).
-/// Sepia for light; Tiqoe Dark for dark. Phase 6 ships this hardcoded
-/// pairing; v1.2.0 will expose a per-user theme picker via GSettings.
-pub fn select_for_dark_mode(is_dark: bool) -> Theme {
-    if is_dark {
-        theme_by_id("tiqoe_dark")
-    } else {
-        theme_by_id("sepia")
-    }
+    let find = |id: &str| THEMES.iter().find(|t| t.id == id).copied();
+    find(id)
+        .or_else(|| find("default"))
+        .expect("the Default theme is registered")
 }
 
 /// Article fields needed to render the NNW-shape inner template. Text
@@ -1762,24 +1711,19 @@ pub fn render_themed(
     ));
     let title_for_outer = escape_html(&subs.title);
     let mut inner_subs = subs.into_map();
-    // The NetNewsWire (macOS) appearance draws each theme as NetNewsWire
-    // does: at its own default text size, which it keys to this class.
-    let nnw = crate::nnw::enabled();
-    if nnw {
-        inner_subs.insert(
-            "text_size_class",
-            crate::nnw::article::TEXT_SIZE_CLASS.to_owned(),
-        );
-    }
+    // Each theme draws as NetNewsWire draws it: at its own default text size, which it keys to this class.
+    inner_subs.insert(
+        "text_size_class",
+        crate::nnw::article::TEXT_SIZE_CLASS.to_owned(),
+    );
     let inner_html = render_with_macros(theme.template, &inner_subs);
 
     let mut outer_subs: HashMap<&'static str, String> = HashMap::with_capacity(4);
     outer_subs.insert("title", title_for_outer);
 
-    // v2.0.0-pre6: effective accent — themes with a hard-coded
-    // `accent_hex` (Sepia / Biblioteca / etc.) keep theirs; themes
-    // with `accent_hex: None` (Adwaita) pick up the libadwaita
-    // system accent (GNOME 47+ gnome-control-center setting).
+    // Effective accent: themes with a hard-coded `accent_hex` (Sepia,
+    // Biblioteca, …) inject it; themes with `accent_hex: None` (Default)
+    // keep their own stylesheet colours.
     //
     // v2.3.0: also inject the user's article-font-scale and
     // article-line-height multipliers (read from GSettings, clamped
@@ -1787,10 +1731,6 @@ pub fn render_themed(
     // applies them via `font-size: calc(1em * var(--article-font-scale))`
     // and `line-height: var(--article-line-height)` so theme rules
     // expressed in `em` / `rem` scale proportionally.
-    // Phase 20c: no libadwaita system accent to fall back on. A theme with
-    // `accent_hex: None` (Adwaita) now contributes no accent override; the
-    // theme's own stylesheet colours apply. The Adwaita-theme accent is a
-    // 20d decision (spec.md §12.3).
     let effective_accent = theme.accent_hex.map(|s| s.to_string());
     let (font_scale, line_height, reading_font, mono_font) = match crate::preferences::settings() {
         Some(s) => (
@@ -1839,32 +1779,22 @@ pub fn render_themed(
     // adaptation overlay (per-theme, hand-tuned prefers-color-scheme
     // block that activates when the system color scheme is dark) →
     // viaduct GTK-pane override → v2.6.21 user font overrides (last
-    // so they win). Themes that adapt to dark mode internally
-    // (Adwaita) or are dark-only (Tiqoe Dark) carry None for the
+    // so they win). Dark-only themes (Tiqoe Dark) carry None for the
     // overlay slot.
     //
-    // The NetNewsWire (macOS) appearance adds, after the overlay, the
-    // theme's fonts mapped to Linux ones and its own text size and line
-    // spacing scaled by the user's settings (`nnw/article.rs`); the
-    // other appearances set one line spacing for every theme.
-    let (theme_extra, line_height_css) = if nnw {
-        (
-            crate::nnw::article::theme_css(&theme, font_scale, line_height)
-                + crate::nnw::article::TOOLBAR_INSET_CSS,
-            "",
-        )
-    } else {
-        (String::new(), VIADUCT_LINE_HEIGHT_CSS)
-    };
+    // After the overlay come the theme's fonts mapped to Linux ones and
+    // its own text size and line spacing scaled by the user's settings
+    // (`nnw/article.rs`).
+    let theme_extra = crate::nnw::article::theme_css(&theme, font_scale, line_height)
+        + crate::nnw::article::TOOLBAR_INSET_CSS;
     let style = format!(
-        "{}{}\n{}\n{}\n{}\n{}{}\n{}",
+        "{}{}\n{}\n{}\n{}\n{}\n{}",
         accent_root_css,
         font_face_css(),
         theme.stylesheet,
         theme.dark_overlay.unwrap_or_default(),
         theme_extra,
         VIADUCT_PANE_OVERRIDE_CSS,
-        line_height_css,
         user_font_css,
     );
     outer_subs.insert("style", style);
@@ -2354,18 +2284,18 @@ mod tests {
     fn all_themes_load() {
         // Compile-time check — if any include_str! fails the build breaks.
         // This just asserts the registry shape didn't drift.
-        assert_eq!(THEMES.len(), 12, "Adwaita + 11 NNW themes");
+        assert_eq!(THEMES.len(), 11, "the 11 NNW themes");
         for t in THEMES {
             assert!(!t.template.is_empty(), "{}: template empty", t.id);
             assert!(!t.stylesheet.is_empty(), "{}: stylesheet empty", t.id);
         }
         assert_eq!(theme_by_id("sepia").id, "sepia");
-        assert_eq!(theme_by_id("adwaita").id, "adwaita");
-        // Adwaita opts out of accent override.
-        assert!(theme_by_id("adwaita").accent_hex.is_none());
+        // Default opts out of accent override.
+        assert!(theme_by_id("default").accent_hex.is_none());
         // Sepia carries an accent.
         assert!(theme_by_id("sepia").accent_hex.is_some());
-        // Unknown id falls back to first registered theme (Adwaita).
-        assert_eq!(theme_by_id("nope").id, "adwaita");
+        // Unknown id falls back to NetNewsWire's Default.
+        assert_eq!(theme_by_id("nope").id, "default");
+        assert_eq!(theme_by_id("adwaita").id, "default");
     }
 }

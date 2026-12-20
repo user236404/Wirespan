@@ -30,98 +30,9 @@ pub fn present(parent: &ViaductWindow) {
         present_unavailable(parent);
         return;
     };
-    // The NetNewsWire layout has its own Settings window, laid out as
-    // NetNewsWire's: tabs in the toolbar, a pane of labeled controls each.
-    if crate::nnw::layout_enabled() {
-        crate::nnw::settings::present(parent, &settings);
-        return;
-    }
-    let appearance = rows::group(Some("Appearance"), None);
-    let typography = rows::group(
-        Some("Typography"),
-        Some(
-            "Override the font family for each surface. Empty = use system default. Type a family name (e.g. \"Atkinson Hyperlegible\") exactly as installed.",
-        ),
-    );
-    let sync = rows::group(
-        Some("Sync"),
-        Some(
-            "Automatic refresh on startup, on a periodic schedule, and optionally while the window is closed.",
-        ),
-    );
-    let notifications = rows::group(Some("Notifications"), None);
-    let playback = rows::group(Some("Video playback"), None);
-
-    let nnw_appearance = crate::nnw::prefs::group(&settings);
-    appearance.add(&crate::nnw::prefs::appearance_row(&settings));
-    appearance.add(&color_scheme_row(&settings));
-    appearance.add(&article_theme_row(&settings));
-    appearance.add(&unread_count_display_row(&settings));
-    typography.add(&font_row(
-        &settings,
-        keys::FONT_UI,
-        "App font",
-        "Sidebar, timeline, header bars, dialogs.",
-    ));
-    typography.add(&font_row(
-        &settings,
-        keys::FONT_SERIF,
-        "Reading font",
-        "Article body in the reading pane. Layered after the article theme.",
-    ));
-    typography.add(&font_row(
-        &settings,
-        keys::FONT_MONOSPACE,
-        "Monospace font",
-        "Code and pre blocks (article pane + chrome).",
-    ));
-    sync.add(&refresh_on_startup_row(&settings));
-    sync.add(&refresh_interval_row(&settings));
-    sync.add(&run_in_background_row(&settings, parent));
-    notifications.add(&notifications_row(&settings));
-    playback.add(&video_playback_row(&settings));
-
-    // Phase 20c: a plain modal window rather than an in-window
-    // `adw::PreferencesDialog` sheet. `AdwPreferencesPage` scrolled and
-    // clamped its groups for us, so both are explicit here.
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(24)
-        .margin_top(24)
-        .margin_bottom(24)
-        .margin_start(24)
-        .margin_end(24)
-        .build();
-    for group in [
-        &appearance,
-        &nnw_appearance,
-        &typography,
-        &sync,
-        &notifications,
-        &playback,
-    ] {
-        content.append(group.widget());
-    }
-
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&content)
-        .build();
-
-    let window = gtk::Window::builder()
-        .title("Preferences")
-        .transient_for(parent)
-        .modal(true)
-        .default_width(600)
-        .default_height(700)
-        .child(&scroller)
-        .build();
-    // The header is the window's titlebar: in the content, GTK drew its
-    // own title bar above it as well and the window showed two.
-    window.set_titlebar(Some(&gtk::HeaderBar::new()));
-    crate::ui::close_on_escape(&window);
-    window.present();
+    // The Settings window, laid out as NetNewsWire's: tabs in the
+    // toolbar, a pane of labeled controls each.
+    crate::nnw::settings::present(parent, &settings);
 }
 
 /// The no-schema path: one honest explanatory page instead of the four empty
@@ -170,218 +81,43 @@ fn present_unavailable(parent: &ViaductWindow) {
     window.present();
 }
 
-fn color_scheme_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let (row, drop_down) = rows::combo_row(
-        "Color scheme",
-        Some("Follow the system theme or force light/dark."),
-        &["Follow system", "Force light", "Force dark"],
-    );
-    drop_down.set_selected(nick_to_index(&settings.string(keys::COLOR_SCHEME)));
-
-    let settings_for_row = settings.clone();
-    drop_down.connect_selected_notify(move |drop_down| {
-        let nick = index_to_nick(drop_down.selected());
-        if settings_for_row.string(keys::COLOR_SCHEME).as_str() != nick
-            && let Err(e) = settings_for_row.set_string(keys::COLOR_SCHEME, nick)
-        {
-            tracing::warn!(?e, "failed to write color-scheme setting");
-        }
-    });
-
-    // External flips (e.g. dconf-editor) sync back to the dropdown.
-    settings.connect_changed(
-        Some(keys::COLOR_SCHEME),
-        glib::clone!(
-            #[weak]
-            drop_down,
-            move |s, _| {
-                let nick = s.string(keys::COLOR_SCHEME);
-                drop_down.set_selected(nick_to_index(&nick));
-            }
-        ),
-    );
-
-    row
-}
-
-/// How sidebar unread badges render: numbers, a dot, or hidden (NNW
-/// `UnreadCountDisplay`). Same write + external-flip shape as the
-/// color-scheme row.
-fn unread_count_display_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let (row, drop_down) = rows::combo_row(
-        "Unread counts",
-        Some("How sidebar unread badges render: the number, a dot, or hidden."),
-        &["Numbers", "Dots", "Hidden"],
-    );
-    drop_down.set_selected(match settings.string(keys::UNREAD_COUNT_DISPLAY).as_str() {
-        "dot" => 1,
-        "hidden" => 2,
-        _ => 0,
-    });
-
-    let settings_for_row = settings.clone();
-    drop_down.connect_selected_notify(move |drop_down| {
-        let nick = match drop_down.selected() {
-            1 => "dot",
-            2 => "hidden",
-            _ => "count",
-        };
-        if settings_for_row.string(keys::UNREAD_COUNT_DISPLAY).as_str() != nick
-            && let Err(e) = settings_for_row.set_string(keys::UNREAD_COUNT_DISPLAY, nick)
-        {
-            tracing::warn!(?e, "failed to write unread-count-display setting");
-        }
-    });
-
-    settings.connect_changed(
-        Some(keys::UNREAD_COUNT_DISPLAY),
-        glib::clone!(
-            #[weak]
-            drop_down,
-            move |s, _| {
-                let nick = s.string(keys::UNREAD_COUNT_DISPLAY);
-                drop_down.set_selected(match nick.as_str() {
-                    "dot" => 1,
-                    "hidden" => 2,
-                    _ => 0,
-                });
-            }
-        ),
-    );
-
-    row
-}
-
-/// Theme picker for the article reading pane. The dropdown lists "Follow
-/// color scheme" plus all 8 NNW-ported themes; the pane keeps its
-/// per-theme accent via `render_themed` (Phase 20d removed the
-/// chrome-wide propagation).
-fn article_theme_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let labels = theme_labels();
-    let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
-
-    let (row, drop_down) = rows::combo_row(
-        "Article theme",
-        Some("Reading pane typography. Accent color propagates app-wide."),
-        &label_refs,
-    );
-    drop_down.set_selected(theme_nick_to_index(&settings.string(keys::ARTICLE_THEME)));
-
-    let settings_for_row = settings.clone();
-    drop_down.connect_selected_notify(move |drop_down| {
-        let nick = theme_index_to_nick(drop_down.selected());
-        if settings_for_row.string(keys::ARTICLE_THEME).as_str() != nick
-            && let Err(e) = settings_for_row.set_string(keys::ARTICLE_THEME, nick)
-        {
-            tracing::warn!(?e, "failed to write article-theme setting");
-        }
-    });
-
-    // External flips (e.g. dconf-editor) sync back to the dropdown.
-    settings.connect_changed(
-        Some(keys::ARTICLE_THEME),
-        glib::clone!(
-            #[weak]
-            drop_down,
-            move |s, _| {
-                let nick = s.string(keys::ARTICLE_THEME);
-                drop_down.set_selected(theme_nick_to_index(&nick));
-            }
-        ),
-    );
-
-    row
-}
-
 /// The article theme choices, index for index with
-/// [`theme_nick_to_index`]: "Follow color scheme", then every theme.
+/// [`theme_nick_to_index`]: every theme. "auto", the stored default, is
+/// NetNewsWire's Default, as NetNewsWire has no automatic theme.
 pub(crate) fn theme_labels() -> Vec<String> {
     use crate::ui::article_renderer::THEMES;
-    let mut labels = vec!["Follow color scheme".to_string()];
-    labels.extend(THEMES.iter().map(|t| t.display_name.to_string()));
-    labels
+    THEMES.iter().map(|t| t.display_name.to_string()).collect()
 }
 
 pub(crate) fn theme_nick_to_index(nick: &str) -> u32 {
     use crate::ui::article_renderer::THEMES;
-    if nick == "auto" || nick.is_empty() {
-        return 0;
-    }
-    let id_form = nick.replace('-', "_");
-    match THEMES.iter().position(|t| t.id == id_form) {
-        Some(i) => (i as u32) + 1,
-        None => 0,
-    }
+    let id_form = match nick {
+        "auto" | "" => "default".to_owned(),
+        nick => nick.replace('-', "_"),
+    };
+    let position = |id: &str| THEMES.iter().position(|t| t.id == id);
+    position(&id_form)
+        .or_else(|| position("default"))
+        .unwrap_or(0) as u32
 }
 
 pub(crate) fn theme_index_to_nick(index: u32) -> &'static str {
     use crate::ui::article_renderer::THEMES;
-    if index == 0 {
-        return "auto";
-    }
-    let i = (index as usize).saturating_sub(1);
-    if i >= THEMES.len() {
-        return "auto";
-    }
-    // Map the underscore form back to the schema's dash form.
-    match THEMES[i].id {
-        "adwaita" => "adwaita",
-        "sepia" => "sepia",
-        "appanoose" => "appanoose",
-        "biblioteca" => "biblioteca",
-        "hyperlegible" => "hyperlegible",
-        "newsfax" => "newsfax",
-        "promenade" => "promenade",
-        "tiqoe_dark" => "tiqoe-dark",
-        "verdana_revival" => "verdana-revival",
-        "default" => "default",
-        "gray" => "gray",
-        "plum" => "plum",
+    // Map the underscore form back to the schema's dash form; Default is
+    // stored as "auto", the default.
+    match THEMES.get(index as usize).map(|t| t.id) {
+        Some("sepia") => "sepia",
+        Some("appanoose") => "appanoose",
+        Some("biblioteca") => "biblioteca",
+        Some("hyperlegible") => "hyperlegible",
+        Some("newsfax") => "newsfax",
+        Some("promenade") => "promenade",
+        Some("tiqoe_dark") => "tiqoe-dark",
+        Some("verdana_revival") => "verdana-revival",
+        Some("gray") => "gray",
+        Some("plum") => "plum",
         _ => "auto",
     }
-}
-
-/// Picker for how YouTube / Vimeo videos play when detected on an article.
-/// In-pane spawns a transient WebKit dialog; External hands off to the
-/// system handler (xdg-open / mpv / browser); Disabled hides the play
-/// button entirely.
-fn video_playback_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let (row, drop_down) = rows::combo_row(
-        "Video playback",
-        Some("How YouTube / Vimeo videos play when one is detected on an article."),
-        &[
-            "Play in app (sandboxed)",
-            "Open in default handler",
-            "Don’t show play button",
-        ],
-    );
-    drop_down.set_selected(video_mode_nick_to_index(
-        &settings.string(keys::VIDEO_PLAYBACK_MODE),
-    ));
-
-    let settings_for_row = settings.clone();
-    drop_down.connect_selected_notify(move |drop_down| {
-        let nick = video_mode_index_to_nick(drop_down.selected());
-        if settings_for_row.string(keys::VIDEO_PLAYBACK_MODE).as_str() != nick
-            && let Err(e) = settings_for_row.set_string(keys::VIDEO_PLAYBACK_MODE, nick)
-        {
-            tracing::warn!(?e, "failed to write video-playback-mode setting");
-        }
-    });
-
-    settings.connect_changed(
-        Some(keys::VIDEO_PLAYBACK_MODE),
-        glib::clone!(
-            #[weak]
-            drop_down,
-            move |s, _| {
-                let nick = s.string(keys::VIDEO_PLAYBACK_MODE);
-                drop_down.set_selected(video_mode_nick_to_index(&nick));
-            }
-        ),
-    );
-
-    row
 }
 
 pub(crate) fn video_mode_nick_to_index(nick: &str) -> u32 {
@@ -410,44 +146,6 @@ pub(crate) fn video_mode_index_to_nick(index: u32) -> &'static str {
 // the font picker yields a full pango::FontDescription (family + size
 // + weight + style) and we only persist the family name; round-tripping
 // through the picker would be lossy and awkward.
-fn font_row(
-    settings: &gio::Settings,
-    key: &'static str,
-    title: &str,
-    subtitle: &str,
-) -> gtk::ListBoxRow {
-    // `adw::EntryRow` floated the title inside the entry; a plain entry
-    // cannot, so the title sits left and the subtitle stays a subtitle.
-    let (row, entry) = rows::entry_row(Some(title), Some(subtitle), None, Some("empty = default"));
-    settings.bind(key, &entry, "text").build();
-    row
-}
-
-fn notifications_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let (row, switch) = rows::switch_row(
-        "New article notifications",
-        Some(
-            "Show a desktop notification when a feed gets new articles. Turn it on for each \
-             feed in its Feed Settings.",
-        ),
-    );
-    settings
-        .bind(keys::NOTIFICATIONS_ON_REFRESH, &switch, "active")
-        .build();
-    row
-}
-
-fn refresh_on_startup_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let (row, switch) = rows::switch_row(
-        "Sync feeds when viaduct opens",
-        Some("Run a refresh cycle automatically when the main window is shown."),
-    );
-    settings
-        .bind(keys::REFRESH_ON_STARTUP, &switch, "active")
-        .build();
-    row
-}
-
 /// Periodic-refresh interval picker. Discrete options map to integer
 /// minute values stored in `refresh-interval-minutes` (0 = disabled).
 pub(crate) const REFRESH_INTERVAL_OPTIONS: &[(i32, &str)] = &[
@@ -459,73 +157,6 @@ pub(crate) const REFRESH_INTERVAL_OPTIONS: &[(i32, &str)] = &[
     (360, "Every 6 hours"),
     (1440, "Once a day"),
 ];
-
-fn refresh_interval_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let labels: Vec<&str> = REFRESH_INTERVAL_OPTIONS.iter().map(|(_, l)| *l).collect();
-    let (row, drop_down) = rows::combo_row(
-        "Sync feeds periodically",
-        Some("How often viaduct refreshes while running."),
-        &labels,
-    );
-    drop_down.set_selected(refresh_interval_to_index(
-        settings.int(keys::REFRESH_INTERVAL_MINUTES),
-    ));
-
-    let settings_for_row = settings.clone();
-    drop_down.connect_selected_notify(move |drop_down| {
-        let value = REFRESH_INTERVAL_OPTIONS
-            .get(drop_down.selected() as usize)
-            .map(|(v, _)| *v)
-            .unwrap_or(0);
-        if settings_for_row.int(keys::REFRESH_INTERVAL_MINUTES) != value
-            && let Err(e) = settings_for_row.set_int(keys::REFRESH_INTERVAL_MINUTES, value)
-        {
-            tracing::warn!(?e, "failed to write refresh-interval-minutes");
-        }
-    });
-
-    settings.connect_changed(
-        Some(keys::REFRESH_INTERVAL_MINUTES),
-        glib::clone!(
-            #[weak]
-            drop_down,
-            move |s, _| {
-                drop_down.set_selected(refresh_interval_to_index(
-                    s.int(keys::REFRESH_INTERVAL_MINUTES),
-                ));
-            }
-        ),
-    );
-
-    row
-}
-
-/// Switch row for `run-in-background`. The bind itself is straightforward;
-/// the wrinkle is that on flip-to-true we need to ask the desktop for the
-/// `org.freedesktop.portal.Background` grant. On portal denial we flip the
-/// switch back off and toast the parent window so the user understands why.
-/// On non-Flatpak installs the portal call is a no-op and always returns
-/// `true`, so the toggle just works.
-fn run_in_background_row(settings: &gio::Settings, parent: &ViaductWindow) -> gtk::ListBoxRow {
-    let (row, switch) = rows::switch_row(
-        "Keep refreshing after the window is closed",
-        Some(
-            "viaduct hides the window on close instead of quitting, so periodic refresh keeps running. The first time you enable this, the desktop will ask for permission.",
-        ),
-    );
-    settings
-        .bind(keys::RUN_IN_BACKGROUND, &switch, "active")
-        .build();
-    let watch = watch_background_permission(settings, parent);
-    let settings_for_row = settings.clone();
-    let watch = std::cell::Cell::new(Some(watch));
-    row.connect_destroy(move |_| {
-        if let Some(id) = watch.take() {
-            settings_for_row.disconnect(id);
-        }
-    });
-    row
-}
 
 /// Ask the desktop for the background grant whenever `run-in-background`
 /// turns on, and turn it back off (with a toast on `parent`) if the
@@ -620,90 +251,5 @@ pub(crate) fn index_to_nick(index: u32) -> &'static str {
         1 => "force-light",
         2 => "force-dark",
         _ => "default",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // `#[gtk::test]` rather than `#[test]` for anything touching a widget —
-    // see the note in `ui::rows`; concurrent `gtk::init()` crashes on x11.
-
-    /// A throwaway settings object on a memory backend, so a test can drive
-    /// the rows without touching the user's real dconf.
-    fn test_settings() -> Option<gio::Settings> {
-        let source = gio::SettingsSchemaSource::from_directory(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()?
-                .join("data"),
-            None,
-            true,
-        )
-        .ok()?;
-        let schema = source.lookup(crate::preferences::APP_ID, true)?;
-        Some(gio::Settings::new_full(
-            &schema,
-            Some(&gio::memory_settings_backend_new()),
-            None,
-        ))
-    }
-
-    /// Walk a row's widget tree for the first control of type `T`. The row
-    /// builders return their control directly, but `color_scheme_row` hands
-    /// back only the row, which is the thing a caller appends.
-    fn find_child<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
-        let mut next = widget.first_child();
-        while let Some(child) = next {
-            if let Ok(found) = child.clone().downcast::<T>() {
-                return Some(found);
-            }
-            if let Some(found) = find_child::<T>(&child) {
-                return Some(found);
-            }
-            next = child.next_sibling();
-        }
-        None
-    }
-
-    /// The regression Brandon hit: picking "Force light" in the dialog has
-    /// to reach the GSetting, or nothing downstream (libadwaita's chrome or
-    /// our own `theme::is_dark`) ever learns about it.
-    #[gtk::test]
-    fn color_scheme_row_writes_the_setting() {
-        let Some(settings) = test_settings() else {
-            return;
-        };
-        settings
-            .set_string(keys::COLOR_SCHEME, "force-dark")
-            .unwrap();
-
-        let row = color_scheme_row(&settings);
-        let drop_down = find_child::<gtk::DropDown>(row.upcast_ref()).expect("row has a DropDown");
-        assert_eq!(drop_down.selected(), 2, "starts on the stored value");
-
-        drop_down.set_selected(1);
-        assert_eq!(settings.string(keys::COLOR_SCHEME), "force-light");
-
-        drop_down.set_selected(0);
-        assert_eq!(settings.string(keys::COLOR_SCHEME), "default");
-    }
-
-    /// The sync-back half: an external write (dconf-editor, another window)
-    /// has to move the dropdown.
-    #[gtk::test]
-    fn color_scheme_row_follows_external_writes() {
-        let Some(settings) = test_settings() else {
-            return;
-        };
-        settings.set_string(keys::COLOR_SCHEME, "default").unwrap();
-
-        let row = color_scheme_row(&settings);
-        let drop_down = find_child::<gtk::DropDown>(row.upcast_ref()).expect("row has a DropDown");
-
-        settings
-            .set_string(keys::COLOR_SCHEME, "force-light")
-            .unwrap();
-        assert_eq!(drop_down.selected(), 1);
     }
 }

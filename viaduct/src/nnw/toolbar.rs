@@ -800,13 +800,7 @@ mod tests {
         for id in ["search_entry", "search_bar"] {
             assert!(by_id(timeline.upcast_ref(), id).is_some(), "timeline {id}");
         }
-        for id in [
-            "reader_btn",
-            "share_btn",
-            "play_video_btn",
-            "appearance_btn",
-            "url_overlay",
-        ] {
+        for id in ["reader_btn", "share_btn", "play_video_btn", "url_overlay"] {
             assert!(by_id(article.upcast_ref(), id).is_some(), "article {id}");
         }
         for id in ["menu_btn", "sync_btn"] {
