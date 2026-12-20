@@ -802,6 +802,9 @@ impl ArticlePaneView {
         // (GTK's default one on Wayland, the window manager's on X11),
         // so the dialog showed two, each saying "Video".
         dialog.set_titlebar(Some(&header));
+        if crate::nnw::layout_enabled() {
+            crate::nnw::glass::frame_video(&dialog, &view);
+        }
         if let Some(parent) = parent_window.as_ref() {
             dialog.set_transient_for(Some(parent));
         }

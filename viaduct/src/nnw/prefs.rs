@@ -56,6 +56,13 @@ pub fn group(settings: &gio::Settings) -> rows::Group {
         "Sidebar glow",
         "Tint the sidebar's edge with the colors of the timeline beside it.",
     ));
+    group.add(&switch_row(
+        settings,
+        keys::GLASS,
+        "Glass",
+        "Let light from your wallpaper through the sidebar and toolbar, as through frosted glass.",
+    ));
+    group.add(&super::glass::wallpaper_row(settings));
     group.add(&enum_row(
         settings,
         keys::TIMELINE_THUMBNAILS,
@@ -165,6 +172,8 @@ mod tests {
         assert_eq!(settings.string(keys::WINDOW_BUTTONS), "mac");
         assert!(settings.boolean(keys::SIDEBAR_GLOW));
         assert_eq!(settings.string(keys::TIMELINE_THUMBNAILS), "none");
+        assert!(settings.boolean(keys::GLASS));
+        assert_eq!(settings.string(keys::GLASS_WALLPAPER), "");
     }
 
     #[gtk::test]

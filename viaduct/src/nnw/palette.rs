@@ -76,6 +76,12 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
     // (#222222 against #1E1E1E); full screen they match.
     ("timeline-bg", "#ffffff", "#222222"),
     ("article-bg", "#ffffff", "#1e1e1e"),
+    // The toolbar band over the timeline and the article: in dark mode
+    // the sidebar's glass (#2B2A29 and #2A2928 measured over #232222 and
+    // #1E1E1E panes), with a hairline under it; in light mode each pane's
+    // own white shows through.
+    ("band-bg", "transparent", "#2a2928"),
+    ("band-line", "transparent", "rgba(255, 255, 255, 0.035)"),
     // NetNewsWire's status bar: a light gradient from 0.97 to 0.95 white,
     // a flat 0.18 in dark mode (MainWindowStatusBarView.swift).
     ("status-top", "#f7f7f7", "#2e2e2e"),
@@ -150,20 +156,22 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
         "rgba(94, 158, 244, 0.35)",
     ),
     ("search-placeholder", "#7e7e7e", "#9d9d9d"),
-    // The line under the article toolbar (#E5E5E5 on white, #2E2E2E on
-    // the dark article).
+    // The line under the article toolbar (#E5E5E5 on white; #3D3D3D
+    // between the dark band and the article).
     (
         "toolbar-line",
         "rgba(0, 0, 0, 0.10)",
         "rgba(255, 255, 255, 0.065)",
     ),
-    // The window's edge: a hairline rim (dark in light mode, a faint light
-    // one in dark mode, as Tahoe draws it) and the soft drop shadow of an
-    // active window, lighter while another window has the focus.
+    // The window's edge: a dark hairline outside (#090808 at 0.5pt in
+    // dark mode), a light 1pt rim inside it over the glass (white at 10 %
+    // in dark mode, `.nnw-rim`), and the soft drop shadow of an active
+    // window, lighter while another window has the focus.
+    ("window-rim", "rgba(0, 0, 0, 0.14)", "rgba(0, 0, 0, 0.55)"),
     (
-        "window-rim",
-        "rgba(0, 0, 0, 0.14)",
-        "rgba(255, 255, 255, 0.14)",
+        "glass-rim",
+        "rgba(255, 255, 255, 0.45)",
+        "rgba(255, 255, 255, 0.10)",
     ),
     (
         "window-shadow",

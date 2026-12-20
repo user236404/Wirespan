@@ -222,7 +222,10 @@ const MAC_LAYOUT: &str = "close,minimize,maximize:";
 /// "desktop" leaves both ends to the desktop's own layout and look.
 /// Either way they are GTK's window controls, so each button does
 /// exactly what the desktop does for it.
-fn follow_window_buttons_setting(start: &gtk::WindowControls, end: &gtk::WindowControls) {
+pub(super) fn follow_window_buttons_setting(
+    start: &gtk::WindowControls,
+    end: &gtk::WindowControls,
+) {
     let apply = {
         let start = start.downgrade();
         let end = end.downgrade();
@@ -353,6 +356,7 @@ pub fn install(window: &ViaductWindow) {
     timeline_group.append(&filter);
     timeline_row.append(&timeline_group);
     replace_header(timeline.upcast_ref(), &timeline_handle);
+    super::glass::underlay(&timeline_handle, super::glass::Surface::Band);
 
     // ---- Article strip.
     let (article_handle, article_row) = strip("nnw-article-toolbar");
@@ -426,6 +430,7 @@ pub fn install(window: &ViaductWindow) {
     article_row.append(&end_controls);
     follow_window_buttons_setting(&start_controls, &end_controls);
     replace_header(article_root, &article_handle);
+    super::glass::underlay(&article_handle, super::glass::Surface::Band);
 
     // ---- State.
     let state = Rc::new(Toolbar {

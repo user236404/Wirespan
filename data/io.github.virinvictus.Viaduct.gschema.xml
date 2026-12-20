@@ -314,5 +314,26 @@
       </description>
     </key>
 
+    <key name="glass" type="b">
+      <default>true</default>
+      <summary>Glass in the NetNewsWire appearance</summary>
+      <description>
+        Light from the wallpaper shows through the sidebar, the toolbar
+        band and the video window, blurred as through frosted glass and
+        strongest at the top, like macOS's glass.
+      </description>
+    </key>
+
+    <key name="glass-wallpaper" type="s">
+      <default>""</default>
+      <summary>The picture the glass shows</summary>
+      <description>
+        A picture file for the glass to take its light from. Empty uses the
+        desktop's wallpaper where it can be found (GNOME, KDE Plasma); a
+        Flatpak can't see it, so Preferences offers to choose one, and
+        keeps a small copy of it in viaduct's data folder.
+      </description>
+    </key>
+
   </schema>
 </schemalist>

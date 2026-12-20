@@ -262,12 +262,17 @@ nnw-thumbnail.nnw-loaded { background-color: transparent; }
 
 /* ---- Toolbar (MainWindowController's toolbar items, nnw/toolbar.rs) --- */
 
-/* 52pt strips, 8pt from the pane edges. Each pane's surface shows
- * through; only the article strip has a line under it. */
+/* 52pt strips, 8pt from the pane edges. In light mode each pane's
+ * surface shows through, and only the article strip has a line under it;
+ * in dark mode the timeline and article strips are a band of the
+ * sidebar's glass (on their window handles, under the glass layer), each
+ * with a hairline under it. */
 .nnw-toolbar {
   min-height: 52px;
   padding: 0 8px;
 }
+.nnw-band { background-color: var(--nnw-band-bg); }
+.nnw-timeline-toolbar { border-bottom: 1px solid var(--nnw-band-line); }
 .nnw-article-toolbar { border-bottom: 1px solid var(--nnw-toolbar-line); }
 .nnw-toolbar image {
   -gtk-icon-size: 20px;
@@ -952,4 +957,56 @@ window.nnw-alert > box { animation: nnw-sheet-settle 220ms cubic-bezier(0.2, 0.8
 .nnw-timeline scrolledwindow > undershoot {
   background: none;
   box-shadow: none;
+}
+
+/* ---- Glass (nnw/glass.rs) -------------------------------------------- */
+
+/* The light rim inside a window's edge, over everything: 1pt of white at
+ * 10 % in dark mode, as on the glass of a Tahoe window. Square where the
+ * window is, and gone where its edges meet the screen's. */
+.nnw-rim {
+  border: 1px solid var(--nnw-glass-rim);
+  border-radius: 16px;
+}
+window.solid-csd .nnw-rim { border-radius: 0; }
+window.maximized .nnw-rim,
+window.fullscreen .nnw-rim,
+window.tiled .nnw-rim,
+window.tiled-top .nnw-rim,
+window.tiled-left .nnw-rim,
+window.tiled-right .nnw-rim,
+window.tiled-bottom .nnw-rim {
+  border-color: transparent;
+  border-radius: 0;
+}
+
+/* The video window: a sheet of the sidebar's glass with the window's
+ * buttons and title on it, the player inset 8pt with concentric 8pt
+ * corners inside the window's 16pt ones. */
+window.nnw-dialog.nnw-glass-window {
+  background-color: var(--nnw-sidebar-bg);
+}
+window.nnw-dialog.nnw-glass-window.csd {
+  border-radius: 16px;
+}
+.nnw-glass-bar {
+  min-height: 32px;
+  padding: 0 8px;
+}
+/* Its lights, which the dialogs' push-button rule would square off. */
+window.nnw-dialog windowcontrols.nnw-traffic > button {
+  min-width: 14px;
+  min-height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+}
+.nnw-glass-title {
+  font-weight: 600;
+  color: var(--nnw-toolbar-title);
+}
+.nnw-video-frame { padding: 0 8px 8px 8px; }
+.nnw-video-well {
+  border-radius: 8px;
+  background-color: #000000;
 }
