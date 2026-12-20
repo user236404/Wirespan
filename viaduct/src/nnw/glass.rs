@@ -45,6 +45,9 @@
 //! a few levels, and a faint grain (one level either way) keeps the top
 //! light's gradient from banding and gives the surface its texture.
 //!
+//! A fullscreen window has nothing of the desktop behind it, so the
+//! glass shows no light there, as in a macOS full-screen space.
+//!
 //! The `glass` setting turns it off, live, and `glass-wallpaper` names a
 //! picture to use instead of the desktop's.
 
@@ -825,6 +828,9 @@ mod imp {
         /// Where the layer was in its window when last drawn: what it
         /// draws depends on it.
         pub drawn_at: Cell<Option<(f32, f32)>>,
+        /// Its window, and the handler that redraws it when the window
+        /// goes fullscreen or comes back.
+        pub watched: RefCell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>,
     }
 
     #[glib::object_subclass]
@@ -858,6 +864,30 @@ mod imp {
             self.draw(snapshot);
         }
 
+        fn root(&self) {
+            self.parent_root();
+            let obj = self.obj();
+            let Some(window) = obj.root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            let layer = obj.downgrade();
+            let handler = window.connect_fullscreened_notify(move |_| {
+                if let Some(layer) = layer.upgrade() {
+                    layer.queue_draw();
+                }
+            });
+            self.watched.replace(Some((window.downgrade(), handler)));
+        }
+
+        fn unroot(&self) {
+            if let Some((window, handler)) = self.watched.take()
+                && let Some(window) = window.upgrade()
+            {
+                window.disconnect(handler);
+            }
+            self.parent_unroot();
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
             // GTK keeps a moved widget's drawing, but the glass shows the
@@ -886,6 +916,11 @@ mod imp {
             let Some(window) = obj.root().and_downcast::<gtk::Window>() else {
                 return;
             };
+            // Fullscreen, nothing of the desktop is behind the window, as
+            // in a macOS full-screen space: no light comes through.
+            if window.is_fullscreen() {
+                return;
+            }
             let Some(origin) = obj.compute_point(&window, &graphene::Point::zero()) else {
                 return;
             };
@@ -904,11 +939,10 @@ mod imp {
             }
             let geometry = monitor.geometry();
             let screen = (geometry.width() as f32, geometry.height() as f32);
-            let maximized = window.is_maximized() || window.is_fullscreen();
             let corner = window_corner(
                 screen,
                 (window.width() as f32, window.height() as f32),
-                maximized,
+                window.is_maximized(),
             );
             // The wallpaper, in this widget's coordinates.
             let [x, y, w, h] = wallpaper_rect(layers.size, layers.fit, screen);
