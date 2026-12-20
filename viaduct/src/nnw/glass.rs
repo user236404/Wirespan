@@ -490,14 +490,82 @@ fn load(source: &Source) -> Option<Wallpaper> {
             },
             Fit::Stretch,
         ),
-        Source::File(path, fit) => {
-            let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, DECODE_WIDTH, -1, true)
-                .map_err(|e| tracing::info!(%e, path = %path.display(), "glass: can't read the wallpaper"))
-                .ok()?;
-            (picture(&pixbuf)?, *fit)
-        }
+        Source::File(path, fit) => (picture(&decode_small(path)?)?, *fit),
     };
     Some(Wallpaper::new(&picture, fit))
+}
+
+/// Shrunk copies of wallpapers kept in the cache folder (light and dark
+/// pictures, and a few recent changes).
+const SMALL_COPIES_KEPT: usize = 4;
+
+/// Where the shrunk copy of `path` is kept: named for the file's path,
+/// size and modification time, so a changed picture gets a new copy.
+fn small_copy_path(path: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let mut hasher = std::hash::DefaultHasher::new();
+    (path, meta.len(), modified, DECODE_WIDTH).hash(&mut hasher);
+    let dir = viaduct_core::paths::cache_dir().ok()?.join("glass");
+    Some(dir.join(format!("{:016x}.png", hasher.finish())))
+}
+
+/// `path` decoded `DECODE_WIDTH` wide.
+///
+/// PNG can't be decoded small: a 5K wallpaper is decoded whole (30 MB of
+/// pixels, about a quarter of a second) and then scaled. The result is
+/// kept in the cache folder, so only the first launch with a picture
+/// pays that; later launches read a 320-pixel copy.
+fn decode_small(path: &Path) -> Option<gtk::gdk_pixbuf::Pixbuf> {
+    let small = small_copy_path(path);
+    if let Some(pixbuf) = small
+        .as_deref()
+        .and_then(|small| gtk::gdk_pixbuf::Pixbuf::from_file(small).ok())
+    {
+        return Some(pixbuf);
+    }
+    let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, DECODE_WIDTH, -1, true)
+        .map_err(|e| tracing::info!(%e, path = %path.display(), "glass: can't read the wallpaper"))
+        .ok()?;
+    if let Some(small) = small {
+        keep_small_copy(&pixbuf, &small);
+    }
+    Some(pixbuf)
+}
+
+/// Save `pixbuf` at `small`, keeping only the newest few copies.
+fn keep_small_copy(pixbuf: &gtk::gdk_pixbuf::Pixbuf, small: &Path) {
+    let Some(dir) = small.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    // Written beside it, then renamed, so a copy is never seen half saved.
+    let partial = small.with_extension("part");
+    if pixbuf.savev(&partial, "png", &[]).is_err() || std::fs::rename(&partial, small).is_err() {
+        let _ = std::fs::remove_file(&partial);
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut copies: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "png"))
+        .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
+        .collect();
+    copies.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (_, old) in copies.into_iter().skip(SMALL_COPIES_KEPT) {
+        let _ = std::fs::remove_file(old);
+    }
 }
 
 // ---- State --------------------------------------------------------------
@@ -1077,6 +1145,30 @@ mod tests {
         }
         let gone = top_total(bytes(SKY), DARK, TOP_EXTENT * 70.0);
         assert!(gone.iter().all(|c| c * 255.0 < 0.3), "{gone:?}");
+    }
+
+    /// A changed picture at the same path gets a new shrunk copy, and the
+    /// copy reads back with the pixels it was saved with.
+    #[test]
+    fn small_copies_follow_the_picture() {
+        let dir = std::env::temp_dir().join(format!("viaduct-glass-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wall.png");
+        let pixbuf =
+            gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 4, 2).unwrap();
+        pixbuf.fill(0x336699ff);
+        pixbuf.savev(&path, "png", &[]).unwrap();
+        let first = small_copy_path(&path).unwrap();
+        assert_eq!(small_copy_path(&path), Some(first.clone()));
+        std::fs::write(&path, b"changed").unwrap();
+        assert_ne!(small_copy_path(&path), Some(first));
+
+        let small = dir.join("small").join("copy.png");
+        keep_small_copy(&pixbuf, &small);
+        let back = gtk::gdk_pixbuf::Pixbuf::from_file(&small).unwrap();
+        assert_eq!((back.width(), back.height()), (4, 2));
+        assert_eq!(&back.read_pixel_bytes()[..3], &[0x33, 0x66, 0x99]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
