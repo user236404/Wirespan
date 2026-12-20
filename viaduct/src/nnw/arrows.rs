@@ -17,6 +17,14 @@
 //! Going to the timeline selects its first article when none is selected
 //! (`TimelineViewController.focus`). Going to a hidden sidebar does
 //! nothing (`SidebarViewController.focus`).
+//!
+//! Viaduct hands the article the focus as Up and Down (and j, k, n) move
+//! through the timeline, so Space pages it. After such a hand-off Up and
+//! Down go on moving the timeline's selection, as in NetNewsWire's
+//! timeline; only going to the article (Right, a click in it, F6) gives
+//! them to the article.
+
+use std::cell::Cell;
 
 use gtk::gdk;
 use gtk::glib;
@@ -67,6 +75,42 @@ fn move_for(pane: Pane, key: gdk::Key, state: gdk::ModifierType) -> Option<Move>
     }
 }
 
+thread_local! {
+    /// The article has the focus only because moving through the timeline
+    /// handed it there.
+    static HANDED_OFF: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the article's focus came from moving through the timeline.
+pub fn handed_off() -> bool {
+    layout_on() && HANDED_OFF.get()
+}
+
+/// The timeline is about to hand the article the focus.
+pub fn begin_hand_off() {
+    if layout_on() {
+        HANDED_OFF.set(true);
+    }
+}
+
+/// The user went to the article: Up and Down are its own now.
+pub fn end_hand_off(window: &ViaductWindow) {
+    if HANDED_OFF.replace(false) {
+        crate::ui::actions::sync_bare_key_accels(window);
+    }
+}
+
+/// The focus moved: a hand-off ends once the focus leaves the article.
+pub fn focus_moved(window: &ViaductWindow) {
+    if HANDED_OFF.get() && !window.article_has_focus() {
+        HANDED_OFF.set(false);
+    }
+}
+
+fn layout_on() -> bool {
+    super::layout_enabled()
+}
+
 /// Add the arrows to each pane. Called once from [`super::install`].
 pub fn install(window: &ViaductWindow) {
     let imp = window.imp();
@@ -74,6 +118,17 @@ pub fn install(window: &ViaductWindow) {
     watch(window, &imp.timeline_view.get().list_view(), Pane::Timeline);
     if let Some(web_view) = imp.article_pane.get().web_view() {
         watch(window, &web_view, Pane::Article);
+        // A click in the article goes to it.
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = window.downgrade();
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(window) = weak.upgrade() {
+                end_hand_off(&window);
+            }
+        });
+        web_view.add_controller(click);
     }
 }
 
@@ -84,6 +139,13 @@ fn watch(window: &ViaductWindow, widget: &impl IsA<gtk::Widget>, pane: Pane) {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let window = window.downgrade();
     keys.connect_key_pressed(move |_, key, _, state| {
+        // Handed the focus on the way through the timeline, the article
+        // is still the timeline as far as the arrows go.
+        let pane = if pane == Pane::Article && handed_off() {
+            Pane::Timeline
+        } else {
+            pane
+        };
         let (Some(window), Some(step)) = (window.upgrade(), move_for(pane, key, state)) else {
             return glib::Propagation::Proceed;
         };
@@ -102,7 +164,10 @@ fn perform(window: &ViaductWindow, step: Move) -> bool {
     match step {
         Move::ToTimeline => focus_timeline(window),
         Move::ToSidebar => focus_sidebar(window),
-        Move::ToArticle => window.imp().article_pane.get().focus_article(),
+        Move::ToArticle => {
+            end_hand_off(window);
+            window.imp().article_pane.get().focus_article()
+        }
         Move::Expand => set_selected_expanded(window, true),
         Move::Collapse => set_selected_expanded(window, false),
         Move::CollapseOrParent => {

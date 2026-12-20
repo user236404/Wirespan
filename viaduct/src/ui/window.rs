@@ -1131,7 +1131,7 @@ impl ViaductWindow {
             None,
         );
         // Same focus hand-off as advance_unread, so Space pages the article.
-        self.act_focus_article();
+        self.hand_focus_to_article();
     }
 
     /// Move the timeline selection to the next (or previous) unread row.
@@ -1209,7 +1209,7 @@ impl ViaductWindow {
                 // repopulated the timeline. Safe because the nav keys are
                 // captured on the WebView too, so j/k/n/Down/Up still work
                 // from there.
-                self.act_focus_article();
+                self.hand_focus_to_article();
                 return true;
             }
             i += step;
@@ -2405,13 +2405,37 @@ impl ViaductWindow {
     /// this too, so `j`/`k`/`n` land here automatically; the explicit action
     /// covers articles opened by mouse click.
     pub(crate) fn act_focus_article(&self) {
+        crate::nnw::arrows::end_hand_off(self);
         self.imp().article_pane.get().focus_article();
+    }
+
+    /// Give the article the focus on the way through the timeline, so
+    /// Space pages it. In the NetNewsWire layout Up and Down still move
+    /// the timeline's selection from there (`nnw::arrows`).
+    fn hand_focus_to_article(&self) {
+        crate::nnw::arrows::begin_hand_off();
+        self.imp().article_pane.get().focus_article();
+    }
+
+    /// Whether the focus is in the article's web view.
+    pub(crate) fn article_has_focus(&self) -> bool {
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(self) else {
+            return false;
+        };
+        self.imp()
+            .article_pane
+            .get()
+            .web_view()
+            .is_some_and(|web_view| {
+                focus == *web_view.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&web_view)
+            })
     }
 
     /// Whether Up and Down belong to the focused pane rather than the
     /// timeline: in the NetNewsWire layout, they move the sidebar's
     /// selection while it has the focus and scroll the article while it
-    /// has it (`nnw::arrows`).
+    /// has it, unless moving through the timeline handed it the focus
+    /// (`nnw::arrows`).
     pub(crate) fn arrows_stay_in_pane(&self) -> bool {
         if !crate::nnw::layout_enabled() {
             return false;
@@ -2419,14 +2443,10 @@ impl ViaductWindow {
         let Some(focus) = gtk::prelude::GtkWindowExt::focus(self) else {
             return false;
         };
-        let imp = self.imp();
-        let within = |pane: &gtk::Widget| focus == *pane || focus.is_ancestor(pane);
-        within(imp.sidebar_view.get().list_view().upcast_ref())
-            || imp
-                .article_pane
-                .get()
-                .web_view()
-                .is_some_and(|web_view| within(web_view.upcast_ref()))
+        let sidebar = self.imp().sidebar_view.get().list_view();
+        let in_sidebar =
+            focus == *sidebar.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&sidebar);
+        in_sidebar || (self.article_has_focus() && !crate::nnw::arrows::handed_off())
     }
 
     /// Show or hide the sidebar pane (F9). Phase 20c: a plain

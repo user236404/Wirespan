@@ -178,14 +178,20 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     // While a text field has the focus (the search field, a rename), the
     // bare keys are typing: take their accelerators off, and put them
     // back when the focus moves on.
-    let app = app.downgrade();
-    window.connect_notify_local(Some("focus-widget"), move |window, _| {
-        if let Some(app) = app.upgrade() {
-            let typing = gtk::prelude::GtkWindowExt::focus(window)
-                .is_some_and(|widget| widget.is::<gtk::Text>() || widget.is::<gtk::TextView>());
-            set_bare_key_accels(&app, !typing, window.arrows_stay_in_pane());
-        }
+    window.connect_notify_local(Some("focus-widget"), |window, _| {
+        crate::nnw::arrows::focus_moved(window);
+        sync_bare_key_accels(window);
     });
+}
+
+/// Put the bare-key accelerators in step with where the focus is.
+pub(crate) fn sync_bare_key_accels(window: &ViaductWindow) {
+    let Some(app) = window.application() else {
+        return;
+    };
+    let typing = gtk::prelude::GtkWindowExt::focus(window)
+        .is_some_and(|widget| widget.is::<gtk::Text>() || widget.is::<gtk::TextView>());
+    set_bare_key_accels(&app, !typing, window.arrows_stay_in_pane());
 }
 
 /// The accelerators that are bare keys, with no Ctrl or Alt. GTK runs
