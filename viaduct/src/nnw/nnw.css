@@ -244,7 +244,7 @@ nnw-thumbnail.nnw-loaded { background-color: transparent; }
  * text, the dot and the star translucent white (AppKit's emphasized
  * background style). "Focused" is `nnw-reading` (timeline.rs,
  * follow_reading_focus): the focus is in the timeline, or in the article
- * after keyboard navigation. */
+ * only because Up or Down handed it there. */
 .nnw-timeline listview.nnw-reading > row:selected label.nnw-title {
   color: var(--nnw-on-selection);
 }
@@ -821,6 +821,14 @@ window.nnw-dialog button.image-button.flat {
  * right edge. */
 window.nnw-sheet dropdown > button,
 window.nnw-dialog dropdown > button { padding: 0 6px 0 10px; }
+/* The chosen item shows in a list row inside the button, which the
+ * theme gave a hover fill of its own: only the part behind the text
+ * changed. The button highlights as one instead. */
+dropdown > button > box > stack > row,
+dropdown > button > box > stack > row.activatable:hover {
+  background: none;
+  box-shadow: none;
+}
 dropdown.nnw-popup > button > box > arrow,
 window.nnw-dialog dropdown > button > box > arrow {
   -gtk-icon-source: -gtk-icontheme("nnw-caret-up-down-symbolic");
