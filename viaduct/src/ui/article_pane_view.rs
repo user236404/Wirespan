@@ -129,6 +129,24 @@ fn current_video_playback_mode() -> VideoPlaybackMode {
     }
 }
 
+/// The address the video dialog's wrapper page loads under, and so the
+/// `Referer` its player iframe sends: an HTTPS URL whose host is the app
+/// id, which is how YouTube asks apps that embed its player from a
+/// WebView to identify themselves (YouTube API Services, Required
+/// Minimum Functionality: "Identification through the HTTP Referer").
+/// Since 2025 the embedded player refuses to start without one, showing
+/// "Error 153: Video player configuration error"; the wrapper used to
+/// send none (`referrerpolicy="no-referrer"` under a made-up
+/// `viaduct.local` address), so every YouTube video failed that way.
+/// The iframe's `strict-origin-when-cross-origin` policy sends only this
+/// origin, never a path.
+fn player_page_origin() -> String {
+    format!(
+        "https://{}/",
+        crate::preferences::APP_ID.to_ascii_lowercase()
+    )
+}
+
 /// HTML-escape an embed URL for safe insertion into an `<iframe src="…">`
 /// attribute. The embed URLs we generate carry query strings with `&`,
 /// `=`, and the four other characters that need escaping in HTML attribute
@@ -757,16 +775,15 @@ impl ArticlePaneView {
              </style>\n\
              </head>\n\
              <body>\n\
-             <iframe src=\"{}\" allow=\"autoplay; fullscreen; encrypted-media; picture-in-picture\" allowfullscreen referrerpolicy=\"no-referrer\"></iframe>\n\
+             <iframe src=\"{}\" allow=\"autoplay; fullscreen; encrypted-media; picture-in-picture\" allowfullscreen referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>\n\
              </body>\n\
              </html>",
             embed_url_attr,
         );
-        view.load_html(&html, Some("https://viaduct.local/"));
+        view.load_html(&html, Some(&player_page_origin()));
         view.set_vexpand(true);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.append(&header);
         content.append(&view);
 
         // Find the nearest window for parenting via the widget hierarchy.
@@ -780,6 +797,11 @@ impl ArticlePaneView {
             .default_height(560)
             .child(&content)
             .build();
+        // The header bar is the window's title bar. Packed into the
+        // content instead, the desktop drew its own title bar above it
+        // (GTK's default one on Wayland, the window manager's on X11),
+        // so the dialog showed two, each saying "Video".
+        dialog.set_titlebar(Some(&header));
         if let Some(parent) = parent_window.as_ref() {
             dialog.set_transient_for(Some(parent));
         }
@@ -800,6 +822,14 @@ impl ArticlePaneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_page_identifies_the_app_to_youtube() {
+        assert_eq!(
+            player_page_origin(),
+            "https://io.github.virinvictus.viaduct/"
+        );
+    }
 
     #[test]
     fn embed_url_for_iframe_escapes_query_separators() {
