@@ -1018,9 +1018,11 @@ window.nnw-dialog.nnw-glass-window {
 window.nnw-dialog.nnw-glass-window.csd {
   border-radius: 16px;
 }
+/* 10pt down from the window's top, so the buttons sit 15 to 16pt from
+ * it, as the main window's do, and 18pt from the left. */
 .nnw-glass-bar {
   min-height: 32px;
-  padding: 0 8px;
+  padding: 10px 8px 0 8px;
 }
 /* Its window buttons, which the dialogs' push-button rules would
  * otherwise square off and color. */
@@ -1039,6 +1041,8 @@ window.nnw-dialog windowcontrols.nnw-round > button:hover {
 window.nnw-dialog windowcontrols.nnw-round > button:active {
   background-color: var(--nnw-window-button-pressed);
 }
+/* In every window but the main one their glyphs always show. */
+window.nnw-dialog windowcontrols.nnw-round > button > image { opacity: 1; }
 .nnw-glass-title {
   font-weight: 600;
   color: var(--nnw-toolbar-title);
