@@ -180,9 +180,16 @@ fn articles_op_label(op: &crate::database::articles::ArticlesDbOp) -> &'static s
     }
 }
 
+/// Prepared statements kept per connection. rusqlite's default of 16 is
+/// fewer than the distinct queries the timeline, counts and refresh run
+/// in a session (sort orders, read filters and the two-step fetches each
+/// have their own text), so a cold statement was re-parsed on most calls.
+const STATEMENT_CACHE_CAPACITY: usize = 64;
+
 fn init_articles_db(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     crate::database::articles::setup_schema(&conn)?;
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     Ok(conn)
 }
 
@@ -258,6 +265,7 @@ fn open_read_only(path: &Path) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_URI,
     )?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     Ok(conn)
 }
 

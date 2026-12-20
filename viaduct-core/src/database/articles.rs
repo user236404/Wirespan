@@ -492,6 +492,19 @@ pub(crate) fn setup_schema(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS articles_feed_id_idx
             ON articles (feed_id, date_published, article_id);
 
+        -- v4.6: All Unread, Starred and the Smart Feed badges filter
+        -- statuses on `read = 0` / `starred = 1`, and without an index
+        -- each one scanned every status row (30,000 for 30,000
+        -- articles) to keep the 15% that are unread. Partial indexes
+        -- hold only the matching rows, so those scans shrink to the
+        -- unread (or starred) set; every write to a flag keeps them
+        -- current. The queries must spell the filter literally
+        -- (`s.read = 0`, `s.starred = 1`) for SQLite to pick them.
+        CREATE INDEX IF NOT EXISTS statuses_unread_idx
+            ON statuses (article_id) WHERE read = 0;
+        CREATE INDEX IF NOT EXISTS statuses_starred_idx
+            ON statuses (article_id) WHERE starred = 1;
+
         CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
             article_id UNINDEXED,
             title,
@@ -995,6 +1008,55 @@ fn row_to_article(row: &rusqlite::Row) -> rusqlite::Result<Article> {
     })
 }
 
+/// Load whole articles by rowid, in the order given; a rowid with no row
+/// (deleted between the two steps) is skipped.
+///
+/// v4.6: the timeline queries run in two steps. The first selects only
+/// the rowids of the rows to show, ordered and capped; this loads those
+/// rows. A single `SELECT * ... ORDER BY ... LIMIT` copied every
+/// candidate row, body included, into SQLite's sorter before the cap
+/// dropped most of them: opening a 30-feed folder sorted 3,000 bodies
+/// (about 20 MB) to keep 1,000. Ordering rowids reads only the sort
+/// columns, and the only bodies read are the ones returned. (Search
+/// needs no second step: FTS5 ranks inside the index and stops at the
+/// cap on its own.)
+fn articles_by_rowid(conn: &Connection, rowids: &[i64]) -> Result<Vec<Article>> {
+    let mut stmt = conn.prepare_cached("SELECT * FROM articles WHERE rowid = ?1")?;
+    let mut out = Vec::with_capacity(rowids.len());
+    for rowid in rowids {
+        if let Some(article) = stmt.query_row([rowid], row_to_article).optional()? {
+            out.push(article);
+        }
+    }
+    Ok(out)
+}
+
+/// The first column of every row `sql` returns, an articles rowid.
+fn query_rowids<P: rusqlite::Params>(conn: &Connection, sql: &str, params: P) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let rows = stmt.query_map(params, |row| row.get(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// Both steps of a timeline fetch (see `articles_by_rowid`): `sql`
+/// selects the ordered, capped rowids. One read transaction spans the
+/// two, so a write committing in between can't change what they see.
+fn fetch_ordered<P: rusqlite::Params>(
+    conn: &mut Connection,
+    sql: &str,
+    params: P,
+) -> Result<Vec<Article>> {
+    let tx = conn.transaction()?;
+    let rowids = query_rowids(&tx, sql, params)?;
+    let articles = articles_by_rowid(&tx, &rowids)?;
+    tx.commit()?;
+    Ok(articles)
+}
+
 fn fetch_by_feed(
     conn: &mut Connection,
     feed_id: &str,
@@ -1012,17 +1074,11 @@ fn fetch_by_feed(
         " AND COALESCE((SELECT read FROM statuses WHERE statuses.article_id = articles.article_id), 0) = 0 "
     };
     let sql = format!(
-        "SELECT * FROM articles WHERE feed_id = ?{read_filter}{}{}",
+        "SELECT rowid FROM articles WHERE feed_id = ? {read_filter}{}{}",
         sort.order_by_clause(),
         limit_clause(limit)
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([feed_id], row_to_article)?;
-    let mut articles = Vec::new();
-    for row in rows {
-        articles.push(row?);
-    }
-    Ok(articles)
+    fetch_ordered(conn, &sql, [feed_id])
 }
 
 /// Bulk variant of `fetch_by_feed` — `WHERE feed_id IN (?, ?, ?)`. Used
@@ -1051,23 +1107,20 @@ fn fetch_by_feeds(
         " AND COALESCE((SELECT read FROM statuses WHERE statuses.article_id = articles.article_id), 0) = 0 "
     };
     let mut articles: Vec<Article> = Vec::new();
+    let tx = conn.transaction()?;
     for chunk in feed_ids.chunks(500) {
         let placeholders: String = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "SELECT * FROM articles WHERE feed_id IN ({placeholders}){read_filter}{}{}",
+            "SELECT rowid FROM articles WHERE feed_id IN ({placeholders}){read_filter}{}{}",
             sort.order_by_clause(),
             limit_clause(limit)
         );
-        let mut stmt = conn.prepare(&sql)?;
-        let params: Vec<&dyn rusqlite::ToSql> =
-            chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        let rows = stmt.query_map(rusqlite::params_from_iter(params), row_to_article)?;
-        for row in rows {
-            articles.push(row?);
-        }
+        let rowids = query_rowids(&tx, &sql, rusqlite::params_from_iter(chunk))?;
+        articles.extend(articles_by_rowid(&tx, &rowids)?);
     }
+    tx.commit()?;
     // Per-chunk results are each individually sorted (and each capped at
     // `limit`, so a 50-feed folder yields at most 50 × limit rows before
     // the merge); chunks need a final merge-sort pass so the aggregate
@@ -1169,43 +1222,31 @@ fn title_sort_key(a: &Article) -> String {
 }
 
 fn fetch_by_article_id(conn: &mut Connection, article_id: &str) -> Result<Option<Article>> {
-    let mut stmt = conn.prepare("SELECT * FROM articles WHERE article_id = ?")?;
+    let mut stmt = conn.prepare_cached("SELECT * FROM articles WHERE article_id = ?")?;
     let article = stmt.query_row([article_id], row_to_article).optional()?;
     Ok(article)
 }
 
 fn fetch_unread(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
     let sql = format!(
-        "SELECT a.* FROM articles a \
+        "SELECT a.rowid FROM articles a \
          INNER JOIN statuses s ON a.article_id = s.article_id \
          WHERE s.read = 0 {}{}",
         sort.order_by_clause_aliased(),
         limit_clause(limit)
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([], row_to_article)?;
-    let mut articles = Vec::new();
-    for row in rows {
-        articles.push(row?);
-    }
-    Ok(articles)
+    fetch_ordered(conn, &sql, [])
 }
 
 fn fetch_starred(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
     let sql = format!(
-        "SELECT a.* FROM articles a \
+        "SELECT a.rowid FROM articles a \
          INNER JOIN statuses s ON a.article_id = s.article_id \
          WHERE s.starred = 1 {}{}",
         sort.order_by_clause_aliased(),
         limit_clause(limit)
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([], row_to_article)?;
-    let mut articles = Vec::new();
-    for row in rows {
-        articles.push(row?);
-    }
-    Ok(articles)
+    fetch_ordered(conn, &sql, [])
 }
 
 /// Collect every `article_id` whose status row matches `where_clause`.
@@ -1213,7 +1254,7 @@ fn fetch_starred(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<V
 /// never caller/feed input, so there is no injection surface.
 fn fetch_status_ids(conn: &mut Connection, where_clause: &str) -> Result<HashSet<String>> {
     let sql = format!("SELECT article_id FROM statuses WHERE {}", where_clause);
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([], |row| row.get(0))?;
     let mut ids = HashSet::new();
     for row in rows {
@@ -1337,19 +1378,14 @@ fn today_window_where() -> &'static str {
 fn fetch_today(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
     let today_start = local_midnight_utc_seconds();
     let sql = format!(
-        "SELECT a.* FROM articles a \
+        "SELECT a.rowid FROM articles a \
          INNER JOIN statuses s ON a.article_id = s.article_id \
          WHERE {} {}{}",
         today_window_where(),
         sort.order_by_clause_aliased(),
         limit_clause(limit)
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([today_start, today_start], row_to_article)?;
-    let mut articles = Vec::new();
-    for row in rows {
-        articles.push(row?);
-    }
+    let articles = fetch_ordered(conn, &sql, [today_start, today_start])?;
     // v2.6.1: log the window + result count so a user reporting "Today
     // doesn't show today's articles" can confirm what `today_start`
     // actually resolved to. Run with `RUST_LOG=viaduct=debug` to surface.
@@ -1376,20 +1412,14 @@ fn fetch_smart_feed(
 ) -> Result<Vec<Article>> {
     let (where_clause, params) = crate::smart_feeds::build_where(rules);
     let sql = format!(
-        "SELECT a.* FROM articles a \
+        "SELECT a.rowid FROM articles a \
          LEFT JOIN statuses s ON a.article_id = s.article_id \
          WHERE {where_clause} {}",
         sort.order_by_clause_aliased()
     );
-    let mut stmt = conn.prepare(&sql)?;
     let bind_params: Vec<&dyn rusqlite::ToSql> =
         params.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
-    let rows = stmt.query_map(rusqlite::params_from_iter(bind_params), row_to_article)?;
-    let mut articles = Vec::new();
-    for row in rows {
-        articles.push(row?);
-    }
-    Ok(articles)
+    fetch_ordered(conn, &sql, rusqlite::params_from_iter(bind_params))
 }
 
 /// Unread articles matching `rules` (a missing status row counts as unread).
@@ -1491,7 +1521,7 @@ fn fetch_statuses_by_ids(
             "SELECT article_id, read, starred FROM statuses WHERE article_id IN ({})",
             placeholders
         );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(chunk), |row| {
             let id: String = row.get(0)?;
             let read: i64 = row.get(1)?;
@@ -1511,7 +1541,7 @@ fn fetch_statuses_by_ids(
 /// article was just inserted and hasn't been seen yet) — the LEFT JOIN +
 /// COALESCE handles that without a separate insert path.
 fn unread_counts_by_feed(conn: &mut Connection) -> Result<HashMap<String, i64>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT a.feed_id, COUNT(*)
          FROM articles a
          LEFT JOIN statuses s ON a.article_id = s.article_id
@@ -1593,7 +1623,7 @@ fn smart_feed_counts(conn: &mut Connection) -> Result<SmartFeedCounts> {
 ///
 /// Pipeline:
 /// 1. Map parsed items to `Article`s (computes MD5 article_id from feed_id + unique_id).
-/// 2. Fetch existing articles for the feed.
+/// 2. Fetch the stored copies of the incoming articles.
 /// 3. New = incoming not in DB. Updated = incoming present but content differs.
 /// 4. If `delete_older`: delete existing articles that are (!starred, date_arrived < retention_days, no longer in feed).
 /// 5. Ensure a `statuses` row for every new article. Stale items (>6 months old) default to `read=1`.
@@ -1616,14 +1646,28 @@ fn update_feed(
         incoming.insert(a.article_id.clone(), a);
     }
 
-    // 2. Fetch existing for this feed.
+    // 2. The stored copies of the incoming articles, to diff against.
+    //    v4.6: only these rows are read in full. Reading every article
+    //    the feed has ever kept, bodies included, made each refresh of
+    //    a feed that keeps its archive load all of it to compare a few
+    //    dozen items.
     let existing: HashMap<String, Article> = {
-        let mut stmt = conn.prepare("SELECT * FROM articles WHERE feed_id = ?")?;
-        let mut map = HashMap::new();
-        let rows = stmt.query_map([feed_id], row_to_article)?;
-        for row in rows {
-            let a = row?;
-            map.insert(a.article_id.clone(), a);
+        let ids: Vec<&String> = incoming.keys().collect();
+        let mut map = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT * FROM articles WHERE feed_id = ? AND article_id IN ({placeholders})"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            params.push(&feed_id);
+            params.extend(chunk.iter().map(|id| *id as &dyn rusqlite::ToSql));
+            let rows = stmt.query_map(rusqlite::params_from_iter(params), row_to_article)?;
+            for row in rows {
+                let a = row?;
+                map.insert(a.article_id.clone(), a);
+            }
         }
         map
     };
@@ -1640,30 +1684,38 @@ fn update_feed(
     }
 
     // 4. Determine deletes (only if delete_older=true, NNW's feedBased retention).
+    //    The feed's other articles come from one query over the feed
+    //    index and the status table, ids and flags only. An article
+    //    without a status row stays, as before.
     let mut deleted_ids: HashSet<String> = HashSet::new();
     if delete_older {
         let retention_cutoff = Utc::now() - Duration::days(retention_days);
-        let orphans: Vec<&String> = existing
-            .keys()
-            .filter(|id| !incoming.contains_key(*id))
-            .collect();
-        if !orphans.is_empty() {
-            let mut status_stmt =
-                conn.prepare("SELECT starred, date_arrived FROM statuses WHERE article_id = ?")?;
-            for id in orphans {
-                let status: Option<(bool, i64)> = status_stmt
-                    .query_row([id], |row| Ok((row.get::<_, i64>(0)? != 0, row.get(1)?)))
-                    .optional()?;
-                if let Some((starred, date_arrived)) = status
-                    && !starred
-                    && Utc
-                        .timestamp_opt(date_arrived, 0)
-                        .single()
-                        .map(|t| t < retention_cutoff)
-                        .unwrap_or(true)
-                {
-                    deleted_ids.insert(id.clone());
-                }
+        let mut stmt = conn.prepare_cached(
+            "SELECT a.article_id, s.starred, s.date_arrived
+             FROM articles a
+             LEFT JOIN statuses s ON s.article_id = a.article_id
+             WHERE a.feed_id = ?1",
+        )?;
+        let rows = stmt.query_map([feed_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, starred, date_arrived) = row?;
+            if incoming.contains_key(&id) {
+                continue;
+            }
+            if let (Some(0), Some(date_arrived)) = (starred, date_arrived)
+                && Utc
+                    .timestamp_opt(date_arrived, 0)
+                    .single()
+                    .map(|t| t < retention_cutoff)
+                    .unwrap_or(true)
+            {
+                deleted_ids.insert(id);
             }
         }
     }
@@ -1736,13 +1788,23 @@ fn delete_articles_not_in_feeds(conn: &mut Connection, feed_ids: &[String]) -> R
     if feed_ids.is_empty() {
         return Ok(0);
     }
-    let placeholders = vec!["?"; feed_ids.len()].join(", ");
-    let sql = format!(
-        "DELETE FROM articles WHERE feed_id NOT IN ({})",
-        placeholders
-    );
-    let count = conn.execute(&sql, rusqlite::params_from_iter(feed_ids))?;
+    let count = conn.execute(
+        &delete_not_in_feeds_sql(feed_ids.len()),
+        rusqlite::params_from_iter(feed_ids),
+    )?;
     Ok(count)
+}
+
+/// v4.6: the rows to delete are found on the feed index, not by scanning
+/// the table. A plain `DELETE ... WHERE feed_id NOT IN` read every
+/// article row at each launch (the whole database, 275 MB for 30,000
+/// articles) to look at one column, and left it all in memory.
+fn delete_not_in_feeds_sql(feeds: usize) -> String {
+    let placeholders = vec!["?"; feeds].join(", ");
+    format!(
+        "DELETE FROM articles WHERE rowid IN \
+         (SELECT rowid FROM articles WHERE feed_id NOT IN ({placeholders}))"
+    )
 }
 
 /// Port of NNW `ArticlesTable.deleteOldStatuses` (`feedBased` branch):
@@ -3518,6 +3580,118 @@ mod tests {
             count_smart_feed_unread(&mut conn, &SmartFeedRules::default()).unwrap(),
             2
         );
+    }
+
+    fn plan(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let nulls = std::iter::repeat_n(rusqlite::types::Null, stmt.parameter_count());
+        stmt.query_map(rusqlite::params_from_iter(nulls), |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// The launch cleanup finds the rows to delete on the feed index;
+    /// scanning the table read the whole database at every launch.
+    #[test]
+    fn startup_cleanup_reads_the_feed_index_not_the_table() {
+        let conn = in_memory();
+        let plan = plan(&conn, &delete_not_in_feeds_sql(2));
+        assert!(
+            plan.iter()
+                .any(|p| p.contains("COVERING INDEX articles_feed_id_idx")),
+            "{plan:?}"
+        );
+        assert!(!plan.iter().any(|p| p == "SCAN articles"), "{plan:?}");
+    }
+
+    /// All Unread, Starred and their badges read the partial indexes, not
+    /// every status row.
+    #[test]
+    fn unread_and_starred_use_their_partial_indexes() {
+        let conn = in_memory();
+        for (filter, index) in [
+            ("s.read = 0", "statuses_unread_idx"),
+            ("s.starred = 1", "statuses_starred_idx"),
+        ] {
+            let sql = format!(
+                "SELECT a.rowid FROM articles a \
+                 INNER JOIN statuses s ON a.article_id = s.article_id \
+                 WHERE {filter} {}",
+                SortOrder::NewestFirst.order_by_clause_aliased()
+            );
+            let plan = plan(&conn, &sql);
+            assert!(plan.iter().any(|p| p.contains(index)), "{plan:?}");
+        }
+    }
+
+    /// The timeline's first step orders rowids without copying whole rows
+    /// into the sorter, and the second returns them in that order, capped.
+    #[test]
+    fn timeline_fetch_keeps_the_order_and_the_cap() {
+        let mut conn = in_memory();
+        let feed = "https://example.com/feed";
+        let items: Vec<ParsedItem> = (0..5)
+            .map(|i| {
+                let mut it = item(&format!("g{i}"), &format!("T{i}"), "body");
+                it.date_published = Some(Utc::now() - Duration::hours(i));
+                it
+            })
+            .collect();
+        update_feed(&mut conn, feed, items, false, DEFAULT_RETENTION_DAYS).unwrap();
+        let titles = |articles: Vec<Article>| -> Vec<String> {
+            articles.into_iter().filter_map(|a| a.title).collect()
+        };
+        let newest = fetch_by_feed(&mut conn, feed, SortOrder::NewestFirst, 3, true).unwrap();
+        assert_eq!(titles(newest), ["T0", "T1", "T2"]);
+        let oldest = fetch_by_feeds(
+            &mut conn,
+            &[feed.to_string()],
+            SortOrder::OldestFirst,
+            2,
+            true,
+        )
+        .unwrap();
+        assert_eq!(titles(oldest), ["T4", "T3"]);
+        let unread = fetch_unread(&mut conn, SortOrder::NewestFirst, 0).unwrap();
+        assert_eq!(unread.len(), 5);
+        assert!(
+            unread
+                .iter()
+                .all(|a| a.content_html.as_deref() == Some("body"))
+        );
+    }
+
+    /// Refresh retention still spares starred articles and articles with
+    /// no status row, while reading only the feed's ids and flags.
+    #[test]
+    fn update_feed_spares_starred_and_statusless_orphans() {
+        let mut conn = in_memory();
+        let feed = "https://example.com/feed";
+        let all = ["a", "b", "c", "d"].map(|g| item(g, g, "x")).to_vec();
+        update_feed(&mut conn, feed, all, false, DEFAULT_RETENTION_DAYS).unwrap();
+        let old = (Utc::now() - Duration::days(DEFAULT_RETENTION_DAYS + 5)).timestamp();
+        conn.execute("UPDATE statuses SET date_arrived = ?", [old])
+            .unwrap();
+        let id = |g: &str| article_id_for(feed, g);
+        conn.execute(
+            "UPDATE statuses SET starred = 1 WHERE article_id = ?",
+            [id("b")],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM statuses WHERE article_id = ?", [id("c")])
+            .unwrap();
+
+        let changes = update_feed(
+            &mut conn,
+            feed,
+            vec![item("a", "a", "x")],
+            true,
+            DEFAULT_RETENTION_DAYS,
+        )
+        .unwrap();
+        assert_eq!(changes.deleted_article_ids, HashSet::from([id("d")]));
+        assert!(changes.new_articles.is_empty() && changes.updated_articles.is_empty());
     }
 
     /// Feed views filter by feed_id; the planner must use the index rather
