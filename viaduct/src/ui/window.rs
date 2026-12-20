@@ -1391,9 +1391,11 @@ impl ViaductWindow {
             self.show_toast("This article's link can't be opened");
             return;
         }
-        if let Err(e) = gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>) {
-            tracing::warn!(%url, ?e, "failed to launch default browser");
-        }
+        crate::ui::open_uri::open(
+            self,
+            &url,
+            "Couldn't open the article: no web browser is set up",
+        );
     }
 
     /// Copy the current article's preferred URL to the clipboard. Toast
@@ -1440,12 +1442,7 @@ impl ViaductWindow {
         let subject = mailto_encode(&title);
         let body = mailto_encode(&url);
         let mailto = format!("mailto:?subject={subject}&body={body}");
-        if let Err(e) =
-            gio::AppInfo::launch_default_for_uri(&mailto, None::<&gio::AppLaunchContext>)
-        {
-            tracing::warn!(?e, "failed to launch mail client");
-            self.show_toast("Couldn't open your mail client.");
-        }
+        crate::ui::open_uri::open(self, &mailto, "Couldn't open your mail client.");
     }
 
     /// v2.6.25 — hand the article URL to Instapaper's web "save" intent.
@@ -1465,12 +1462,7 @@ impl ViaductWindow {
             return;
         };
         let target = format!("{prefix}{}", percent_encode_uri_component(&url));
-        if let Err(e) =
-            gio::AppInfo::launch_default_for_uri(&target, None::<&gio::AppLaunchContext>)
-        {
-            tracing::warn!(target = %target, ?e, "failed to launch share target");
-            self.show_toast(fail_msg);
-        }
+        crate::ui::open_uri::open(self, &target, fail_msg);
     }
 
     fn current_article_title_and_url(&self) -> Option<(String, String)> {
@@ -2103,11 +2095,7 @@ impl ViaductWindow {
             self.show_toast("This enclosure's link can't be opened");
             return;
         }
-        if let Err(e) =
-            gio::AppInfo::launch_default_for_uri(&att.url, None::<&gio::AppLaunchContext>)
-        {
-            tracing::warn!(url = %att.url, ?e, "failed to launch enclosure handler");
-        }
+        crate::ui::open_uri::open(self, &att.url, "Couldn't open the enclosure");
     }
 
     pub(crate) fn act_focus_search(&self) {

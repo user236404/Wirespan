@@ -552,13 +552,13 @@ pub(crate) fn is_openable_url(uri: &str) -> bool {
 /// (the synthetic about:blank that backs `load_html`) and `Reload` /
 /// `BackForward` (no-ops in our case since we never push history).
 /// `NewWindowAction` and `NavigationAction` are handled the same way:
-/// extract URL → `gio::AppInfo::launch_default_for_uri`.
+/// extract URL → `ui::open_uri::open`.
 ///
 /// Idempotent; safe to call once during window construction.
 pub fn install_link_interceptor(view: &webkit6::WebView) {
     use webkit6::{NavigationType, PolicyDecisionType};
 
-    view.connect_decide_policy(|_view, decision, decision_type| {
+    view.connect_decide_policy(|view, decision, decision_type| {
         // We only care about navigations and new-window requests. Response
         // policies (MIME-type display) hit our CSP; let those pass through.
         if !matches!(
@@ -591,9 +591,10 @@ pub fn install_link_interceptor(view: &webkit6::WebView) {
             // about:blank is what about:blank looks like to us — never
             // a real link, never worth shelling out for.
             if !uri_str.starts_with("about:") && is_openable_url(&uri_str) {
-                let _ = gtk::gio::AppInfo::launch_default_for_uri(
+                crate::ui::open_uri::open(
+                    view,
                     &uri_str,
-                    gtk::gio::AppLaunchContext::NONE,
+                    "Couldn't open the link: no web browser is set up",
                 );
             }
         }

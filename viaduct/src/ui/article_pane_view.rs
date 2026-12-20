@@ -16,9 +16,9 @@
 //! plus the `ArticleRenderer` it uses. We bundle both for now; the further
 //! `ArticleRenderer` GObject promotion is its own Phase 18 sub-step.
 
+use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gio, glib};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -462,7 +462,7 @@ impl ArticlePaneView {
             VideoPlaybackMode::InPane => self.present_video_dialog(&source),
             VideoPlaybackMode::External => {
                 let watch = source.watch_url();
-                let _ = gio::AppInfo::launch_default_for_uri(&watch, gio::AppLaunchContext::NONE);
+                crate::ui::open_uri::open(self, &watch, "Couldn't open the video");
             }
             VideoPlaybackMode::Disabled => {
                 // Button is hidden; nothing to do.
