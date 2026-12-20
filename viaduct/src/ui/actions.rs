@@ -157,7 +157,7 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     // bridge that §7.4's lockdown disables. So Space pages but never
     // advances; the smart-read / scroll-up actions stay registered as the
     // landing site for that work.
-    set_bare_key_accels(app, true);
+    set_bare_key_accels(app, true, false);
     app.set_accels_for_action("win.mark-all-read", &["<Ctrl>k"]);
     app.set_accels_for_action("win.open-enclosure", &["<Ctrl>Return"]);
     app.set_accels_for_action("win.copy-url", &["<Ctrl><Shift>c"]);
@@ -183,7 +183,7 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
         if let Some(app) = app.upgrade() {
             let typing = gtk::prelude::GtkWindowExt::focus(window)
                 .is_some_and(|widget| widget.is::<gtk::Text>() || widget.is::<gtk::TextView>());
-            set_bare_key_accels(&app, !typing);
+            set_bare_key_accels(&app, !typing, window.arrows_stay_in_pane());
         }
     });
 }
@@ -207,14 +207,33 @@ const BARE_KEY_ACCELS: &[(&str, &[&str])] = &[
     ("win.close-article", &["Escape"]),
 ];
 
-/// Put the bare-key accelerators on, or take them off while typing.
-fn set_bare_key_accels(app: &gtk::Application, on: bool) {
-    let (first, _) = BARE_KEY_ACCELS[0];
-    if !app.accels_for_action(first).is_empty() == on {
-        return;
-    }
+/// The arrows among the bare keys: in the NetNewsWire layout they stay
+/// with the sidebar or the article while either has the focus (Up and
+/// Down move the sidebar's selection, or scroll the article), so their
+/// accelerators come off then (`nnw::arrows`).
+const ARROW_KEYS: &[&str] = &["Down", "Up"];
+
+/// Put the bare-key accelerators on, or take them off while typing;
+/// with `arrows_in_pane`, leave the arrows to the focused pane.
+fn set_bare_key_accels(app: &gtk::Application, on: bool, arrows_in_pane: bool) {
     for (action, accels) in BARE_KEY_ACCELS {
-        app.set_accels_for_action(action, if on { accels } else { &[] });
+        let wanted: Vec<&str> = if !on {
+            Vec::new()
+        } else {
+            accels
+                .iter()
+                .copied()
+                .filter(|accel| !(arrows_in_pane && ARROW_KEYS.contains(accel)))
+                .collect()
+        };
+        let current = app.accels_for_action(action);
+        if current
+            .iter()
+            .map(|a| a.as_str())
+            .ne(wanted.iter().copied())
+        {
+            app.set_accels_for_action(action, &wanted);
+        }
     }
 }
 
