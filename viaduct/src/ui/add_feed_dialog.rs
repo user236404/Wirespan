@@ -116,17 +116,16 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
         content.append(group.widget());
         content.append(&status_label);
 
-        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        outer.append(&header);
-        outer.append(&content);
-
         let dialog = gtk::Window::builder()
             .title("Add Feed")
             .transient_for(parent)
             .modal(true)
             .default_width(440)
-            .child(&outer)
+            .child(&content)
             .build();
+        // The header is the window's titlebar: in the content, GTK drew
+        // its own title bar above it as well and the window showed two.
+        dialog.set_titlebar(Some(&header));
         crate::ui::close_on_escape(&dialog);
         dialog
     };

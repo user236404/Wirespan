@@ -264,18 +264,17 @@ pub fn present(parent: &ViaductWindow) {
     scroller.set_vexpand(true);
     scroller.set_child(Some(&outer));
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.append(&header);
-    content.append(&scroller);
-
     let dialog = gtk::Window::builder()
         .title("New Smart Feed")
         .transient_for(parent)
         .modal(true)
         .default_width(560)
         .default_height(520)
-        .child(&content)
+        .child(&scroller)
         .build();
+    // The header is the window's titlebar: in the content, GTK drew its
+    // own title bar above it as well and the window showed two.
+    dialog.set_titlebar(Some(&header));
     crate::ui::close_on_escape(&dialog);
 
     cancel_btn.connect_clicked(glib::clone!(
