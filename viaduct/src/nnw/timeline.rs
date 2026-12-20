@@ -503,48 +503,48 @@ fn uses_12_hour_clock() -> bool {
     TWELVE.with(|t| *t)
 }
 
+thread_local! {
+    /// Recomputes the timeline's `nnw-reading` class; set by
+    /// [`follow_reading_focus`].
+    static FOLLOW_READING: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Keep the timeline's selection in its focused (blue) colors while you
 /// move through articles with the keyboard. NetNewsWire keeps the focus in
 /// the timeline then; Viaduct hands it to the article (so Space pages the
 /// article), which would gray the selection at every arrow key.
 ///
 /// The list gets `nnw-reading` while the focus is in it, or in the article
-/// pane when it got there by keyboard. Clicking into the article grays the
-/// selection, as in NetNewsWire, until the selection next changes; focus
-/// anywhere else (the sidebar, the search field) grays it too.
+/// only because moving through the timeline handed it there
+/// (`arrows::handed_off`). Going to the article yourself, with Right or a
+/// click in it, ends that, and the selection grays as it does when the
+/// focus goes anywhere else (the sidebar, the search field).
 pub fn follow_reading_focus(
     window: &impl IsA<gtk::Window>,
     list: &gtk::ListView,
     article: &gtk::Widget,
 ) {
-    use std::cell::Cell;
     use std::rc::Rc;
 
-    let clicked = Rc::new(Cell::new(false));
     let window = window.upcast_ref::<gtk::Window>();
     let follow: Rc<dyn Fn()> = {
         let window = window.downgrade();
         let list = list.downgrade();
         let article = article.downgrade();
-        let clicked = clicked.clone();
         Rc::new(move || {
             let (Some(window), Some(list), Some(article)) =
                 (window.upgrade(), list.upgrade(), article.upgrade())
             else {
                 return;
             };
-            let within = |focus: &gtk::Widget, widget: &gtk::Widget| {
-                focus == widget || focus.is_ancestor(widget)
-            };
             let focus = GtkWindowExt::focus(&window);
-            if focus
-                .as_ref()
-                .is_some_and(|focus| within(focus, list.upcast_ref()))
-            {
-                clicked.set(false);
-            }
             let reading = focus.is_some_and(|focus| {
-                within(&focus, list.upcast_ref()) || (!clicked.get() && within(&focus, &article))
+                reading_focus(
+                    within(&focus, list.upcast_ref()),
+                    within(&focus, &article),
+                    super::arrows::handed_off(),
+                )
             });
             if reading {
                 list.add_css_class("nnw-reading");
@@ -553,47 +553,46 @@ pub fn follow_reading_focus(
             }
         })
     };
-
-    // A press inside the article pane, seen before the web view takes it.
-    let press = gtk::GestureClick::new();
-    press.set_button(0);
-    press.set_propagation_phase(gtk::PropagationPhase::Capture);
-    press.connect_pressed({
-        let clicked = clicked.clone();
-        let follow = follow.clone();
-        move |_, _, _, _| {
-            clicked.set(true);
-            follow();
-        }
-    });
-    article.add_controller(press);
-
-    // A new selection (arrow keys, j/k, next unread) is keyboard reading
-    // again. The selection model may be set after this runs.
-    let watch_selection = {
-        let clicked = clicked.clone();
-        let follow = follow.clone();
-        move |list: &gtk::ListView| {
-            if let Some(model) = list.model() {
-                let clicked = clicked.clone();
-                let follow = follow.clone();
-                model.connect_selection_changed(move |_, _, _| {
-                    clicked.set(false);
-                    follow();
-                });
-            }
-        }
-    };
-    watch_selection(list);
-    list.connect_model_notify(move |list| watch_selection(list));
-
+    FOLLOW_READING.with(|slot| slot.replace(Some(follow.clone())));
     follow();
     window.connect_focus_widget_notify(move |_| follow());
+}
+
+/// Look again at whether the timeline shows its focused colors: the
+/// article's hand-off began or ended, which needn't move the focus.
+pub fn refresh_reading_focus() {
+    let follow = FOLLOW_READING.with(|slot| slot.borrow().clone());
+    if let Some(follow) = follow {
+        follow();
+    }
+}
+
+fn within(focus: &gtk::Widget, widget: &gtk::Widget) -> bool {
+    focus == widget || focus.is_ancestor(widget)
+}
+
+/// Whether the timeline's selection shows its focused colors: the focus
+/// is in the timeline, or in the article only because moving through the
+/// timeline handed it there.
+fn reading_focus(in_timeline: bool, in_article: bool, handed_off: bool) -> bool {
+    in_timeline || (in_article && handed_off)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_selection_is_blue_only_while_the_timeline_has_the_keys() {
+        // In the timeline.
+        assert!(reading_focus(true, false, false));
+        // In the article because Up or Down handed it there.
+        assert!(reading_focus(false, true, true));
+        // In the article by Right or a click.
+        assert!(!reading_focus(false, true, false));
+        // Anywhere else.
+        assert!(!reading_focus(false, false, false));
+    }
     use chrono::TimeZone;
 
     fn author(name: Option<&str>, email: Option<&str>) -> Author {

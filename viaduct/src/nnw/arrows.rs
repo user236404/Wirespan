@@ -88,8 +88,8 @@ pub fn handed_off() -> bool {
 
 /// The timeline is about to hand the article the focus.
 pub fn begin_hand_off() {
-    if layout_on() {
-        HANDED_OFF.set(true);
+    if layout_on() && !HANDED_OFF.replace(true) {
+        super::timeline::refresh_reading_focus();
     }
 }
 
@@ -97,6 +97,8 @@ pub fn begin_hand_off() {
 pub fn end_hand_off(window: &ViaductWindow) {
     if HANDED_OFF.replace(false) {
         crate::ui::actions::sync_bare_key_accels(window);
+        // The timeline's selection grays: the article has the keys now.
+        super::timeline::refresh_reading_focus();
     }
 }
 
