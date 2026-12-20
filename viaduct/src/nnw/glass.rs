@@ -19,8 +19,8 @@
 //! the rest) and drawn under the sidebar, the toolbar band and the video
 //! window, placed as the desktop places it on the monitor. Where the
 //! window is on the monitor nobody tells an app on Wayland, so a window
-//! is taken to be centered on it, or to fill it when maximized. The blurs
-//! are wide, so a wrong guess only moves where the colors fall.
+//! is taken to be centered on it. The blurs are wide, so a wrong guess
+//! only moves where the colors fall.
 //!
 //! Measured on dark reference screenshots (taken at 2x; in points
 //! here), with a sky-blue wallpaper behind the window's top:
@@ -45,8 +45,10 @@
 //! a few levels, and a faint grain (one level either way) keeps the top
 //! light's gradient from banding and gives the surface its texture.
 //!
-//! A fullscreen window has nothing of the desktop behind it, so the
-//! glass shows no light there, as in a macOS full-screen space.
+//! A window that fills the screen, fullscreen or maximized, shows no
+//! light: nothing of the desktop is around it, as in a macOS full-screen
+//! space. Maximized counts too because the third window button, which
+//! sits where the Mac's full-screen button does, maximizes.
 //!
 //! The `glass` setting turns it off, live, and `glass-wallpaper` names a
 //! picture to use instead of the desktop's.
@@ -333,16 +335,17 @@ fn wallpaper_rect(size: (usize, usize), fit: Fit, monitor: (f32, f32)) -> [f32; 
 }
 
 /// Where a window sits on its monitor, in points: the monitor's size and
-/// the window's top left corner. Centered unless it fills the monitor,
-/// in which case it is taken to hang from a top bar (GNOME's).
-fn window_corner(monitor: (f32, f32), window: (f32, f32), maximized: bool) -> (f32, f32) {
-    let x = ((monitor.0 - window.0) / 2.0).max(0.0);
-    let y = if maximized {
-        (monitor.1 - window.1).max(0.0)
-    } else {
-        ((monitor.1 - window.1) / 2.0).max(0.0)
-    };
-    (x, y)
+/// the window's top left corner, taken to be centered.
+fn window_corner(monitor: (f32, f32), window: (f32, f32)) -> (f32, f32) {
+    (
+        ((monitor.0 - window.0) / 2.0).max(0.0),
+        ((monitor.1 - window.1) / 2.0).max(0.0),
+    )
+}
+
+/// Whether a window fills its screen, so that no light comes through.
+fn fills_screen(window: &gtk::Window) -> bool {
+    window.is_fullscreen() || window.is_maximized()
 }
 
 // ---- Finding the wallpaper ----------------------------------------------
@@ -828,9 +831,9 @@ mod imp {
         /// Where the layer was in its window when last drawn: what it
         /// draws depends on it.
         pub drawn_at: Cell<Option<(f32, f32)>>,
-        /// Its window, and the handler that redraws it when the window
-        /// goes fullscreen or comes back.
-        pub watched: RefCell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>,
+        /// Its window, and the handlers that redraw it when the window
+        /// starts or stops filling the screen.
+        pub watched: RefCell<Option<(glib::WeakRef<gtk::Window>, [glib::SignalHandlerId; 2])>>,
     }
 
     #[glib::object_subclass]
@@ -870,20 +873,28 @@ mod imp {
             let Some(window) = obj.root().and_downcast::<gtk::Window>() else {
                 return;
             };
-            let layer = obj.downgrade();
-            let handler = window.connect_fullscreened_notify(move |_| {
-                if let Some(layer) = layer.upgrade() {
-                    layer.queue_draw();
+            let redraw = {
+                let layer = obj.downgrade();
+                move |_: &gtk::Window| {
+                    if let Some(layer) = layer.upgrade() {
+                        layer.queue_draw();
+                    }
                 }
-            });
-            self.watched.replace(Some((window.downgrade(), handler)));
+            };
+            let handlers = [
+                window.connect_fullscreened_notify(redraw.clone()),
+                window.connect_maximized_notify(redraw),
+            ];
+            self.watched.replace(Some((window.downgrade(), handlers)));
         }
 
         fn unroot(&self) {
-            if let Some((window, handler)) = self.watched.take()
+            if let Some((window, handlers)) = self.watched.take()
                 && let Some(window) = window.upgrade()
             {
-                window.disconnect(handler);
+                for handler in handlers {
+                    window.disconnect(handler);
+                }
             }
             self.parent_unroot();
         }
@@ -916,9 +927,10 @@ mod imp {
             let Some(window) = obj.root().and_downcast::<gtk::Window>() else {
                 return;
             };
-            // Fullscreen, nothing of the desktop is behind the window, as
-            // in a macOS full-screen space: no light comes through.
-            if window.is_fullscreen() {
+            // Filling the screen, nothing of the desktop is around the
+            // window, as in a macOS full-screen space: no light comes
+            // through.
+            if fills_screen(&window) {
                 return;
             }
             let Some(origin) = obj.compute_point(&window, &graphene::Point::zero()) else {
@@ -939,11 +951,7 @@ mod imp {
             }
             let geometry = monitor.geometry();
             let screen = (geometry.width() as f32, geometry.height() as f32);
-            let corner = window_corner(
-                screen,
-                (window.width() as f32, window.height() as f32),
-                window.is_maximized(),
-            );
+            let corner = window_corner(screen, (window.width() as f32, window.height() as f32));
             // The wallpaper, in this widget's coordinates.
             let [x, y, w, h] = wallpaper_rect(layers.size, layers.fit, screen);
             let picture =
@@ -1428,17 +1436,13 @@ mod tests {
     }
 
     #[test]
-    fn a_window_is_centered_or_hangs_from_the_top_bar() {
+    fn a_window_is_taken_to_be_centered() {
         assert_eq!(
-            window_corner((1600.0, 1000.0), (1200.0, 800.0), false),
+            window_corner((1600.0, 1000.0), (1200.0, 800.0)),
             (200.0, 100.0)
         );
         assert_eq!(
-            window_corner((1600.0, 1000.0), (1600.0, 968.0), true),
-            (0.0, 32.0)
-        );
-        assert_eq!(
-            window_corner((1600.0, 1000.0), (1800.0, 900.0), false),
+            window_corner((1600.0, 1000.0), (1800.0, 900.0)),
             (0.0, 50.0)
         );
     }

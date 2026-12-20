@@ -90,7 +90,9 @@ thread_local! {
     static LAST_TAB: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Open the Settings window over `parent`, or bring it forward.
+/// Open the Settings window, or bring it forward. It is a window of its
+/// own, as NetNewsWire's is, not one kept over `parent`: so it can be
+/// minimized (GTK offers minimize only to windows without a parent).
 pub fn present(parent: &ViaductWindow, settings: &gio::Settings) {
     if let Some(window) = OPEN.with(|open| open.borrow().upgrade()) {
         window.present();
@@ -102,10 +104,7 @@ pub fn present(parent: &ViaductWindow, settings: &gio::Settings) {
 }
 
 fn build(parent: &ViaductWindow, settings: &gio::Settings) -> gtk::Window {
-    let window = gtk::Window::builder()
-        .transient_for(parent)
-        .resizable(false)
-        .build();
+    let window = gtk::Window::builder().resizable(false).build();
     window.add_css_class("nnw-settings");
 
     let stack = gtk::Stack::builder()
