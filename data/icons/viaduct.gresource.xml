@@ -45,5 +45,9 @@
     <file alias="nnw-star-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-star-symbolic.svg</file>
     <file alias="nnw-sun-fill-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-sun-fill-symbolic.svg</file>
     <file alias="nnw-minus-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-minus-symbolic.svg</file>
+    <file alias="nnw-gear-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-gear-symbolic.svg</file>
+    <file alias="nnw-palette-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-palette-symbolic.svg</file>
+    <file alias="nnw-list-bullets-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-list-bullets-symbolic.svg</file>
+    <file alias="nnw-sliders-horizontal-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-sliders-horizontal-symbolic.svg</file>
   </gresource>
 </gresources>

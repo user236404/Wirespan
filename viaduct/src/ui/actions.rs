@@ -171,6 +171,8 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     app.set_accels_for_action("win.focus-article", &["F6"]);
     app.set_accels_for_action("win.toggle-sidebar", &["F9"]);
     app.set_accels_for_action("win.shortcuts", &["<Ctrl>question"]);
+    // NetNewsWire's Settings… is Command-comma.
+    app.set_accels_for_action("win.preferences", &["<Ctrl>comma"]);
     app.set_accels_for_action("win.quit", &["<Ctrl>q"]);
 
     // While a text field has the focus (the search field, a rename), the

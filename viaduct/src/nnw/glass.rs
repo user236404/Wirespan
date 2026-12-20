@@ -1099,17 +1099,25 @@ fn keep_copy(original: PathBuf, settings: gio::Settings) {
 /// The Preferences row for the glass's picture: the desktop's wallpaper,
 /// or one chosen here.
 pub fn wallpaper_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let choose = gtk::Button::with_label("Choose…");
-    let reset = gtk::Button::with_label("Use Desktop's");
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    buttons.append(&reset);
-    buttons.append(&choose);
     let (row, subtitle) =
         crate::ui::rows::action_row("Glass picture", None, Some(buttons.upcast_ref()));
+    wallpaper_picker(settings, &buttons, &subtitle);
+    row
+}
+
+/// The glass picture's controls: "Use Desktop's" (while a chosen picture
+/// is in use) and "Choose…", added to `buttons`, with `status` kept
+/// saying which picture the glass shows.
+pub fn wallpaper_picker(settings: &gio::Settings, buttons: &gtk::Box, status: &gtk::Label) {
+    let choose = gtk::Button::with_label("Choose…");
+    let reset = gtk::Button::with_label("Use Desktop's");
+    buttons.append(&reset);
+    buttons.append(&choose);
 
     let sync = {
         let reset = reset.downgrade();
-        let subtitle = subtitle.downgrade();
+        let subtitle = status.downgrade();
         move |settings: &gio::Settings| {
             let (Some(reset), Some(subtitle)) = (reset.upgrade(), subtitle.upgrade()) else {
                 return;
@@ -1158,7 +1166,6 @@ pub fn wallpaper_row(settings: &gio::Settings) -> gtk::ListBoxRow {
             }
         });
     }
-    row
 }
 
 /// The window's light rim, drawn over everything (`.nnw-rim`).
@@ -1187,34 +1194,45 @@ pub fn frame_video(dialog: &gtk::Window, player: &impl IsA<gtk::Widget>) {
     well.set_overflow(gtk::Overflow::Hidden);
     well.append(player);
 
-    let start = super::toolbar::window_controls(gtk::PackType::Start);
-    let end = super::toolbar::window_controls(gtk::PackType::End);
-    super::toolbar::follow_window_buttons_setting(&start, &end);
     let title = gtk::Label::new(dialog.title().as_deref());
-    title.add_css_class("nnw-glass-title");
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let bar = gtk::CenterBox::new();
-    bar.add_css_class("nnw-glass-bar");
-    bar.set_start_widget(Some(&start));
-    bar.set_center_widget(Some(&title));
-    bar.set_end_widget(Some(&end));
     let handle = gtk::WindowHandle::new();
-    handle.set_child(Some(&bar));
+    handle.set_child(Some(&glass_bar(&title)));
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.add_css_class("nnw-video-frame");
     content.append(&handle);
     content.append(&well);
+    glass_window(dialog, &content);
+}
 
+/// The bar across the top of a glass window: its buttons, as the
+/// `window-buttons` setting places them, either side of `title`.
+pub fn glass_bar(title: &gtk::Label) -> gtk::CenterBox {
+    let start = super::toolbar::window_controls(gtk::PackType::Start);
+    let end = super::toolbar::window_controls(gtk::PackType::End);
+    super::toolbar::follow_window_buttons_setting(&start, &end);
+    title.add_css_class("nnw-glass-title");
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    let bar = gtk::CenterBox::new();
+    bar.add_css_class("nnw-glass-bar");
+    bar.set_start_widget(Some(&start));
+    bar.set_center_widget(Some(title));
+    bar.set_end_widget(Some(&end));
+    bar
+}
+
+/// Make `content` the whole of `window`, on a sheet of the sidebar's
+/// glass with the light rim over it, and no title bar of GTK's.
+pub fn glass_window(window: &gtk::Window, content: &impl IsA<gtk::Widget>) {
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&GlassLayer::new(Surface::Frame)));
-    overlay.add_overlay(&content);
-    overlay.set_measure_overlay(&content, true);
+    overlay.add_overlay(content);
+    overlay.set_measure_overlay(content, true);
     overlay.add_overlay(&rim());
 
-    dialog.add_css_class("nnw-glass-window");
-    dialog.set_titlebar(Some(&super::sheet::no_titlebar()));
-    dialog.set_child(Some(&overlay));
+    window.add_css_class("nnw-glass-window");
+    window.set_titlebar(Some(&super::sheet::no_titlebar()));
+    window.set_child(Some(&overlay));
 }
 
 #[cfg(test)]

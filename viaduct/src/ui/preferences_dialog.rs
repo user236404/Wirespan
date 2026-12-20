@@ -30,6 +30,12 @@ pub fn present(parent: &ViaductWindow) {
         present_unavailable(parent);
         return;
     };
+    // The NetNewsWire layout has its own Settings window, laid out as
+    // NetNewsWire's: tabs in the toolbar, a pane of labeled controls each.
+    if crate::nnw::layout_enabled() {
+        crate::nnw::settings::present(parent, &settings);
+        return;
+    }
     let appearance = rows::group(Some("Appearance"), None);
     let typography = rows::group(
         Some("Typography"),
@@ -251,10 +257,7 @@ fn unread_count_display_row(settings: &gio::Settings) -> gtk::ListBoxRow {
 /// per-theme accent via `render_themed` (Phase 20d removed the
 /// chrome-wide propagation).
 fn article_theme_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    use crate::ui::article_renderer::THEMES;
-    // Index 0 = Auto; subsequent indices match THEMES[i-1].
-    let mut labels = vec!["Follow color scheme".to_string()];
-    labels.extend(THEMES.iter().map(|t| t.display_name.to_string()));
+    let labels = theme_labels();
     let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
 
     let (row, drop_down) = rows::combo_row(
@@ -290,7 +293,16 @@ fn article_theme_row(settings: &gio::Settings) -> gtk::ListBoxRow {
     row
 }
 
-fn theme_nick_to_index(nick: &str) -> u32 {
+/// The article theme choices, index for index with
+/// [`theme_nick_to_index`]: "Follow color scheme", then every theme.
+pub(crate) fn theme_labels() -> Vec<String> {
+    use crate::ui::article_renderer::THEMES;
+    let mut labels = vec!["Follow color scheme".to_string()];
+    labels.extend(THEMES.iter().map(|t| t.display_name.to_string()));
+    labels
+}
+
+pub(crate) fn theme_nick_to_index(nick: &str) -> u32 {
     use crate::ui::article_renderer::THEMES;
     if nick == "auto" || nick.is_empty() {
         return 0;
@@ -302,7 +314,7 @@ fn theme_nick_to_index(nick: &str) -> u32 {
     }
 }
 
-fn theme_index_to_nick(index: u32) -> &'static str {
+pub(crate) fn theme_index_to_nick(index: u32) -> &'static str {
     use crate::ui::article_renderer::THEMES;
     if index == 0 {
         return "auto";
@@ -372,7 +384,7 @@ fn video_playback_row(settings: &gio::Settings) -> gtk::ListBoxRow {
     row
 }
 
-fn video_mode_nick_to_index(nick: &str) -> u32 {
+pub(crate) fn video_mode_nick_to_index(nick: &str) -> u32 {
     match nick {
         "external" => 1,
         "disabled" => 2,
@@ -380,7 +392,7 @@ fn video_mode_nick_to_index(nick: &str) -> u32 {
     }
 }
 
-fn video_mode_index_to_nick(index: u32) -> &'static str {
+pub(crate) fn video_mode_index_to_nick(index: u32) -> &'static str {
     match index {
         1 => "external",
         2 => "disabled",
@@ -438,7 +450,7 @@ fn refresh_on_startup_row(settings: &gio::Settings) -> gtk::ListBoxRow {
 
 /// Periodic-refresh interval picker. Discrete options map to integer
 /// minute values stored in `refresh-interval-minutes` (0 = disabled).
-const REFRESH_INTERVAL_OPTIONS: &[(i32, &str)] = &[
+pub(crate) const REFRESH_INTERVAL_OPTIONS: &[(i32, &str)] = &[
     (0, "Never"),
     (15, "Every 15 minutes"),
     (30, "Every 30 minutes"),
@@ -504,7 +516,25 @@ fn run_in_background_row(settings: &gio::Settings, parent: &ViaductWindow) -> gt
     settings
         .bind(keys::RUN_IN_BACKGROUND, &switch, "active")
         .build();
+    let watch = watch_background_permission(settings, parent);
+    let settings_for_row = settings.clone();
+    let watch = std::cell::Cell::new(Some(watch));
+    row.connect_destroy(move |_| {
+        if let Some(id) = watch.take() {
+            settings_for_row.disconnect(id);
+        }
+    });
+    row
+}
 
+/// Ask the desktop for the background grant whenever `run-in-background`
+/// turns on, and turn it back off (with a toast on `parent`) if the
+/// desktop says no. The caller disconnects the returned handler when its
+/// control goes away, or each opening of Preferences would ask again.
+pub(crate) fn watch_background_permission(
+    settings: &gio::Settings,
+    parent: &ViaductWindow,
+) -> glib::SignalHandlerId {
     // Fire the portal request when the GSetting flips to true, regardless
     // of whether the change came from this switch or from elsewhere
     // (dconf-editor, another viaduct window). On denial we set the
@@ -554,16 +584,14 @@ fn run_in_background_row(settings: &gio::Settings, parent: &ViaductWindow) -> gt
                 ));
             }
         ),
-    );
-
-    row
+    )
 }
 
 /// Pick the closest discrete dropdown index for an arbitrary minute
 /// value. Values that don't exactly match a preset (e.g. someone set
 /// it to `45` via `dconf-editor`) snap to the nearest representable
 /// option so the dropdown still shows something coherent.
-fn refresh_interval_to_index(minutes: i32) -> u32 {
+pub(crate) fn refresh_interval_to_index(minutes: i32) -> u32 {
     if let Some(idx) = REFRESH_INTERVAL_OPTIONS
         .iter()
         .position(|(v, _)| *v == minutes)
@@ -579,7 +607,7 @@ fn refresh_interval_to_index(minutes: i32) -> u32 {
         .unwrap_or(0)
 }
 
-fn nick_to_index(nick: &str) -> u32 {
+pub(crate) fn nick_to_index(nick: &str) -> u32 {
     match nick {
         "force-light" => 1,
         "force-dark" => 2,
@@ -587,7 +615,7 @@ fn nick_to_index(nick: &str) -> u32 {
     }
 }
 
-fn index_to_nick(index: u32) -> &'static str {
+pub(crate) fn index_to_nick(index: u32) -> &'static str {
     match index {
         1 => "force-light",
         2 => "force-dark",

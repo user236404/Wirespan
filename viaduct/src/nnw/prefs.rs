@@ -14,7 +14,7 @@ use super::keys;
 use crate::ui::rows;
 
 /// `(nick, label)` pairs for the Style row.
-const APPEARANCES: &[(&str, &str)] = &[
+pub(crate) const APPEARANCES: &[(&str, &str)] = &[
     ("viaduct", "Viaduct"),
     (super::APPEARANCE_NNW, "NetNewsWire (macOS)"),
 ];
@@ -22,10 +22,12 @@ const APPEARANCES: &[(&str, &str)] = &[
 /// `(nick, label)` pairs for the window-buttons row.
 /// The "mac" nick predates the round style; it keeps its name so the
 /// setting carries over.
-const WINDOW_BUTTONS: &[(&str, &str)] = &[("mac", "Round, on the left"), ("desktop", "Desktop")];
+pub(crate) const WINDOW_BUTTONS: &[(&str, &str)] =
+    &[("mac", "Round, on the left"), ("desktop", "Desktop")];
 
 /// `(nick, label)` pairs for the thumbnails row, as NetNewsWire names them.
-const THUMBNAILS: &[(&str, &str)] = &[("none", "None"), ("small", "Small"), ("large", "Large")];
+pub(crate) const THUMBNAILS: &[(&str, &str)] =
+    &[("none", "None"), ("small", "Small"), ("large", "Large")];
 
 /// The Style row: Viaduct's own design or this one.
 pub fn appearance_row(settings: &gio::Settings) -> gtk::ListBoxRow {

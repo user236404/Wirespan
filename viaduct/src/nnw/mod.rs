@@ -60,6 +60,7 @@ pub mod motion;
 pub mod palette;
 pub mod prefs;
 pub mod row_text;
+pub mod settings;
 pub mod sheet;
 pub mod sidebar;
 pub mod statusbar;
