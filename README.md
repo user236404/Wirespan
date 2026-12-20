@@ -31,8 +31,8 @@ Modern feed readers tend to be Electron / browser-engine apps with sprawling mem
 | **Smart Feeds** | Today / All Unread / Starred: virtual feeds via SQLite + FTS5 queries. |
 | **Single-writer DB worker** | Every SQLite write funnels through a dedicated tokio task. The GTK thread never blocks on I/O. |
 | **Locked-down WebKit pane** | One `WebKitWebView` for article rendering. JS / WebGL / WebRTC / DevTools / LocalStorage / IndexedDB all OFF. Strict CSP routes images through a custom `viaduct-img://` URI scheme so the WebView gets zero direct internet access. |
-| **All 8 NetNewsWire themes** | Sepia, Appanoose, Biblioteca, Hyperlegible, NewsFax, Promenade, Tiqoe Dark, Verdana Revival, all bundled byte-for-byte via `include_str!`, plus an Adwaita reading-pane theme. |
-| **Owned Kanagawa design (v3.0.0)** | libadwaita dropped for a viaduct-owned stylesheet: flat, square, hard-bordered, in the Kanagawa Dragon (dark) / Lotus (light) palette, loaded above any system GTK theme. Since v3.8.0 the shared [vir-gtk](https://github.com/VirInvictus/vir-gtk) widget kit supplies the crate-tier base stylesheet and the row/alert widgets. |
+| **NetNewsWire's article themes** | Default, Sepia, Appanoose, Biblioteca, Hyperlegible, NewsFax, Promenade, Tiqoe Dark, Verdana Revival, Gray and Plum, all bundled byte-for-byte via `include_str!`, each in its own fonts, text size and spacing. |
+| **NetNewsWire's look** | The window is laid out and styled like NetNewsWire 7 on macOS: unified toolbar, source-list sidebar, NetNewsWire's timeline rows, menus and Settings window, in light and dark, loaded above any system GTK theme. The shared [vir-gtk](https://github.com/VirInvictus/vir-gtk) widget kit supplies the crate-tier base stylesheet. |
 | **Adaptive layout** | Nested `GtkPaned` panes with drag-to-resize; the sidebar auto-hides on narrow windows (`F9` toggles it). |
 | **Reader View** | Local readability extraction (no Mercury / external service), in-process and capped behind a 5 MB input limit; extracted HTML is held in memory for the session, not disk-cached. |
 | **Video thumbnails + in-pane playback** | YouTube + Vimeo detection in feed bodies. Thumbnails in the timeline; opt-in playback in a sandboxed dialog WebView (separate from the article pane's locked-down instance). |
@@ -52,7 +52,7 @@ Captures in dark mode, three-pane wide layout.
 </p>
 
 <p align="center">
-  <em>Three-pane wide layout on the v3.0 flat Kanagawa design</em>
+  <em>Three-pane wide layout</em>
 </p>
 
 <p align="center">
@@ -60,7 +60,7 @@ Captures in dark mode, three-pane wide layout.
 </p>
 
 <p align="center">
-  <em>Sepia reading-pane theme (the eight NetNewsWire article themes are unchanged in v3.0.0)</em>
+  <em>The Sepia reading-pane theme</em>
 </p>
 
 The AppStream metainfo (`data/io.github.virinvictus.Viaduct.appdata.xml`) also lists screenshots; those are the ones gnome-software / Flathub display on the install page, so keep both in sync when adding new captures.
