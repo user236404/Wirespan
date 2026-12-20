@@ -122,6 +122,15 @@ pub const TEXT_SIZE_CLASS: &str = "mediumText";
 /// 150 = 1.5): here it means the theme's own spacing.
 const DEFAULT_LINE_HEIGHT: f32 = 1.5;
 
+/// The article scrolls up under the toolbar strip that floats over it
+/// (`nnw/scroll_edge.rs`): the page starts below the strip, anchors and
+/// paging stop short of it, and the scroll bar runs below it. 53 px is
+/// `scroll_edge::INSET` (WebKit's zoom stays at 1).
+pub const TOOLBAR_INSET_CSS: &str = "
+html { padding-top: 53px !important; scroll-padding-top: 53px; }
+::-webkit-scrollbar-track:vertical { margin-top: 53px; }
+";
+
 /// CSS for `theme` that goes after its stylesheet: the font mapping, the
 /// theme's keyword fonts, then text size and line spacing scaled from the
 /// theme's own, written only when they differ from it. `font_scale` is
@@ -237,6 +246,12 @@ mod tests {
             let value = body_line_height(theme.stylesheet);
             assert!((1.2..=2.0).contains(&value), "{}: {value}", theme.id);
         }
+    }
+
+    #[test]
+    fn the_page_starts_below_the_toolbar_strip() {
+        let inset = format!("{}px", crate::nnw::scroll_edge::INSET);
+        assert_eq!(TOOLBAR_INSET_CSS.matches(&inset).count(), 3);
     }
 
     #[test]

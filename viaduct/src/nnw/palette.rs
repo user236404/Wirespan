@@ -82,6 +82,13 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
     // own white shows through.
     ("band-bg", "transparent", "#2a2928"),
     ("band-line", "transparent", "rgba(255, 255, 255, 0.035)"),
+    // Over what scrolls under a strip (nnw/scroll_edge.rs): the band's
+    // color at 80%, measured in dark mode; the pane's white in light.
+    (
+        "scroll-edge-tint",
+        "rgba(255, 255, 255, 0.8)",
+        "rgba(42, 41, 40, 0.8)",
+    ),
     // NetNewsWire's status bar: a light gradient from 0.97 to 0.95 white,
     // a flat 0.18 in dark mode (MainWindowStatusBarView.swift).
     ("status-top", "#f7f7f7", "#2e2e2e"),
@@ -267,6 +274,17 @@ pub fn custom_properties(dark: bool) -> String {
     css
 }
 
+/// The `--nnw-{name}` value in the light or dark state, for what draws
+/// in code rather than from the sheet.
+pub fn color(name: &str, dark: bool) -> Option<gtk::gdk::RGBA> {
+    PROPERTIES
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .and_then(|(_, light, dark_value)| {
+            gtk::gdk::RGBA::parse(if dark { *dark_value } else { *light }).ok()
+        })
+}
+
 /// Every `--nnw-*` name this module defines, for the sheet coverage test.
 #[cfg(test)]
 pub(crate) fn property_names() -> impl Iterator<Item = &'static str> {
@@ -315,6 +333,14 @@ mod tests {
         assert_eq!(palette(true).accent, "#5e9ef4");
         let star = PROPERTIES.iter().find(|(n, _, _)| *n == "star").unwrap();
         assert_eq!((star.1, star.2), ("#eba100", "#f9c634"));
+    }
+
+    #[test]
+    fn colors_parse_in_both_modes() {
+        let tint = color("scroll-edge-tint", true).unwrap();
+        assert!((tint.alpha() - 0.8).abs() < 1e-6);
+        assert!(color("scroll-edge-tint", false).is_some());
+        assert!(color("no-such-color", true).is_none());
     }
 
     #[test]

@@ -613,7 +613,7 @@ thread_local! {
 
 /// Whether the glass draws: the `glass` setting is on and the NetNewsWire
 /// appearance is in use.
-fn active() -> bool {
+pub fn active() -> bool {
     super::enabled()
         && crate::preferences::settings()
             .map(|s| s.boolean(keys::GLASS))
