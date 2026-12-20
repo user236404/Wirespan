@@ -20,7 +20,9 @@ const APPEARANCES: &[(&str, &str)] = &[
 ];
 
 /// `(nick, label)` pairs for the window-buttons row.
-const WINDOW_BUTTONS: &[(&str, &str)] = &[("mac", "Mac style"), ("desktop", "Desktop")];
+/// The "mac" nick predates the round style; it keeps its name so the
+/// setting carries over.
+const WINDOW_BUTTONS: &[(&str, &str)] = &[("mac", "Round, on the left"), ("desktop", "Desktop")];
 
 /// `(nick, label)` pairs for the thumbnails row, as NetNewsWire names them.
 const THUMBNAILS: &[(&str, &str)] = &[("none", "None"), ("small", "Small"), ("large", "Large")];
@@ -47,7 +49,7 @@ pub fn group(settings: &gio::Settings) -> rows::Group {
         settings,
         keys::WINDOW_BUTTONS,
         "Window buttons",
-        "Red, yellow and green circles on the left, or your desktop's own buttons.",
+        "Round close, minimize and maximize buttons on the left, or your desktop's own buttons.",
         WINDOW_BUTTONS,
     ));
     group.add(&switch_row(

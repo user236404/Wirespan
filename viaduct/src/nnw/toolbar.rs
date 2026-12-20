@@ -16,9 +16,9 @@
 //!
 //! The window buttons are GTK's own window controls at both ends of the
 //! window, so each does what the desktop does for it. The
-//! `window-buttons` setting picks their layout and look, live: Mac style
-//! (the default) puts red, yellow and green lights on the left; desktop
-//! style keeps the desktop's own layout.
+//! `window-buttons` setting picks their layout and look, live: round
+//! style (the default) puts close, minimize and maximize on the left as
+//! GTK 4's round buttons; desktop style keeps the desktop's own layout.
 //!
 //! Viaduct's own pane header bars are hidden, not rebuilt: the buttons
 //! whose state Viaduct drives (sync spinner, reader toggle, share menu,
@@ -218,8 +218,9 @@ pub(crate) fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
 const MAC_LAYOUT: &str = "close,minimize,maximize:";
 
 /// Apply the `window-buttons` setting now and whenever it changes:
-/// "mac" puts NetNewsWire's red, yellow and green lights on the left;
-/// "desktop" leaves both ends to the desktop's own layout and look.
+/// "mac" puts round close, minimize and maximize buttons on the left,
+/// where NetNewsWire's lights sit; "desktop" leaves both ends to the
+/// desktop's own layout and look.
 /// Either way they are GTK's window controls, so each button does
 /// exactly what the desktop does for it.
 pub(super) fn follow_window_buttons_setting(
@@ -238,9 +239,9 @@ pub(super) fn follow_window_buttons_setting(
             start.set_decoration_layout(layout);
             end.set_decoration_layout(layout);
             if mac {
-                start.add_css_class("nnw-traffic");
+                start.add_css_class("nnw-round");
             } else {
-                start.remove_css_class("nnw-traffic");
+                start.remove_css_class("nnw-round");
             }
         }
     };
@@ -812,7 +813,7 @@ mod tests {
         assert!(first::<gtk::HeaderBar>(sidebar.upcast_ref()).is_some());
     }
 
-    /// Mac style gives the start controls GTK's close, minimize and
+    /// Round style gives the start controls GTK's close, minimize and
     /// maximize buttons, in that order, and leaves the end empty.
     #[gtk::test]
     fn mac_layout_puts_every_button_at_the_start() {

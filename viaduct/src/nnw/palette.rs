@@ -183,40 +183,25 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
         "rgba(0, 0, 0, 0.16)",
         "rgba(0, 0, 0, 0.35)",
     ),
-    // Mac-style window buttons, measured from the reference screenshots:
-    // each light runs a shade paler toward the bottom, with a hairline
-    // rim (darker in light mode, lighter in dark); a window in the
-    // background shows them gray. The glyphs appear under the pointer.
-    ("traffic-close", "#f7736a", "#f25146"),
-    ("traffic-close-low", "#f98a82", "#f06a62"),
+    // Round window buttons, as GTK 4 draws them under GNOME: a circle of
+    // the glyph's color at about 10 % (15 % under the pointer, 28 %
+    // pressed).
+    ("window-button-glyph", "#2e2e2e", "#e6e6e6"),
     (
-        "traffic-close-rim",
-        "rgba(197, 0, 0, 0.35)",
-        "rgba(255, 255, 255, 0.12)",
+        "window-button",
+        "rgba(0, 0, 0, 0.08)",
+        "rgba(255, 255, 255, 0.10)",
     ),
-    ("traffic-minimize", "#fdc12f", "#fcba00"),
-    ("traffic-minimize-low", "#fcd053", "#fbc633"),
     (
-        "traffic-minimize-rim",
-        "rgba(159, 90, 0, 0.35)",
-        "rgba(255, 255, 255, 0.12)",
+        "window-button-hover",
+        "rgba(0, 0, 0, 0.13)",
+        "rgba(255, 255, 255, 0.15)",
     ),
-    ("traffic-zoom", "#79d050", "#00bd00"),
-    ("traffic-zoom-low", "#92db6e", "#3fc732"),
     (
-        "traffic-zoom-rim",
-        "rgba(0, 85, 0, 0.35)",
-        "rgba(255, 255, 255, 0.12)",
+        "window-button-pressed",
+        "rgba(0, 0, 0, 0.24)",
+        "rgba(255, 255, 255, 0.28)",
     ),
-    ("traffic-inactive", "#d1d1d1", "#4e4c4b"),
-    (
-        "traffic-inactive-rim",
-        "rgba(0, 0, 0, 0.10)",
-        "rgba(255, 255, 255, 0.06)",
-    ),
-    ("traffic-close-glyph", "#4d0000", "#4d0000"),
-    ("traffic-minimize-glyph", "#995700", "#995700"),
-    ("traffic-zoom-glyph", "#006500", "#006500"),
     // Accents.
     // Sheets and their controls, measured from NetNewsWire's Add Feed and
     // Add Folder sheets in dark mode (the light values are AppKit's

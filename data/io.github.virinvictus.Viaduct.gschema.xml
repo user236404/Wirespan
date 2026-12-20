@@ -287,8 +287,8 @@
       <default>"mac"</default>
       <summary>Window buttons in the NetNewsWire appearance</summary>
       <description>
-        "mac" draws the close, minimize and maximize buttons as red, yellow
-        and green circles on the left. "desktop" keeps the desktop's own
+        "mac" draws the close, minimize and maximize buttons on the left as
+        GTK 4's round buttons. "desktop" keeps the desktop's own
         button style and layout (gtk-decoration-layout). Either way they
         are GTK's own window controls, handled by the compositor.
       </description>
