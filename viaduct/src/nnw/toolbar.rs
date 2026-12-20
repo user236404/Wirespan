@@ -358,6 +358,7 @@ pub fn install(window: &ViaductWindow) {
     timeline_row.append(&timeline_group);
     replace_header(timeline.upcast_ref(), &timeline_handle);
     super::glass::underlay(&timeline_handle, super::glass::Surface::Band);
+    super::scroll_edge::install(&timeline_handle);
 
     // ---- Article strip.
     let (article_handle, article_row) = strip("nnw-article-toolbar");
@@ -432,6 +433,7 @@ pub fn install(window: &ViaductWindow) {
     follow_window_buttons_setting(&start_controls, &end_controls);
     replace_header(article_root, &article_handle);
     super::glass::underlay(&article_handle, super::glass::Surface::Band);
+    super::scroll_edge::install(&article_handle);
 
     // ---- State.
     let state = Rc::new(Toolbar {

@@ -105,6 +105,9 @@ pub fn present(parent: &ViaductWindow) {
         .default_height(320)
         .child(&content)
         .build();
+    // A header of GTK's own, as the other dialogs have, rather than the
+    // window manager's frame.
+    window.set_titlebar(Some(&gtk::HeaderBar::new()));
     crate::ui::close_on_escape(&window);
 
     let window_for_cancel = window.clone();

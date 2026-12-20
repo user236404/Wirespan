@@ -268,6 +268,13 @@ pub fn url_box(entry: &gtk::Entry) -> gtk::Widget {
 /// whose first entry stands for the account's top level. Only the text
 /// changes; the selected index means what it meant.
 pub fn folder_popup(drop_down: &gtk::DropDown, labels: &[&str]) {
+    style_popup(drop_down, labels, true);
+}
+
+/// Give `drop_down` an AppKit pop-up menu's list: the check before the
+/// chosen item, and (with `indent`) every item after the first indented
+/// one level under it.
+fn style_popup(drop_down: &gtk::DropDown, labels: &[&str], indent: bool) {
     let selected = drop_down.selected();
     drop_down.set_model(Some(&gtk::StringList::new(labels)));
     drop_down.set_selected(selected);
@@ -291,7 +298,7 @@ pub fn folder_popup(drop_down: &gtk::DropDown, labels: &[&str]) {
             .sync_create()
             .build();
     });
-    list.connect_bind(|_, item| {
+    list.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
         let (Some(row), Some(text)) = (
             item.child().and_downcast::<gtk::Box>(),
@@ -304,16 +311,16 @@ pub fn folder_popup(drop_down: &gtk::DropDown, labels: &[&str]) {
         };
         label.set_text(&text.string());
         // FolderTreeMenu indents each folder one level under its account.
-        label.set_margin_start(if item.position() == 0 { 0 } else { 14 });
+        label.set_margin_start(if indent && item.position() > 0 { 14 } else { 0 });
     });
     drop_down.set_list_factory(Some(&list));
 }
 
 /// A plain pop-up button for a fixed list (the Add Folder sheet's
-/// Account).
+/// Account, the Settings window's choices): no indentation.
 pub fn popup(labels: &[&str]) -> gtk::DropDown {
     let drop_down = gtk::DropDown::from_strings(labels);
-    folder_popup(&drop_down, labels);
+    style_popup(&drop_down, labels, false);
     drop_down
 }
 

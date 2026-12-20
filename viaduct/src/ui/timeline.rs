@@ -102,14 +102,23 @@ pub fn setup_timeline_list_view(
     feed_names: FeedNameMap,
     image_cache: Arc<ImageCache>,
 ) -> gtk::SingleSelection {
-    let selection_model = gtk::SingleSelection::new(Some(list_store.clone()));
+    let nnw = crate::nnw::layout_enabled();
+    // The NetNewsWire layout's timeline starts under a spacer header, so
+    // its model comes in one section (the positions are the store's).
+    let model: gtk::gio::ListModel = if nnw {
+        crate::nnw::scroll_edge::timeline_model(list_store)
+    } else {
+        list_store.clone().upcast()
+    };
+    let selection_model = gtk::SingleSelection::new(Some(model));
     selection_model.set_autoselect(false);
     selection_model.set_can_unselect(true);
     list_view.set_model(Some(&selection_model));
 
-    if crate::nnw::layout_enabled() {
+    if nnw {
         let factory = crate::nnw::timeline::factory(list_view, feed_names, image_cache);
         list_view.set_factory(Some(&factory));
+        crate::nnw::scroll_edge::inset_timeline(list_view, &selection_model);
         return selection_model;
     }
 

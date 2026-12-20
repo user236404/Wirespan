@@ -272,6 +272,17 @@ nnw-thumbnail.nnw-loaded { background-color: transparent; }
   padding: 0 8px;
 }
 .nnw-band { background-color: var(--nnw-band-bg); }
+/* The timeline and the article scroll up under their strips
+ * (nnw/scroll_edge.rs, which draws the blur and the tint): the timeline
+ * starts under a spacer header, its scroll bar below the strip. */
+.nnw-timeline listview > header {
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+  background: none;
+  border: none;
+}
+.nnw-timeline scrolledwindow > scrollbar.vertical { margin-top: 53px; }
 .nnw-timeline-toolbar { border-bottom: 1px solid var(--nnw-band-line); }
 .nnw-article-toolbar { border-bottom: 1px solid var(--nnw-toolbar-line); }
 .nnw-toolbar image {
@@ -312,7 +323,7 @@ nnw-thumbnail.nnw-loaded { background-color: transparent; }
 
 /* Round style (nnw/toolbar.rs sets the layout to close, minimize,
  * maximize on the left, where NetNewsWire's lights sit): GTK 4's own
- * window buttons as GNOME draws them, 24pt circles of the glyph's color
+ * window buttons as GNOME draws them, 20pt circles of the glyph's color
  * at a tenth, a little stronger under the pointer and pressed. They are
  * plain dots until the pointer comes over the group, when GTK's glyphs
  * fade in on all three, as the lights' glyphs do on a Mac. The first is
@@ -324,8 +335,8 @@ windowcontrols.nnw-round {
   border-spacing: 0;
 }
 windowcontrols.nnw-round > button {
-  min-width: 24px;
-  min-height: 24px;
+  min-width: 20px;
+  min-height: 20px;
   margin: 0 8px 0 0;
   padding: 0;
   border: none;
@@ -338,7 +349,7 @@ windowcontrols.nnw-round > button {
 }
 windowcontrols.nnw-round > button:last-child { margin-right: 0; }
 windowcontrols.nnw-round > button > image {
-  -gtk-icon-size: 16px;
+  -gtk-icon-size: 14px;
   margin: 0;
   padding: 0;
   opacity: 0;
@@ -842,6 +853,49 @@ window.nnw-dialog switch > slider {
 }
 window.nnw-dialog switch image { opacity: 0; }
 
+/* Checkboxes and radio buttons: AppKit's 14pt box with 3.5pt corners
+ * and the round radio, a raised face when off and the accent when on,
+ * with a white check or dot. The title sits 6pt after the box. */
+window.nnw-dialog checkbutton {
+  padding: 0;
+  min-height: 0;
+  border-spacing: 6px;
+}
+window.nnw-dialog checkbutton > label { color: var(--nnw-label); }
+window.nnw-dialog checkbutton > check,
+window.nnw-dialog checkbutton > radio {
+  min-width: 14px;
+  min-height: 14px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background-color: var(--nnw-control-bg);
+  background-image: none;
+  box-shadow: inset 0 0 0 1px var(--nnw-field-border),
+              0 0.5px 1px var(--nnw-control-shadow);
+  color: transparent;
+  -gtk-icon-size: 10px;
+}
+window.nnw-dialog checkbutton > check { border-radius: 3.5px; }
+window.nnw-dialog checkbutton > radio {
+  border-radius: 999px;
+  -gtk-icon-source: none;
+}
+window.nnw-dialog checkbutton > check:checked {
+  background-color: var(--nnw-accent);
+  box-shadow: none;
+  color: var(--nnw-on-selection);
+  -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+}
+window.nnw-dialog checkbutton > radio:checked {
+  background-color: var(--nnw-accent);
+  background-image: radial-gradient(circle, #ffffff 0, #ffffff 2.5px, transparent 3px);
+  box-shadow: none;
+}
+window.nnw-dialog checkbutton:disabled > check,
+window.nnw-dialog checkbutton:disabled > radio,
+window.nnw-dialog checkbutton:disabled > label { opacity: 0.45; }
+
 /* Pop-up lists keep the check on the left, so it goes in the row
  * (sheet.rs); GTK's own check after the name is hidden. */
 dropdown.nnw-popup > popover listview > row > box > image:not(.nnw-popup-check) { opacity: 0; }
@@ -971,8 +1025,8 @@ window.nnw-dialog.nnw-glass-window.csd {
 /* Its window buttons, which the dialogs' push-button rules would
  * otherwise square off and color. */
 window.nnw-dialog windowcontrols.nnw-round > button {
-  min-width: 24px;
-  min-height: 24px;
+  min-width: 20px;
+  min-height: 20px;
   padding: 0;
   border: none;
   border-radius: 999px;
@@ -993,4 +1047,122 @@ window.nnw-dialog windowcontrols.nnw-round > button:active {
 .nnw-video-well {
   border-radius: 8px;
   background-color: #000000;
+}
+
+/* ---- Settings window (nnw/settings.rs) -------------------------------- */
+
+/* NetNewsWire's Settings on Tahoe: the pane's name as the title, a row
+ * of tabs under it (a glyph over an 11pt name, the chosen one on a
+ * rounded fill with its glyph in the accent), and the pane on the
+ * window's glass below. */
+window.nnw-settings .nnw-glass-bar { min-height: 30px; }
+.nnw-settings-tabs { padding: 0 12px 6px 12px; }
+window.nnw-dialog button.nnw-settings-tab {
+  min-width: 66px;
+  min-height: 0;
+  padding: 5px 8px 4px 8px;
+  border-radius: 8px;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--nnw-label-secondary);
+  transition: background-color 150ms ease-out;
+}
+window.nnw-dialog button.nnw-settings-tab label {
+  font-size: 11px;
+  color: var(--nnw-label);
+}
+window.nnw-dialog button.nnw-settings-tab:hover { background-color: var(--nnw-glass-hover); }
+window.nnw-dialog button.nnw-settings-tab:checked,
+window.nnw-dialog button.nnw-settings-tab:active {
+  background-color: var(--nnw-glass-pressed);
+  color: var(--nnw-accent);
+}
+
+/* Labels end in a colon, right-aligned against the controls; help text
+ * is 11pt secondary under its control. */
+.nnw-settings-label { color: var(--nnw-label); }
+.nnw-settings-help {
+  font-size: 11px;
+  color: var(--nnw-label-secondary);
+}
+
+/* ---- Framed dialogs (nnw/dialogs.rs) ----------------------------------- */
+
+/* The windows framed like Settings: the title bar's other buttons on the
+ * glass at the right, Cancel and the default button at the bottom right
+ * (AppKit's 20pt from the edges). */
+.nnw-glass-tools { margin-right: 4px; }
+window.nnw-dialog .nnw-glass-tools button,
+window.nnw-dialog .nnw-glass-tools button.flat {
+  min-height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background-color: var(--nnw-control-bg);
+  box-shadow: 0 0.5px 1.5px var(--nnw-control-shadow);
+}
+window.nnw-dialog .nnw-glass-tools button:hover { background-color: var(--nnw-control-hover); }
+window.nnw-dialog .nnw-glass-tools button:checked,
+window.nnw-dialog .nnw-glass-tools button:active { background-color: var(--nnw-control-pressed); }
+
+/* A search bar (Keyboard Shortcuts) sits on the glass, with no band. */
+window.nnw-dialog searchbar > revealer > box {
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+/* A stack switcher (About and Credits, the shortcut pages) is AppKit's
+ * segmented control: one gray capsule, the chosen segment raised. */
+window.nnw-dialog stackswitcher {
+  padding: 2px;
+  border-radius: 7px;
+  background-color: var(--nnw-control-disabled);
+}
+window.nnw-dialog stackswitcher > button {
+  min-height: 22px;
+  min-width: 56px;
+  padding: 0 10px;
+  border-radius: 5px;
+  background-color: transparent;
+  box-shadow: none;
+}
+/* GTK's theme gives the labels negative margins to undo its padding. */
+window.nnw-dialog stackswitcher > button > label {
+  margin: 0;
+  padding: 0;
+}
+window.nnw-dialog stackswitcher > button:hover { background-color: var(--nnw-control-hover); }
+window.nnw-dialog stackswitcher > button:checked {
+  background-color: var(--nnw-control-bg);
+  box-shadow: 0 0.5px 1.5px var(--nnw-control-shadow);
+}
+.nnw-framed-footer { margin: 0 24px 20px 24px; }
+
+/* Lists of rows are Tahoe's grouped forms: a lighter rounded panel on
+ * the glass, rows 36pt with hairlines between, 13pt titles and 11pt
+ * secondary subtitles; a group's heading is 13pt semibold. */
+window.nnw-dialog list.boxed-list {
+  background-color: var(--nnw-group-bg);
+  border: none;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--nnw-separator);
+}
+window.nnw-dialog list.boxed-list > row {
+  min-height: 36px;
+  background: none;
+  border-bottom: 1px solid var(--nnw-separator);
+}
+window.nnw-dialog list.boxed-list > row:last-child { border-bottom: none; }
+window.nnw-dialog list.boxed-list > row:hover { background: none; }
+window.nnw-dialog list.boxed-list > row label { color: var(--nnw-label); }
+window.nnw-dialog label.heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nnw-label);
+}
+window.nnw-dialog label.caption { font-size: 11px; }
+window.nnw-dialog label.dim-label,
+window.nnw-dialog list.boxed-list > row label.dim-label {
+  color: var(--nnw-label-secondary);
+  opacity: 1;
 }

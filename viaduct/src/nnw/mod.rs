@@ -47,6 +47,7 @@
 //! `ui/sidebar_view.rs::display_name_for_feed`, made `pub(crate)` for
 //! the window title.
 
+pub mod arrows;
 pub mod article;
 pub mod context_menu;
 pub mod dialogs;
@@ -60,6 +61,8 @@ pub mod motion;
 pub mod palette;
 pub mod prefs;
 pub mod row_text;
+pub mod scroll_edge;
+pub mod settings;
 pub mod sheet;
 pub mod sidebar;
 pub mod statusbar;
@@ -170,6 +173,7 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
     empty_states(window);
     clear_article_with_sidebar(window);
     dialogs::install();
+    arrows::install(window);
     for list in [
         imp.timeline_view.get().list_view(),
         imp.sidebar_view.get().list_view(),

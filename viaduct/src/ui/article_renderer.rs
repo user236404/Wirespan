@@ -1840,7 +1840,8 @@ pub fn render_themed(
     // other appearances set one line spacing for every theme.
     let (theme_extra, line_height_css) = if nnw {
         (
-            crate::nnw::article::theme_css(&theme, font_scale, line_height),
+            crate::nnw::article::theme_css(&theme, font_scale, line_height)
+                + crate::nnw::article::TOOLBAR_INSET_CSS,
             "",
         )
     } else {

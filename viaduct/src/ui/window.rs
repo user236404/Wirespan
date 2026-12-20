@@ -1131,7 +1131,7 @@ impl ViaductWindow {
             None,
         );
         // Same focus hand-off as advance_unread, so Space pages the article.
-        self.act_focus_article();
+        self.hand_focus_to_article();
     }
 
     /// Move the timeline selection to the next (or previous) unread row.
@@ -1209,7 +1209,7 @@ impl ViaductWindow {
                 // repopulated the timeline. Safe because the nav keys are
                 // captured on the WebView too, so j/k/n/Down/Up still work
                 // from there.
-                self.act_focus_article();
+                self.hand_focus_to_article();
                 return true;
             }
             i += step;
@@ -2405,7 +2405,48 @@ impl ViaductWindow {
     /// this too, so `j`/`k`/`n` land here automatically; the explicit action
     /// covers articles opened by mouse click.
     pub(crate) fn act_focus_article(&self) {
+        crate::nnw::arrows::end_hand_off(self);
         self.imp().article_pane.get().focus_article();
+    }
+
+    /// Give the article the focus on the way through the timeline, so
+    /// Space pages it. In the NetNewsWire layout Up and Down still move
+    /// the timeline's selection from there (`nnw::arrows`).
+    fn hand_focus_to_article(&self) {
+        crate::nnw::arrows::begin_hand_off();
+        self.imp().article_pane.get().focus_article();
+    }
+
+    /// Whether the focus is in the article's web view.
+    pub(crate) fn article_has_focus(&self) -> bool {
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(self) else {
+            return false;
+        };
+        self.imp()
+            .article_pane
+            .get()
+            .web_view()
+            .is_some_and(|web_view| {
+                focus == *web_view.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&web_view)
+            })
+    }
+
+    /// Whether Up and Down belong to the focused pane rather than the
+    /// timeline: in the NetNewsWire layout, they move the sidebar's
+    /// selection while it has the focus and scroll the article while it
+    /// has it, unless moving through the timeline handed it the focus
+    /// (`nnw::arrows`).
+    pub(crate) fn arrows_stay_in_pane(&self) -> bool {
+        if !crate::nnw::layout_enabled() {
+            return false;
+        }
+        let Some(focus) = gtk::prelude::GtkWindowExt::focus(self) else {
+            return false;
+        };
+        let sidebar = self.imp().sidebar_view.get().list_view();
+        let in_sidebar =
+            focus == *sidebar.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&sidebar);
+        in_sidebar || (self.article_has_focus() && !crate::nnw::arrows::handed_off())
     }
 
     /// Show or hide the sidebar pane (F9). Phase 20c: a plain
@@ -2965,7 +3006,7 @@ impl ViaductWindow {
             .timeline_view
             .get()
             .list_view()
-            .add_controller(Self::build_nav_capture_controller());
+            .add_controller(Self::build_nav_capture_controller(false));
 
         // `ArticlePaneView::bootstrap` builds the WebView and runs before
         // `wire_models`, so this resolves. Warn rather than skip quietly if
@@ -2973,7 +3014,7 @@ impl ViaductWindow {
         // whenever the article body has focus, which is easy to misread as
         // a WebKit quirk.
         match self.imp().article_pane.get().web_view() {
-            Some(web_view) => web_view.add_controller(Self::build_nav_capture_controller()),
+            Some(web_view) => web_view.add_controller(Self::build_nav_capture_controller(true)),
             None => tracing::warn!(
                 "article WebView missing when installing nav shortcuts; \
                  keyboard navigation will not work from the article pane"
@@ -2981,9 +3022,13 @@ impl ViaductWindow {
         }
     }
 
-    fn build_nav_capture_controller() -> gtk::ShortcutController {
+    /// `for_article`: the controller is the article's. In the NetNewsWire
+    /// layout Up and Down scroll the article there, as in NetNewsWire, so
+    /// they are left out (j and k still move the timeline).
+    fn build_nav_capture_controller(for_article: bool) -> gtk::ShortcutController {
         let controller = gtk::ShortcutController::new();
         controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let arrows_scroll = for_article && crate::nnw::layout_enabled();
 
         const NAV_BINDINGS: &[(&str, &str)] = &[
             ("Down", "win.select-next"),
@@ -3007,6 +3052,9 @@ impl ViaductWindow {
         ];
 
         for (trigger_str, action_name) in NAV_BINDINGS {
+            if arrows_scroll && matches!(*trigger_str, "Down" | "Up") {
+                continue;
+            }
             let Some(trigger) = gtk::ShortcutTrigger::parse_string(trigger_str) else {
                 tracing::warn!(trigger = %trigger_str, "failed to parse capture shortcut trigger");
                 continue;

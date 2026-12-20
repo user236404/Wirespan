@@ -57,6 +57,14 @@ pub const FOLDER: &str = "nnw-folder-simple-symbolic";
 pub const CHEVRON_RIGHT: &str = "nnw-caret-right-symbolic";
 /// `minus`: the theme menu's steppers.
 pub const WINDOW_MINIMIZE: &str = "nnw-minus-symbolic";
+/// `gearshape` (Settings: General)
+pub const SETTINGS_GENERAL: &str = "nnw-gear-symbolic";
+/// NetNewsWire's own Appearance glyph (Settings: Appearance)
+pub const SETTINGS_APPEARANCE: &str = "nnw-palette-symbolic";
+/// `list.bullet.rectangle` (Settings: Timeline)
+pub const SETTINGS_TIMELINE: &str = "nnw-list-bullets-symbolic";
+/// `gearshape.2` (Settings: Advanced)
+pub const SETTINGS_ADVANCED: &str = "nnw-sliders-horizontal-symbolic";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
@@ -82,6 +90,10 @@ pub(crate) const ALL: &[&str] = &[
     FOLDER,
     CHEVRON_RIGHT,
     WINDOW_MINIMIZE,
+    SETTINGS_GENERAL,
+    SETTINGS_APPEARANCE,
+    SETTINGS_TIMELINE,
+    SETTINGS_ADVANCED,
 ];
 
 #[cfg(test)]

@@ -192,6 +192,10 @@ pub fn smooth_keyboard_scrolling(window: &impl IsA<gtk::Window>, scroller: &gtk:
     let adjustment = scroller.vadjustment();
     let state = Rc::new(ScrollState::default());
     state.last.set(adjustment.value());
+    SCROLLERS.with_borrow_mut(|scrollers| {
+        scrollers.retain(|(s, _)| s.upgrade().is_some());
+        scrollers.push((scroller.downgrade(), state.clone()));
+    });
 
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -283,6 +287,39 @@ pub fn smooth_keyboard_scrolling(window: &impl IsA<gtk::Window>, scroller: &gtk:
         };
         animate(&scroller, DURATION, step, done);
     });
+}
+
+thread_local! {
+    /// The scrollers [`smooth_keyboard_scrolling`] eases, with their state.
+    static SCROLLERS: RefCell<Vec<(glib::WeakRef<gtk::ScrolledWindow>, Rc<ScrollState>)>> =
+        RefCell::default();
+}
+
+fn scroll_state(scroller: &gtk::ScrolledWindow) -> Option<Rc<ScrollState>> {
+    SCROLLERS.with_borrow(|scrollers| {
+        scrollers
+            .iter()
+            .find(|(s, _)| s.upgrade().as_ref() == Some(scroller))
+            .map(|(_, state)| state.clone())
+    })
+}
+
+/// Where `scroller` is headed: the end of the keyboard scroll it is
+/// easing through, or where it is.
+pub fn scroll_target(scroller: &gtk::ScrolledWindow) -> f64 {
+    scroll_state(scroller)
+        .and_then(|state| state.target.get())
+        .unwrap_or_else(|| scroller.vadjustment().value())
+}
+
+/// Scroll `scroller` to `value` as a selection key scrolls it: eased from
+/// where it shows now (from where an easing in progress has got to), or
+/// at once with reduced motion.
+pub fn ease_to(scroller: &gtk::ScrolledWindow, value: f64) {
+    if let Some(state) = scroll_state(scroller) {
+        state.key_at.set(Some(Instant::now()));
+    }
+    scroller.vadjustment().set_value(value);
 }
 
 #[derive(Default)]

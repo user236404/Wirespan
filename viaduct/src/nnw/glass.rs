@@ -45,6 +45,9 @@
 //! a few levels, and a faint grain (one level either way) keeps the top
 //! light's gradient from banding and gives the surface its texture.
 //!
+//! A fullscreen window has nothing of the desktop behind it, so the
+//! glass shows no light there, as in a macOS full-screen space.
+//!
 //! The `glass` setting turns it off, live, and `glass-wallpaper` names a
 //! picture to use instead of the desktop's.
 
@@ -610,7 +613,7 @@ thread_local! {
 
 /// Whether the glass draws: the `glass` setting is on and the NetNewsWire
 /// appearance is in use.
-fn active() -> bool {
+pub fn active() -> bool {
     super::enabled()
         && crate::preferences::settings()
             .map(|s| s.boolean(keys::GLASS))
@@ -825,6 +828,9 @@ mod imp {
         /// Where the layer was in its window when last drawn: what it
         /// draws depends on it.
         pub drawn_at: Cell<Option<(f32, f32)>>,
+        /// Its window, and the handler that redraws it when the window
+        /// goes fullscreen or comes back.
+        pub watched: RefCell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>,
     }
 
     #[glib::object_subclass]
@@ -858,6 +864,30 @@ mod imp {
             self.draw(snapshot);
         }
 
+        fn root(&self) {
+            self.parent_root();
+            let obj = self.obj();
+            let Some(window) = obj.root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            let layer = obj.downgrade();
+            let handler = window.connect_fullscreened_notify(move |_| {
+                if let Some(layer) = layer.upgrade() {
+                    layer.queue_draw();
+                }
+            });
+            self.watched.replace(Some((window.downgrade(), handler)));
+        }
+
+        fn unroot(&self) {
+            if let Some((window, handler)) = self.watched.take()
+                && let Some(window) = window.upgrade()
+            {
+                window.disconnect(handler);
+            }
+            self.parent_unroot();
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
             // GTK keeps a moved widget's drawing, but the glass shows the
@@ -886,6 +916,11 @@ mod imp {
             let Some(window) = obj.root().and_downcast::<gtk::Window>() else {
                 return;
             };
+            // Fullscreen, nothing of the desktop is behind the window, as
+            // in a macOS full-screen space: no light comes through.
+            if window.is_fullscreen() {
+                return;
+            }
             let Some(origin) = obj.compute_point(&window, &graphene::Point::zero()) else {
                 return;
             };
@@ -904,11 +939,10 @@ mod imp {
             }
             let geometry = monitor.geometry();
             let screen = (geometry.width() as f32, geometry.height() as f32);
-            let maximized = window.is_maximized() || window.is_fullscreen();
             let corner = window_corner(
                 screen,
                 (window.width() as f32, window.height() as f32),
-                maximized,
+                window.is_maximized(),
             );
             // The wallpaper, in this widget's coordinates.
             let [x, y, w, h] = wallpaper_rect(layers.size, layers.fit, screen);
@@ -1065,17 +1099,25 @@ fn keep_copy(original: PathBuf, settings: gio::Settings) {
 /// The Preferences row for the glass's picture: the desktop's wallpaper,
 /// or one chosen here.
 pub fn wallpaper_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let choose = gtk::Button::with_label("Choose…");
-    let reset = gtk::Button::with_label("Use Desktop's");
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    buttons.append(&reset);
-    buttons.append(&choose);
     let (row, subtitle) =
         crate::ui::rows::action_row("Glass picture", None, Some(buttons.upcast_ref()));
+    wallpaper_picker(settings, &buttons, &subtitle);
+    row
+}
+
+/// The glass picture's controls: "Use Desktop's" (while a chosen picture
+/// is in use) and "Choose…", added to `buttons`, with `status` kept
+/// saying which picture the glass shows.
+pub fn wallpaper_picker(settings: &gio::Settings, buttons: &gtk::Box, status: &gtk::Label) {
+    let choose = gtk::Button::with_label("Choose…");
+    let reset = gtk::Button::with_label("Use Desktop's");
+    buttons.append(&reset);
+    buttons.append(&choose);
 
     let sync = {
         let reset = reset.downgrade();
-        let subtitle = subtitle.downgrade();
+        let subtitle = status.downgrade();
         move |settings: &gio::Settings| {
             let (Some(reset), Some(subtitle)) = (reset.upgrade(), subtitle.upgrade()) else {
                 return;
@@ -1124,7 +1166,6 @@ pub fn wallpaper_row(settings: &gio::Settings) -> gtk::ListBoxRow {
             }
         });
     }
-    row
 }
 
 /// The window's light rim, drawn over everything (`.nnw-rim`).
@@ -1153,34 +1194,45 @@ pub fn frame_video(dialog: &gtk::Window, player: &impl IsA<gtk::Widget>) {
     well.set_overflow(gtk::Overflow::Hidden);
     well.append(player);
 
-    let start = super::toolbar::window_controls(gtk::PackType::Start);
-    let end = super::toolbar::window_controls(gtk::PackType::End);
-    super::toolbar::follow_window_buttons_setting(&start, &end);
     let title = gtk::Label::new(dialog.title().as_deref());
-    title.add_css_class("nnw-glass-title");
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let bar = gtk::CenterBox::new();
-    bar.add_css_class("nnw-glass-bar");
-    bar.set_start_widget(Some(&start));
-    bar.set_center_widget(Some(&title));
-    bar.set_end_widget(Some(&end));
     let handle = gtk::WindowHandle::new();
-    handle.set_child(Some(&bar));
+    handle.set_child(Some(&glass_bar(&title)));
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.add_css_class("nnw-video-frame");
     content.append(&handle);
     content.append(&well);
+    glass_window(dialog, &content);
+}
 
+/// The bar across the top of a glass window: its buttons, as the
+/// `window-buttons` setting places them, either side of `title`.
+pub fn glass_bar(title: &gtk::Label) -> gtk::CenterBox {
+    let start = super::toolbar::window_controls(gtk::PackType::Start);
+    let end = super::toolbar::window_controls(gtk::PackType::End);
+    super::toolbar::follow_window_buttons_setting(&start, &end);
+    title.add_css_class("nnw-glass-title");
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    let bar = gtk::CenterBox::new();
+    bar.add_css_class("nnw-glass-bar");
+    bar.set_start_widget(Some(&start));
+    bar.set_center_widget(Some(title));
+    bar.set_end_widget(Some(&end));
+    bar
+}
+
+/// Make `content` the whole of `window`, on a sheet of the sidebar's
+/// glass with the light rim over it, and no title bar of GTK's.
+pub fn glass_window(window: &gtk::Window, content: &impl IsA<gtk::Widget>) {
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&GlassLayer::new(Surface::Frame)));
-    overlay.add_overlay(&content);
-    overlay.set_measure_overlay(&content, true);
+    overlay.add_overlay(content);
+    overlay.set_measure_overlay(content, true);
     overlay.add_overlay(&rim());
 
-    dialog.add_css_class("nnw-glass-window");
-    dialog.set_titlebar(Some(&super::sheet::no_titlebar()));
-    dialog.set_child(Some(&overlay));
+    window.add_css_class("nnw-glass-window");
+    window.set_titlebar(Some(&super::sheet::no_titlebar()));
+    window.set_child(Some(&overlay));
 }
 
 #[cfg(test)]
