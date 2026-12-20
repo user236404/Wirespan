@@ -97,14 +97,14 @@ const DARK: Look = Look {
 
 /// A premultiplied RGBA image, row by row.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Image {
-    width: usize,
-    height: usize,
-    pixels: Vec<[f32; 4]>,
+pub(super) struct Image {
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) pixels: Vec<[f32; 4]>,
 }
 
 impl Image {
-    fn new(width: usize, height: usize) -> Self {
+    pub(super) fn new(width: usize, height: usize) -> Self {
         Self {
             width,
             height,
@@ -135,7 +135,7 @@ pub struct Geometry {
 
 /// A normalized Gaussian kernel of standard deviation `sigma`, three
 /// sigmas each way.
-fn kernel(sigma: f32) -> Vec<f32> {
+pub(super) fn kernel(sigma: f32) -> Vec<f32> {
     let radius = (3.0 * sigma).ceil().max(1.0) as isize;
     let weights: Vec<f32> = (-radius..=radius)
         .map(|k| (-((k * k) as f32) / (2.0 * sigma * sigma)).exp())
@@ -154,7 +154,7 @@ fn fade(d: f32, width: f32) -> f32 {
 /// The color to draw over `base`, as premultiplied RGBA, that turns it
 /// into `base + delta`. It uses the least opacity that can, so a sidebar
 /// color a little off `base` is changed as little as possible.
-fn overlay(base: [f32; 3], delta: [f32; 3]) -> [f32; 4] {
+pub(super) fn overlay(base: [f32; 3], delta: [f32; 3]) -> [f32; 4] {
     let mut alpha: f32 = 0.0;
     for i in 0..3 {
         let room = if delta[i] > 0.0 {
@@ -242,7 +242,7 @@ fn layer(capture: &Image, geometry: Geometry, look: Look) -> Image {
 }
 
 /// `image` as a texture.
-fn texture(image: &Image) -> gdk::Texture {
+pub(super) fn texture(image: &Image) -> gdk::Texture {
     let mut bytes = Vec::with_capacity(image.pixels.len() * 16);
     for pixel in &image.pixels {
         for channel in pixel {

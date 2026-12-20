@@ -32,6 +32,9 @@
 //!   `ui/article_renderer.rs::THEMES` with a `default` schema nick, which
 //!   `ui/preferences_dialog.rs` maps like the others).
 //!
+//! * `ui/article_pane_view.rs::present_video_dialog` →
+//!   [`glass::frame_video`] (the video window's glass frame).
+//!
 //! * `ui/article_renderer.rs::render_themed` → [`article::theme_css`]
 //!   and `lookup_bundled_font` → [`article::font`]: each article theme in
 //!   its own fonts, text size and line spacing, as on a Mac.
@@ -47,6 +50,7 @@
 pub mod article;
 pub mod dialogs;
 pub mod favicons;
+pub mod glass;
 pub mod glow;
 pub mod icon_view;
 pub mod icons;
@@ -73,6 +77,8 @@ pub mod keys {
     pub const WINDOW_BUTTONS: &str = "window-buttons";
     pub const SIDEBAR_GLOW: &str = "sidebar-glow";
     pub const TIMELINE_THUMBNAILS: &str = "timeline-thumbnails";
+    pub const GLASS: &str = "glass";
+    pub const GLASS_WALLPAPER: &str = "glass-wallpaper";
 }
 
 /// The `appearance` nick that selects this look.
@@ -153,6 +159,8 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
         &imp.sidebar_view.get(),
         &imp.timeline_view.get().list_view(),
     );
+    // After the glow, so the glass goes under it.
+    glass::install(window);
     timeline::follow_reading_focus(
         window,
         &imp.timeline_view.get().list_view(),

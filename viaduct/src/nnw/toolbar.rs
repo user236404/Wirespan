@@ -5,8 +5,10 @@
 //! NetNewsWire's unified toolbar on macOS 26 (`MainWindowController`'s
 //! toolbar items), one strip per pane:
 //!
-//! * sidebar: window controls, the sidebar toggle, then Refresh and the
-//!   New Feed menu as round glass buttons at the sidebar's edge;
+//! * the window's top left corner: window controls and the sidebar
+//!   toggle, which stay put while the sidebar shows, hides or slides;
+//! * sidebar: Refresh and the New Feed menu as round glass buttons at
+//!   the sidebar's edge;
 //! * timeline: the window title ("Feed name", "N unread" under it) and a
 //!   capsule with Mark All as Read and the read-articles filter;
 //! * article: a capsule with Mark Read, Star, Next Unread, Reader View,
@@ -14,9 +16,9 @@
 //!
 //! The window buttons are GTK's own window controls at both ends of the
 //! window, so each does what the desktop does for it. The
-//! `window-buttons` setting picks their layout and look, live: Mac style
-//! (the default) puts red, yellow and green lights on the left; desktop
-//! style keeps the desktop's own layout.
+//! `window-buttons` setting picks their layout and look, live: round
+//! style (the default) puts close, minimize and maximize on the left as
+//! GTK 4's round buttons; desktop style keeps the desktop's own layout.
 //!
 //! Viaduct's own pane header bars are hidden, not rebuilt: the buttons
 //! whose state Viaduct drives (sync spinner, reader toggle, share menu,
@@ -216,11 +218,15 @@ pub(crate) fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
 const MAC_LAYOUT: &str = "close,minimize,maximize:";
 
 /// Apply the `window-buttons` setting now and whenever it changes:
-/// "mac" puts NetNewsWire's red, yellow and green lights on the left;
-/// "desktop" leaves both ends to the desktop's own layout and look.
+/// "mac" puts round close, minimize and maximize buttons on the left,
+/// where NetNewsWire's lights sit; "desktop" leaves both ends to the
+/// desktop's own layout and look.
 /// Either way they are GTK's window controls, so each button does
 /// exactly what the desktop does for it.
-fn follow_window_buttons_setting(start: &gtk::WindowControls, end: &gtk::WindowControls) {
+pub(super) fn follow_window_buttons_setting(
+    start: &gtk::WindowControls,
+    end: &gtk::WindowControls,
+) {
     let apply = {
         let start = start.downgrade();
         let end = end.downgrade();
@@ -233,9 +239,9 @@ fn follow_window_buttons_setting(start: &gtk::WindowControls, end: &gtk::WindowC
             start.set_decoration_layout(layout);
             end.set_decoration_layout(layout);
             if mac {
-                start.add_css_class("nnw-traffic");
+                start.add_css_class("nnw-round");
             } else {
-                start.remove_css_class("nnw-traffic");
+                start.remove_css_class("nnw-round");
             }
         }
     };
@@ -270,9 +276,11 @@ pub fn install(window: &ViaductWindow) {
     let timeline = imp.timeline_view.get();
     let article = imp.article_pane.get();
 
-    // ---- Leading group: window controls and the sidebar toggle. It
-    // sits over the sidebar, and moves to the timeline when the sidebar
-    // is hidden (as the toggle does on macOS).
+    // ---- Leading group: window controls and the sidebar toggle. As on
+    // macOS they stay put in the window's top left corner whether the
+    // sidebar is shown, hidden or sliding: they float over the panes in
+    // a strip of their own, and the sidebar and timeline strips each
+    // keep a gap under them (see `follow_sidebar`).
     let leading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     leading.add_css_class("nnw-leading");
     let start_controls = window_controls(gtk::PackType::Start);
@@ -280,11 +288,20 @@ pub fn install(window: &ViaductWindow) {
     let toggle = glass_button(icons::TOGGLE_SIDEBAR, "Hide Sidebar", "win.toggle-sidebar");
     toggle.add_css_class("nnw-sidebar-toggle");
     leading.append(&toggle);
+    let (leading_handle, leading_row) = strip("nnw-leading-toolbar");
+    leading_row.append(&leading);
+    leading_handle.set_halign(gtk::Align::Start);
+    leading_handle.set_valign(gtk::Align::Start);
+    imp.toast_overlay.get().add_overlay(&leading_handle);
 
     // ---- Sidebar strip.
     let (sidebar_handle, sidebar_row) = strip("nnw-sidebar-toolbar");
+    // The gap under the leading group, always as wide as it.
     let sidebar_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     sidebar_row.append(&sidebar_slot);
+    let leading_width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+    leading_width.add_widget(&leading);
+    leading_width.add_widget(&sidebar_slot);
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     sidebar_row.append(&spacer);
@@ -300,11 +317,14 @@ pub fn install(window: &ViaductWindow) {
         icon.set_pixel_size(-1);
     }
     sidebar_row.append(&sync);
-    sidebar_row.append(&add_menu_button());
+    let add = add_menu_button();
+    sidebar_row.append(&add);
     let sidebar_header = replace_header(sidebar.upcast_ref(), &sidebar_handle);
 
     // ---- Timeline strip.
     let (timeline_handle, timeline_row) = strip("nnw-timeline-toolbar");
+    // The gap under whatever part of the leading group the sidebar no
+    // longer covers: none with the sidebar shown, all of it hidden.
     let timeline_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     timeline_row.append(&timeline_slot);
     let titles = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -337,6 +357,7 @@ pub fn install(window: &ViaductWindow) {
     timeline_group.append(&filter);
     timeline_row.append(&timeline_group);
     replace_header(timeline.upcast_ref(), &timeline_handle);
+    super::glass::underlay(&timeline_handle, super::glass::Surface::Band);
 
     // ---- Article strip.
     let (article_handle, article_row) = strip("nnw-article-toolbar");
@@ -410,6 +431,7 @@ pub fn install(window: &ViaductWindow) {
     article_row.append(&end_controls);
     follow_window_buttons_setting(&start_controls, &end_controls);
     replace_header(article_root, &article_handle);
+    super::glass::underlay(&article_handle, super::glass::Surface::Band);
 
     // ---- State.
     let state = Rc::new(Toolbar {
@@ -424,39 +446,15 @@ pub fn install(window: &ViaductWindow) {
         node_handler: RefCell::default(),
     });
 
-    // The leading group follows the sidebar.
-    let place = {
-        let leading = leading.clone();
-        let toggle = toggle.clone();
-        move |sidebar_visible: bool| {
-            let target = if sidebar_visible {
-                &sidebar_slot
-            } else {
-                &timeline_slot
-            };
-            if leading.parent().as_ref() != Some(target.upcast_ref()) {
-                detach(&leading);
-                target.append(&leading);
-            }
-            toggle.set_tooltip_text(Some(if sidebar_visible {
-                "Hide Sidebar"
-            } else {
-                "Show Sidebar"
-            }));
-        }
-    };
-    place(sidebar.get_visible());
-    sidebar.connect_visible_notify(move |sidebar| {
-        // Visibility flips inside the window's size_allocate; move the
-        // widgets once that pass is over, to wherever it ended.
-        let sidebar = sidebar.downgrade();
-        let place = place.clone();
-        glib::idle_add_local_once(move || {
-            if let Some(sidebar) = sidebar.upgrade() {
-                place(sidebar.get_visible());
-            }
-        });
-    });
+    follow_sidebar(
+        &imp.outer_split_view.get(),
+        sidebar.upcast_ref(),
+        &leading,
+        &start_controls,
+        &toggle,
+        &timeline_slot,
+        (&sidebar_row, vec![sync.upcast(), add.upcast()]),
+    );
     drop(sidebar_header);
 
     // Title and unread count follow the sidebar selection.
@@ -498,6 +496,113 @@ pub fn install(window: &ViaductWindow) {
             .selected_item()
             .and_downcast::<ArticleNode>(),
     );
+}
+
+/// Keep the panes' strips clear of the leading group (window controls and
+/// sidebar toggle), which stays in the window's corner, while the sidebar
+/// slides (nnw/motion.rs moves the divider frame by frame):
+///
+/// * the timeline strip's `slot` is as wide as the part of the group the
+///   sidebar doesn't cover, so the title moves aside smoothly as it does
+///   on macOS;
+/// * the sidebar strip's own buttons (`sidebar_strip`: the strip and its
+///   Refresh and New Feed buttons) fade out as the narrowing sidebar
+///   pushes them under the group, and back in as it widens, rather than
+///   passing beneath it.
+///
+/// The toggle's tooltip follows the sidebar too.
+fn follow_sidebar(
+    paned: &gtk::Paned,
+    sidebar: &gtk::Widget,
+    leading: &gtk::Box,
+    controls: &gtk::WindowControls,
+    toggle: &gtk::Button,
+    slot: &gtk::Box,
+    sidebar_strip: (&gtk::Box, Vec<gtk::Widget>),
+) {
+    let (sidebar_row, sidebar_buttons) = sidebar_strip;
+    let update = {
+        let paned = paned.downgrade();
+        let sidebar = sidebar.downgrade();
+        let leading = leading.downgrade();
+        let toggle = toggle.downgrade();
+        let slot = slot.downgrade();
+        let sidebar_row = sidebar_row.downgrade();
+        move || {
+            let (
+                Some(paned),
+                Some(sidebar),
+                Some(leading),
+                Some(toggle),
+                Some(slot),
+                Some(sidebar_row),
+            ) = (
+                paned.upgrade(),
+                sidebar.upgrade(),
+                leading.upgrade(),
+                toggle.upgrade(),
+                slot.upgrade(),
+                sidebar_row.upgrade(),
+            )
+            else {
+                return;
+            };
+            let shown = sidebar.get_visible();
+            let covered = if shown { paned.position().max(0) } else { 0 };
+            let width = leading.measure(gtk::Orientation::Horizontal, -1).1;
+            let gap = (width - covered).max(0);
+            if slot.width_request() != gap {
+                slot.set_width_request(gap);
+            }
+            // The sidebar never rests narrower than its strip's minimum,
+            // so its buttons are whole there; narrower, the strip slides
+            // left under the group and they fade out over about a third
+            // of their width.
+            let strip_min = sidebar_row.measure(gtk::Orientation::Horizontal, -1).0;
+            let buttons: i32 = sidebar_buttons
+                .iter()
+                .map(|b| b.measure(gtk::Orientation::Horizontal, -1).1)
+                .sum();
+            let fade = (f64::from(buttons) * 0.35).max(1.0);
+            let opacity = (1.0 - f64::from(strip_min - covered) / fade).clamp(0.0, 1.0);
+            for button in &sidebar_buttons {
+                if (button.opacity() - opacity).abs() > f64::EPSILON {
+                    button.set_opacity(opacity);
+                }
+            }
+            let tooltip = if shown {
+                "Hide Sidebar"
+            } else {
+                "Show Sidebar"
+            };
+            if toggle.tooltip_text().as_deref() != Some(tooltip) {
+                toggle.set_tooltip_text(Some(tooltip));
+            }
+        }
+    };
+    let update = Rc::new(update);
+    update();
+    {
+        let update = update.clone();
+        paned.connect_position_notify(move |_| update());
+    }
+    {
+        let update = update.clone();
+        sidebar.connect_visible_notify(move |_| update());
+    }
+    // The group's width changes with the window-buttons setting; measure
+    // it again once the new layout and style are in.
+    for property in ["decoration-layout", "visible", "css-classes"] {
+        let update = update.clone();
+        controls.connect_notify_local(Some(property), move |_, _| {
+            let update = update.clone();
+            glib::idle_add_local_once(move || update());
+        });
+    }
+    {
+        let update = update.clone();
+        leading.connect_map(move |_| update());
+    }
 }
 
 /// The read-articles filter (`toggleReadArticlesFilter`): a circled
@@ -708,7 +813,7 @@ mod tests {
         assert!(first::<gtk::HeaderBar>(sidebar.upcast_ref()).is_some());
     }
 
-    /// Mac style gives the start controls GTK's close, minimize and
+    /// Round style gives the start controls GTK's close, minimize and
     /// maximize buttons, in that order, and leaves the end empty.
     #[gtk::test]
     fn mac_layout_puts_every_button_at_the_start() {

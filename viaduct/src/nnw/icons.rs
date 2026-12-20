@@ -55,10 +55,7 @@ pub const ALL_UNREAD: &str = "nnw-radio-button-fill-symbolic";
 pub const FOLDER: &str = "nnw-folder-simple-symbolic";
 /// `chevron.right` (disclosure)
 pub const CHEVRON_RIGHT: &str = "nnw-caret-right-symbolic";
-/// `xmark`, on the close button under the pointer (Mac-style buttons).
-pub const WINDOW_CLOSE: &str = "nnw-x-symbolic";
-/// `minus`, on the minimize button under the pointer, and the theme
-/// menu's steppers.
+/// `minus`: the theme menu's steppers.
 pub const WINDOW_MINIMIZE: &str = "nnw-minus-symbolic";
 
 #[cfg(test)]
@@ -84,7 +81,6 @@ pub(crate) const ALL: &[&str] = &[
     ALL_UNREAD,
     FOLDER,
     CHEVRON_RIGHT,
-    WINDOW_CLOSE,
     WINDOW_MINIMIZE,
 ];
 

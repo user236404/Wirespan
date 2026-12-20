@@ -287,8 +287,8 @@
       <default>"mac"</default>
       <summary>Window buttons in the NetNewsWire appearance</summary>
       <description>
-        "mac" draws the close, minimize and maximize buttons as red, yellow
-        and green circles on the left. "desktop" keeps the desktop's own
+        "mac" draws the close, minimize and maximize buttons on the left as
+        GTK 4's round buttons. "desktop" keeps the desktop's own
         button style and layout (gtk-decoration-layout). Either way they
         are GTK's own window controls, handled by the compositor.
       </description>
@@ -311,6 +311,27 @@
         image as a square on the right of its timeline row, "large" under
         the text across the row. Images load through the size-capped
         image cache.
+      </description>
+    </key>
+
+    <key name="glass" type="b">
+      <default>true</default>
+      <summary>Glass in the NetNewsWire appearance</summary>
+      <description>
+        Light from the wallpaper shows through the sidebar, the toolbar
+        band and the video window, blurred as through frosted glass and
+        strongest at the top, like macOS's glass.
+      </description>
+    </key>
+
+    <key name="glass-wallpaper" type="s">
+      <default>""</default>
+      <summary>The picture the glass shows</summary>
+      <description>
+        A picture file for the glass to take its light from. Empty uses the
+        desktop's wallpaper where it can be found (GNOME, KDE Plasma); a
+        Flatpak can't see it, so Preferences offers to choose one, and
+        keeps a small copy of it in viaduct's data folder.
       </description>
     </key>
 
