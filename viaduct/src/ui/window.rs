@@ -88,6 +88,14 @@ pub(crate) mod imp {
         /// preferences — the previous timeout is removed first so we
         /// don't end up with overlapping cycles after a few flips.
         pub periodic_refresh_timeout: RefCell<Option<glib::SourceId>>,
+        /// Whether a timed refresh may run: asleep, offline
+        /// (`ui::refresh_gate`, NetNewsWire's `AccountRefreshTimer`).
+        pub refresh_gate: RefCell<crate::ui::refresh_gate::RefreshGate>,
+        /// logind's `PrepareForSleep` on the system bus, while subscribed.
+        pub sleep_subscription: RefCell<Option<gio::SignalSubscription>>,
+        /// The refresh waiting for the network to settle after a
+        /// reconnect.
+        pub reconnect_refresh: RefCell<Option<glib::SourceId>>,
         /// v2.6.3 background-mode RSS ticker. Armed by
         /// `hide_for_background`, cancelled by `unhide_from_background`.
         /// Climbing values across overnight runs = real leak; a stable

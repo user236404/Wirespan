@@ -57,6 +57,9 @@ impl ViaductWindow {
             });
         }
 
+        // --- Sleep and network ---
+        self.wire_refresh_conditions();
+
         // --- Periodic refresh ---
         self.arm_periodic_refresh(&settings);
         let weak = self.downgrade();
@@ -85,6 +88,38 @@ impl ViaductWindow {
             return;
         }
         let secs: u32 = (minutes as u32).saturating_mul(60);
+        self.arm_periodic_refresh_every(secs);
+    }
+
+    /// The periodic timer, first firing after `first_secs` (the rest of
+    /// an interval that a sleep interrupted) and then every interval.
+    fn arm_periodic_refresh_after(&self, settings: &gio::Settings, first_secs: i64) {
+        if let Some(prev) = self.imp().periodic_refresh_timeout.borrow_mut().take() {
+            prev.remove();
+        }
+        if crate::preferences::refresh_interval_minutes(settings) <= 0 {
+            return;
+        }
+        let first = u32::try_from(first_secs.max(1)).unwrap_or(u32::MAX);
+        let weak = self.downgrade();
+        let source_id = glib::timeout_add_seconds_local_once(first, move || {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            // This one-shot is done; the repeating timer takes over.
+            window.imp().periodic_refresh_timeout.replace(None);
+            window.act_refresh_periodic();
+            if let Some(settings) = crate::preferences::settings() {
+                window.arm_periodic_refresh(&settings);
+            }
+        });
+        self.imp()
+            .periodic_refresh_timeout
+            .borrow_mut()
+            .replace(source_id);
+    }
+
+    fn arm_periodic_refresh_every(&self, secs: u32) {
         let weak = self.downgrade();
         let source_id = glib::timeout_add_seconds_local(secs, move || {
             if let Some(window) = weak.upgrade() {
@@ -112,8 +147,137 @@ impl ViaductWindow {
     /// conditional-GET headers stay in the request, the minimum-time skip
     /// applies, and content-hash matches short-circuit before parse.
     /// Most periodic cycles produce no DB writes — they 304 and exit.
+    ///
+    /// Skipped while the machine is going to sleep or there is no
+    /// network (`ui::refresh_gate`); a refresh skipped offline runs when
+    /// the network comes back.
     pub(crate) fn act_refresh_periodic(&self) {
-        self.start_refresh(false);
+        use crate::ui::refresh_gate::{TimedRefresh, now};
+        let decision = self.imp().refresh_gate.borrow_mut().timed_refresh(now());
+        match decision {
+            TimedRefresh::Run => self.start_refresh(false),
+            TimedRefresh::SkipAsleep => {
+                tracing::info!("timed refresh skipped: the computer is going to sleep");
+            }
+            TimedRefresh::SkipOffline => {
+                tracing::info!("timed refresh skipped: no network; will refresh on reconnect");
+            }
+        }
+    }
+
+    /// Follow the network and the machine's sleep for the timed
+    /// refreshes.
+    ///
+    /// The network: `gio::NetworkMonitor` (NetNewsWire's
+    /// `NetworkMonitor`, on `NWPathMonitor`). A timed refresh with no
+    /// network is skipped, and one runs a few seconds after it comes
+    /// back (DNS and the like settle first).
+    ///
+    /// Sleep: logind's `PrepareForSleep` on the system bus (NetNewsWire's
+    /// `NSWorkspace.willSleepNotification` / `didWakeNotification`). On
+    /// wake, a refresh runs if the periodic interval went by while the
+    /// machine slept: GLib's timers run on the monotonic clock, which
+    /// stops during sleep, so the periodic timer alone would wait out
+    /// the rest of its interval. With no system bus (a container, a
+    /// sandbox without the logind permission) sleep simply isn't
+    /// followed.
+    fn wire_refresh_conditions(&self) {
+        let monitor = gio::NetworkMonitor::default();
+        self.imp()
+            .refresh_gate
+            .borrow_mut()
+            .network_changed(monitor.is_network_available());
+        let weak = self.downgrade();
+        monitor.connect_network_changed(move |_, available| {
+            if let Some(window) = weak.upgrade() {
+                window.network_changed(available);
+            }
+        });
+
+        let weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            let bus = match gio::bus_get_future(gio::BusType::System).await {
+                Ok(bus) => bus,
+                Err(e) => {
+                    tracing::debug!(?e, "no system bus; sleep and wake aren't followed");
+                    return;
+                }
+            };
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            let weak = window.downgrade();
+            let subscription = bus.subscribe_to_signal(
+                Some("org.freedesktop.login1"),
+                Some("org.freedesktop.login1.Manager"),
+                Some("PrepareForSleep"),
+                Some("/org/freedesktop/login1"),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |signal| {
+                    let Some((going_to_sleep,)) = signal.parameters.get::<(bool,)>() else {
+                        return;
+                    };
+                    if let Some(window) = weak.upgrade() {
+                        window.prepare_for_sleep(going_to_sleep);
+                    }
+                },
+            );
+            window.imp().sleep_subscription.replace(Some(subscription));
+        });
+    }
+
+    fn network_changed(&self, available: bool) {
+        let refresh = self
+            .imp()
+            .refresh_gate
+            .borrow_mut()
+            .network_changed(available);
+        if !refresh || self.imp().reconnect_refresh.borrow().is_some() {
+            return;
+        }
+        tracing::info!("network is back: refreshing what was skipped offline");
+        let weak = self.downgrade();
+        let source =
+            glib::timeout_add_seconds_local_once(RECONNECT_REFRESH_DELAY_SECS, move || {
+                if let Some(window) = weak.upgrade() {
+                    window.imp().reconnect_refresh.replace(None);
+                    window.act_refresh_periodic();
+                }
+            });
+        self.imp().reconnect_refresh.replace(Some(source));
+    }
+
+    fn prepare_for_sleep(&self, going_to_sleep: bool) {
+        let imp = self.imp();
+        if going_to_sleep {
+            // NetNewsWire's `AccountRefreshTimer.suspend()`.
+            tracing::info!("going to sleep: timed refreshes paused");
+            imp.refresh_gate.borrow_mut().will_sleep();
+            if let Some(timer) = imp.periodic_refresh_timeout.borrow_mut().take() {
+                timer.remove();
+            }
+            return;
+        }
+        // `resume()`: refresh now if one fell due while asleep, and
+        // restart the timer for the next.
+        let Some(settings) = crate::preferences::settings() else {
+            return;
+        };
+        let interval_secs = i64::from(crate::preferences::refresh_interval_minutes(&settings)) * 60;
+        let now = crate::ui::refresh_gate::now();
+        let due = imp.refresh_gate.borrow_mut().did_wake(now, interval_secs);
+        tracing::info!(due, "woke from sleep");
+        if due {
+            self.arm_periodic_refresh(&settings);
+            self.start_refresh(false);
+        } else {
+            let wait = imp
+                .refresh_gate
+                .borrow()
+                .seconds_until_due(now, interval_secs);
+            self.arm_periodic_refresh_after(&settings, wait);
+        }
     }
 
     /// Shared body of `act_refresh` and `act_refresh_periodic`. Drives
@@ -718,6 +882,10 @@ pub fn install_notification_actions(app: &gtk::Application) {
     });
     app.add_action(&action);
 }
+
+/// How long after the network comes back the refresh skipped offline
+/// runs, so that DNS and the like are ready.
+const RECONNECT_REFRESH_DELAY_SECS: u32 = 3;
 
 /// The most articles of one feed that get a notification each in one
 /// refresh; the rest share one "N more new articles" notification.
