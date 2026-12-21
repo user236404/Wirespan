@@ -69,6 +69,11 @@ mod imp {
         /// so a late image doesn't land on a rebound row.
         pub thumbnail_for: RefCell<Option<(String, thumbnails::Mode)>>,
         pub image_cache: RefCell<Option<Arc<ImageCache>>>,
+        /// The list item showing this row, whose accessible label a
+        /// screen reader announces.
+        pub list_item: glib::WeakRef<gtk::ListItem>,
+        /// The label's fixed part: title, feed or author, date.
+        pub accessible_text: RefCell<String>,
     }
 
     impl Default for TimelineRow {
@@ -85,6 +90,8 @@ mod imp {
                 large: ThumbnailView::new(thumbnails::Mode::Large),
                 thumbnail_for: RefCell::default(),
                 image_cache: RefCell::default(),
+                list_item: glib::WeakRef::new(),
+                accessible_text: RefCell::default(),
             }
         }
     }
@@ -254,6 +261,14 @@ impl TimelineRow {
         let imp = self.imp();
         imp.dot.set_visible(!read && !starred);
         imp.star.set_visible(starred);
+        // The dot and the star are pictures, so a screen reader would
+        // never learn the row's state: say it in the label (VoiceOver
+        // reads NetNewsWire's rows the same way).
+        let label = accessible_label(&imp.accessible_text.borrow(), read, starred);
+        if let Some(item) = imp.list_item.upgrade() {
+            item.set_accessible_label(&label);
+        }
+        self.update_property(&[gtk::accessible::Property::Label(&label)]);
     }
 
     fn show_icon(&self, icon: Option<&favicons::FeedIcon>) {
@@ -317,11 +332,17 @@ impl TimelineRow {
             feed_name
         };
         imp.byline.set_text(&bottom_line);
-        imp.date.set_text(
-            &article
-                .date_published
-                .map(|d| date_string(d, Local::now()))
-                .unwrap_or_default(),
+        let date = article
+            .date_published
+            .map(|d| date_string(d, Local::now()))
+            .unwrap_or_default();
+        imp.date.set_text(&date);
+        imp.accessible_text.replace(
+            [title.as_str(), bottom_line.as_str(), date.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(", "),
         );
 
         self.show_status(node.read(), node.starred());
@@ -401,7 +422,9 @@ pub fn factory(
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().expect("ListItem");
-        item.set_child(Some(&TimelineRow::default()));
+        let row = TimelineRow::default();
+        row.imp().list_item.set(Some(item));
+        item.set_child(Some(&row));
     });
 
     let list_view = list_view.downgrade();
@@ -438,6 +461,22 @@ pub fn factory(
         }
     });
     factory
+}
+
+/// A row's accessible label: its state, then title, feed or author and
+/// date ("Unread, Starred, Title, Feed, Dec 20").
+fn accessible_label(text: &str, read: bool, starred: bool) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if !read {
+        parts.push("Unread");
+    }
+    if starred {
+        parts.push("Starred");
+    }
+    if !text.is_empty() {
+        parts.push(text);
+    }
+    parts.join(", ")
 }
 
 /// `Article.byline()` (ArticleUtilities.swift): the authors, unless the
@@ -579,6 +618,17 @@ fn reading_focus(in_timeline: bool, in_article: bool, handed_off: bool) -> bool 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn accessible_label_says_the_state_first() {
+        assert_eq!(
+            accessible_label("Title, Feed", false, true),
+            "Unread, Starred, Title, Feed"
+        );
+        assert_eq!(accessible_label("Title", true, false), "Title");
+        assert_eq!(accessible_label("", false, false), "Unread");
+    }
+
     use super::*;
 
     #[test]
