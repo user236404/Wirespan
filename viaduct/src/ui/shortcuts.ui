@@ -163,6 +163,12 @@ Licensed under the MIT License. See LICENSE in the project root for details.
                 <property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;h</property>
               </object>
             </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Hide Read Feeds</property>
+                <property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;f</property>
+              </object>
+            </child>
           </object>
         </child>
         <child>

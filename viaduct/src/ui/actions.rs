@@ -15,6 +15,7 @@
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
+use gtk::subclass::prelude::ObjectSubclassIsExt;
 
 use crate::ui::window::ViaductWindow;
 
@@ -202,6 +203,7 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     // timeline picks up the new sort order on the very next click.
     register_stateful_timeline_sort(window);
     register_stateful_show_read(window);
+    register_stateful_hide_read_feeds(window);
 
     // Accelerators. NNW-exact where available; roadmap's additions stacked
     // on top as alternates so both muscle memories work.
@@ -254,6 +256,7 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     app.set_accels_for_action("win.mark-below-read", &["<Ctrl><Shift>k"]);
     app.set_accels_for_action("win.clean-up", &["<Ctrl>apostrophe"]);
     app.set_accels_for_action("win.show-read", &["<Ctrl><Shift>h"]);
+    app.set_accels_for_action("win.hide-read-feeds", &["<Ctrl><Shift>f"]);
     app.set_accels_for_action("win.new-folder", &["<Ctrl><Shift>n"]);
     app.set_accels_for_action("win.export-opml", &["<Ctrl><Alt>e"]);
     app.set_accels_for_action("win.activity-log", &["<Ctrl>8"]);
@@ -473,6 +476,51 @@ fn register_stateful_show_read(window: &ViaductWindow) {
                 }
             },
         );
+    }
+
+    window.add_action(&action);
+}
+
+/// The `win.hide-read-feeds` stateful boolean: View › Hide Read Feeds
+/// (NNW `toggleReadFeedsFilter:`, Shift-Command-F). Off by default; the
+/// choice persists in `sidebar-hide-read-feeds` (NNW keeps it in the
+/// window state) and the sidebar re-filters on every flip.
+fn register_stateful_hide_read_feeds(window: &ViaductWindow) {
+    let key = crate::preferences::keys::SIDEBAR_HIDE_READ_FEEDS;
+    let initial = crate::preferences::settings().is_some_and(|s| s.boolean(key));
+    let action = gio::SimpleAction::new_stateful("hide-read-feeds", None, &initial.to_variant());
+
+    action.connect_activate(|action, _parameter| {
+        let current = action
+            .state()
+            .and_then(|v| v.get::<bool>())
+            .unwrap_or(false);
+        action.change_state(&(!current).to_variant());
+    });
+
+    let weak = window.downgrade();
+    action.connect_change_state(move |action, value| {
+        let Some(value) = value else { return };
+        let hide = value.get::<bool>().unwrap_or(false);
+        action.set_state(value);
+        if let Some(s) = crate::preferences::settings()
+            && s.boolean(key) != hide
+            && let Err(e) = s.set_boolean(key, hide)
+        {
+            tracing::warn!(?e, "failed to write sidebar-hide-read-feeds");
+        }
+        if let Some(w) = weak.upgrade() {
+            w.imp().sidebar_view.get().set_hide_read_feeds(hide);
+        }
+    });
+
+    if let Some(settings) = crate::preferences::settings() {
+        let action_weak = action.downgrade();
+        settings.connect_changed(Some(key), move |s, _| {
+            if let Some(action) = action_weak.upgrade() {
+                action.change_state(&s.boolean(key).to_variant());
+            }
+        });
     }
 
     window.add_action(&action);

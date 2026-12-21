@@ -131,10 +131,10 @@ impl SectionedModel {
     }
 }
 
-/// The sidebar's list model: the tree model wrapped with an account
-/// section.
-pub fn model(tree: gtk::TreeListModel) -> gio::ListModel {
-    SectionedModel::new(tree.upcast()).upcast()
+/// The sidebar's list model: the tree model's rows (`GtkTreeListRow`s,
+/// after the read filter) wrapped with an account section.
+pub fn model(rows: gio::ListModel) -> gio::ListModel {
+    SectionedModel::new(rows).upcast()
 }
 
 /// Index of the first top-level folder or feed, or `n_items`.

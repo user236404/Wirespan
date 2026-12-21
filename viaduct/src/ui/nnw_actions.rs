@@ -167,8 +167,15 @@ impl ViaductWindow {
         if !expanded
             && let Some(parent) = self.selected_sidebar_row().and_then(|row| row.parent())
             && matches!(row_sidebar_item(&parent), Some(SidebarItem::Folder(_)))
+            && let Some(position) = (0..model.n_items()).find(|&i| {
+                model
+                    .item(i)
+                    .is_some_and(|item| item == *parent.upcast_ref::<gtk::glib::Object>())
+            })
         {
-            selection.set_selected(parent.position());
+            // By identity: Hide Read Feeds filters the tree's rows, so the
+            // folder's tree position isn't its list position.
+            selection.set_selected(position);
         }
         // From the end, so collapsing doesn't shift the rows still to visit.
         for i in (0..model.n_items()).rev() {

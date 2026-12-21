@@ -252,6 +252,17 @@
       </description>
     </key>
 
+    <key name="sidebar-hide-read-feeds" type="b">
+      <default>false</default>
+      <summary>Hide feeds with no unread articles from the sidebar</summary>
+      <description>
+        View › Hide Read Feeds (NNW toggleReadFeedsFilter, isReadFiltered).
+        When true, feeds and folders with no unread articles are hidden
+        from the sidebar, except the selected one and its folder. Smart
+        feeds always show.
+      </description>
+    </key>
+
     <key name="article-theme" enum="io.github.virinvictus.Viaduct.ArticleTheme">
       <default>"auto"</default>
       <summary>Article reading theme</summary>

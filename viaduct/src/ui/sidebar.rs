@@ -9,7 +9,8 @@ use crate::network::ImageCache;
 use crate::ui::tree::{TreeController, TreeControllerDelegate, TreeNode};
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -30,10 +31,13 @@ pub enum SidebarItem {
     Feed(Feed),
 }
 
-/// Port of `SidebarTreeControllerDelegate`.
+/// Port of `SidebarTreeControllerDelegate`. NetNewsWire's
+/// `isReadFiltered` / `filterExceptions` live on [`ReadFeedsFilter`]
+/// instead: the read filter needs the unread counts, which arrive after
+/// the tree is built, so it filters the flattened rows rather than the
+/// delegate's child lists.
 pub struct SidebarTreeControllerDelegate {
     pub opml_file: RefCell<Option<Rc<OpmlFile>>>,
-    pub is_read_filtered: std::cell::Cell<bool>,
     /// v2.7.0 — user-defined Smart Feeds. Empty by default; set via
     /// `set_custom_smart_feeds` after Account loads them. The delegate
     /// emits a top-level `CustomSmartFeedsGroup` only when the list
@@ -51,7 +55,6 @@ impl SidebarTreeControllerDelegate {
     pub fn new() -> Self {
         Self {
             opml_file: RefCell::new(None),
-            is_read_filtered: std::cell::Cell::new(false),
             custom_smart_feeds: RefCell::new(Vec::new()),
         }
     }
@@ -173,6 +176,105 @@ impl TreeControllerDelegate for SidebarTreeControllerDelegate {
     }
 }
 
+/// Whether View › Hide Read Feeds hides a row: a feed or folder with no
+/// unread articles, unless it is a filter exception (the selection and
+/// the selected feed's folder). Port of the test in NNW
+/// `SidebarTreeControllerDelegate.childNodesForContainerNode`
+/// (`!filterExceptions.contains(id) && isReadFiltered && unreadCount == 0`);
+/// smart feeds and the section headers always stay ("All Smart Feeds
+/// should remain visible despite the Hide Read Feeds setting").
+pub fn read_filter_hides(item: &SidebarItem, unread: u32, is_exception: bool) -> bool {
+    matches!(item, SidebarItem::Feed(_) | SidebarItem::Folder(_)) && unread == 0 && !is_exception
+}
+
+/// View › Hide Read Feeds (NNW `toggleReadFeedsFilter:`, Shift-Command-F).
+/// A `GtkCustomFilter` between the tree model and the selection, so a
+/// count change re-filters the rows in place: no tree rebuild, and the
+/// expansion state and badges stay as they are.
+pub struct ReadFeedsFilter {
+    /// NNW `SidebarTreeControllerDelegate.isReadFiltered`.
+    is_read_filtered: Cell<bool>,
+    /// False until the first unread-count round lands: before that every
+    /// count reads zero, and the filter would hide every feed (and lose the
+    /// restored selection). NNW waits for `areUnreadCountsInitialized`.
+    counts_known: Cell<bool>,
+    /// NNW `filterExceptions`: keys (`sidebar_item_key`) of the rows kept
+    /// whatever their count.
+    filter_exceptions: RefCell<HashSet<String>>,
+    filter: gtk::CustomFilter,
+}
+
+impl ReadFeedsFilter {
+    pub fn new() -> Rc<Self> {
+        Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
+            let weak = weak.clone();
+            let filter = gtk::CustomFilter::new(move |obj| {
+                let Some(this) = weak.upgrade() else {
+                    return true;
+                };
+                !this.hides(obj)
+            });
+            Self {
+                is_read_filtered: Cell::new(false),
+                counts_known: Cell::new(false),
+                filter_exceptions: RefCell::new(HashSet::new()),
+                filter,
+            }
+        })
+    }
+
+    pub fn filter(&self) -> &gtk::CustomFilter {
+        &self.filter
+    }
+
+    pub fn is_read_filtered(&self) -> bool {
+        self.is_read_filtered.get()
+    }
+
+    pub fn set_read_filtered(&self, on: bool) {
+        self.is_read_filtered.set(on);
+    }
+
+    pub fn set_counts_known(&self) {
+        self.counts_known.set(true);
+    }
+
+    /// Replace the exceptions and re-run the filter over every row.
+    pub fn refilter(&self, exceptions: HashSet<String>) {
+        self.filter_exceptions.replace(exceptions);
+        self.filter.changed(gtk::FilterChange::Different);
+    }
+
+    /// Keep these rows too, re-running the filter so they show.
+    pub fn add_exceptions(&self, keys: impl IntoIterator<Item = String>) {
+        self.filter_exceptions.borrow_mut().extend(keys);
+        self.filter.changed(gtk::FilterChange::LessStrict);
+    }
+
+    fn hides(&self, obj: &glib::Object) -> bool {
+        if !self.is_read_filtered.get() || !self.counts_known.get() {
+            return false;
+        }
+        let Some(node) = obj
+            .downcast_ref::<gtk::TreeListRow>()
+            .and_then(|row| row.item().and_downcast::<TreeNode>())
+        else {
+            return false;
+        };
+        let Some(rep) = node.represented_object() else {
+            return false;
+        };
+        let Some(item) = rep.downcast_ref::<SidebarItem>() else {
+            return false;
+        };
+        let is_exception = self
+            .filter_exceptions
+            .borrow()
+            .contains(&crate::ui::sidebar_view::sidebar_item_key(item));
+        read_filter_hides(item, node.unread_count(), is_exception)
+    }
+}
+
 /// Port of `SidebarOutlineDataSource`.
 /// This bridges the `TreeController` domain logic into a GTK `GtkTreeListModel`.
 pub struct SidebarDataSource {
@@ -251,6 +353,7 @@ pub fn setup_sidebar_list_view(
     data_source: &SidebarDataSource,
     account: Arc<Account>,
     image_cache: Arc<ImageCache>,
+    read_filter: &ReadFeedsFilter,
 ) -> gtk::SingleSelection {
     let tree_model = gtk::TreeListModel::new(
         data_source.root_model(),
@@ -258,8 +361,11 @@ pub fn setup_sidebar_list_view(
         true, // auto-expand
         SidebarDataSource::create_child_model,
     );
+    // Hide Read Feeds filters the flattened rows (see `ReadFeedsFilter`).
+    let filtered = gtk::FilterListModel::new(Some(tree_model), Some(read_filter.filter().clone()));
 
-    let selection_model = gtk::SingleSelection::new(Some(crate::nnw::sidebar::model(tree_model)));
+    let selection_model =
+        gtk::SingleSelection::new(Some(crate::nnw::sidebar::model(filtered.upcast())));
     list_view.set_model(Some(&selection_model));
 
     let factory = gtk::SignalListItemFactory::new();
@@ -723,4 +829,33 @@ pub fn selected_sidebar_item(selection: &gtk::SingleSelection) -> Option<Sidebar
     let obj = node.represented_object()?;
     let item = obj.downcast_ref::<SidebarItem>()?;
     Some(item.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_filter_hides_only_read_feeds_and_folders_outside_the_exceptions() {
+        let feed = SidebarItem::Feed(Feed {
+            id: "1".into(),
+            url: "https://example.com/feed".into(),
+            name: None,
+            edited_name: None,
+            home_page_url: None,
+        });
+        let folder = SidebarItem::Folder(crate::models::Folder {
+            name: "News".into(),
+            external_id: None,
+            feeds: Vec::new(),
+        });
+        let smart = SidebarItem::SmartFeed("Today".into());
+        assert!(read_filter_hides(&feed, 0, false));
+        assert!(read_filter_hides(&folder, 0, false));
+        assert!(!read_filter_hides(&feed, 3, false));
+        assert!(!read_filter_hides(&feed, 0, true));
+        assert!(!read_filter_hides(&folder, 0, true));
+        assert!(!read_filter_hides(&smart, 0, false));
+        assert!(!read_filter_hides(&SidebarItem::SmartFeedGroup, 0, false));
+    }
 }

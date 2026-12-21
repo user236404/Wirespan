@@ -440,6 +440,7 @@ fn more_menu(window: &ViaductWindow) -> gio::Menu {
     let view = gio::Menu::new();
     view.append_submenu(Some("Sort Articles"), &sort);
     view.append(Some("Show Read Articles"), Some("win.show-read"));
+    view.append(Some("Hide Read Feeds"), Some("win.hide-read-feeds"));
     more.append_section(None, &view);
     // Viaduct's main menu, less its first section (New Feed and the like).
     let sidebar = window.imp().sidebar_view.get();

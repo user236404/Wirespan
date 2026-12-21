@@ -27,7 +27,8 @@ use std::sync::Arc;
 use crate::database::accounts::Account;
 use crate::network::ImageCache;
 use crate::ui::sidebar::{
-    SidebarDataSource, SidebarItem, SidebarTreeControllerDelegate, setup_sidebar_list_view,
+    ReadFeedsFilter, SidebarDataSource, SidebarItem, SidebarTreeControllerDelegate,
+    setup_sidebar_list_view,
 };
 use crate::ui::timeline::FeedNameMap;
 
@@ -105,6 +106,8 @@ mod imp {
         pub controller: OnceCell<Rc<TreeController>>,
         pub data_source: OnceCell<Rc<SidebarDataSource>>,
         pub selection: OnceCell<gtk::SingleSelection>,
+        /// View › Hide Read Feeds (`win.hide-read-feeds`).
+        pub read_filter: OnceCell<Rc<ReadFeedsFilter>>,
         pub feed_names: OnceCell<FeedNameMap>,
         pub feed_urls: OnceCell<FeedUrlMap>,
         pub smart_feed_popover: OnceCell<gtk::PopoverMenu>,
@@ -188,13 +191,20 @@ impl SidebarView {
         ));
         let data_source = Rc::new(SidebarDataSource::new());
         data_source.set_tree_controller(controller.clone());
+        let read_filter = ReadFeedsFilter::new();
+        read_filter.set_read_filtered(
+            crate::preferences::settings()
+                .is_some_and(|s| s.boolean(crate::preferences::keys::SIDEBAR_HIDE_READ_FEEDS)),
+        );
 
         let selection = setup_sidebar_list_view(
             &imp.sidebar_list_view,
             &data_source,
             account.clone(),
             image_cache,
+            &read_filter,
         );
+        let _ = imp.read_filter.set(read_filter);
 
         let _ = imp.delegate.set(delegate);
         let _ = imp.controller.set(controller);
@@ -465,7 +475,16 @@ impl SidebarView {
         self.remember_collapsed_folders();
         self.imp().restoring_selection.set(true);
         if let Some(controller) = self.imp().controller.get() {
+            // The rebuild makes new nodes, all at zero unread until the
+            // next count round: carry the counts over, so badges don't
+            // blank and Hide Read Feeds doesn't hide every feed meanwhile.
+            let counts = leaf_unread_counts(&controller.root_node);
             controller.rebuild();
+            for leaf in leaf_nodes(&controller.root_node) {
+                if let Some(&count) = node_key(&leaf).and_then(|key| counts.get(&key)) {
+                    leaf.set_unread_count(count);
+                }
+            }
         }
         if let Some(data_source) = self.imp().data_source.get() {
             data_source.refresh_root();
@@ -478,6 +497,54 @@ impl SidebarView {
         if previous.is_some() && !restored {
             self.select_first_feed();
         }
+    }
+
+    /// Turn View › Hide Read Feeds on or off (`win.hide-read-feeds`).
+    pub fn set_hide_read_feeds(&self, on: bool) {
+        let Some(filter) = self.imp().read_filter.get() else {
+            return;
+        };
+        if filter.is_read_filtered() != on {
+            filter.set_read_filtered(on);
+            self.refilter_read_feeds();
+        }
+    }
+
+    /// Re-run the read filter, keeping the selected row and its folder
+    /// (NNW `addAllSelectedToFilterExceptions` before each rebuild, then
+    /// `resetFilterExceptions`). Rows only come and go around the
+    /// selection, which stays on the same row.
+    fn refilter_read_feeds(&self) {
+        let Some(filter) = self.imp().read_filter.get().cloned() else {
+            return;
+        };
+        let selection = self.selection();
+        let mut exceptions = std::collections::HashSet::new();
+        let selected_row = selection.selected_item().and_downcast::<gtk::TreeListRow>();
+        if let Some(row) = &selected_row {
+            let mut row = Some(row.clone());
+            while let Some(r) = row {
+                if let Some(key) = r
+                    .item()
+                    .and_downcast::<TreeNode>()
+                    .and_then(|n| node_key(&n))
+                {
+                    exceptions.insert(key);
+                }
+                row = r.parent();
+            }
+        }
+        let previous = crate::ui::sidebar::selected_sidebar_item(&selection)
+            .map(|item| sidebar_item_key(&item));
+        self.imp().restoring_selection.set(true);
+        filter.refilter(exceptions);
+        if let Some(key) = previous.as_deref()
+            && crate::ui::sidebar::selected_sidebar_item(&self.selection())
+                .is_none_or(|item| sidebar_item_key(&item) != key)
+        {
+            self.select_by_key(key);
+        }
+        self.imp().restoring_selection.set(false);
     }
 
     /// Select the next feed row after the current selection that has unread
@@ -604,7 +671,42 @@ impl SidebarView {
         }
     }
 
+    /// Under Hide Read Feeds a read feed's row may be filtered out: make
+    /// it (and its folder) a filter exception and look again, as NNW
+    /// `selectFeed` does before revealing a feed.
     pub(crate) fn select_by_key(&self, key: &str) -> bool {
+        if self.select_listed_key(key) {
+            return true;
+        }
+        let (Some(filter), Some(controller)) =
+            (self.imp().read_filter.get(), self.imp().controller.get())
+        else {
+            return false;
+        };
+        if !filter.is_read_filtered() {
+            return false;
+        }
+        let mut keys = Vec::new();
+        for top in controller.root_node.child_nodes() {
+            if node_key(&top).as_deref() == Some(key) {
+                keys.push(key.to_string());
+            }
+            for child in top.child_nodes() {
+                if node_key(&child).as_deref() == Some(key) {
+                    keys.push(key.to_string());
+                    keys.extend(node_key(&top));
+                }
+            }
+        }
+        if keys.is_empty() {
+            return false;
+        }
+        filter.add_exceptions(keys);
+        self.select_listed_key(key)
+    }
+
+    /// Select the listed (not filtered out) row whose item has `key`.
+    fn select_listed_key(&self, key: &str) -> bool {
         let selection = self.selection();
         let Some(model) = selection.model() else {
             return false;
@@ -678,6 +780,7 @@ impl SidebarView {
                     None
                 }
             };
+            let counts_landed = per_feed.is_some();
             let smart = if per_feed.is_some() {
                 account.smart_feed_counts().await.ok()
             } else {
@@ -769,6 +872,14 @@ impl SidebarView {
             // on the query-error path too, so a failed round doesn't
             // swallow the follow-up and strand the badges stale.
             if let Some(view) = view {
+                // Counts changed: Hide Read Feeds re-filters (NNW
+                // `unreadCountDidChange` → `queueRebuildTreeAndRestoreSelection`).
+                if counts_landed && let Some(filter) = view.imp().read_filter.get() {
+                    filter.set_counts_known();
+                    if filter.is_read_filtered() {
+                        view.refilter_read_feeds();
+                    }
+                }
                 if let Some(smart) = smart
                     && let Some(listener) = view.imp().unread_total_listener.borrow().as_ref()
                 {
@@ -992,6 +1103,34 @@ fn menu_from(groups: &[crate::nnw::context_menu::Group]) -> gio::Menu {
         menu.append_section(None, &section);
     }
     menu
+}
+
+/// The key of the row a tree node stands for.
+fn node_key(node: &TreeNode) -> Option<String> {
+    let rep = node.represented_object()?;
+    rep.downcast_ref::<SidebarItem>().map(sidebar_item_key)
+}
+
+/// The tree's rows that carry their own unread count (feeds and smart
+/// feeds; folders and headers sum theirs). The tree is at most two deep.
+fn leaf_nodes(root: &TreeNode) -> Vec<TreeNode> {
+    let mut leaves = Vec::new();
+    for top in root.child_nodes() {
+        if top.can_have_child_nodes() {
+            leaves.extend(top.child_nodes());
+        } else {
+            leaves.push(top);
+        }
+    }
+    leaves
+}
+
+/// Unread count by row key, for carrying counts across a rebuild.
+fn leaf_unread_counts(root: &TreeNode) -> HashMap<String, u32> {
+    leaf_nodes(root)
+        .iter()
+        .filter_map(|leaf| Some((node_key(leaf)?, leaf.unread_count())))
+        .collect()
 }
 
 /// Stable identity of a sidebar row across tree rebuilds: a feed by URL
