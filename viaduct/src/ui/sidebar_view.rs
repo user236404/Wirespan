@@ -788,9 +788,33 @@ impl SidebarView {
     /// borrow held across an await), the same place NNW pins the flags
     /// on `Account` / `SmartFeed`.
     pub fn refresh_unread_counts(&self, account: Arc<Account>) {
+        self.refresh_counts(account, None);
+    }
+
+    /// Re-count only `feed_ids` (plus the smart feeds), for a change that
+    /// touched just those feeds, such as opening an article. Each feed is
+    /// one index seek, where the full round counts every article.
+    pub fn refresh_unread_counts_for_feeds(
+        &self,
+        account: Arc<Account>,
+        feed_ids: std::collections::HashSet<String>,
+    ) {
+        if feed_ids.is_empty() {
+            return;
+        }
+        self.refresh_counts(account, Some(Rc::new(feed_ids)));
+    }
+
+    fn refresh_counts(
+        &self,
+        account: Arc<Account>,
+        only: Option<Rc<std::collections::HashSet<String>>>,
+    ) {
         let Some(controller) = self.imp().controller.get().cloned() else {
             return;
         };
+        // A round already running: a partial request collapses into the
+        // full re-run the flight schedules, which covers it.
         if !self.imp().unread_counts_flight.borrow_mut().request() {
             return;
         }
@@ -798,7 +822,16 @@ impl SidebarView {
         let weak = self.downgrade();
         glib::spawn_future_local(async move {
             let view = weak.upgrade();
-            let per_feed = match account.unread_counts_by_feed().await {
+            let fetched = match &only {
+                Some(ids) => {
+                    account
+                        .unread_counts_for_feeds(ids.iter().cloned().collect())
+                        .await
+                }
+                None => account.unread_counts_by_feed().await,
+            };
+            let skip_feed = |id: &str| only.as_ref().is_some_and(|ids| !ids.contains(id));
+            let per_feed = match fetched {
                 Ok(m) => Some(m),
                 Err(e) => {
                     tracing::debug!(?e, "unread_counts_by_feed failed");
@@ -855,7 +888,9 @@ impl SidebarView {
                     match item {
                         SidebarItem::Feed(feed) => {
                             // Standalone feed (not in a folder).
-                            top.set_unread_count(count_for_feed(&feed.id));
+                            if !skip_feed(&feed.id) {
+                                top.set_unread_count(count_for_feed(&feed.id));
+                            }
                         }
                         SidebarItem::Folder(_)
                         | SidebarItem::SmartFeedGroup
@@ -870,7 +905,9 @@ impl SidebarView {
                                 };
                                 match c_item {
                                     SidebarItem::Feed(feed) => {
-                                        child.set_unread_count(count_for_feed(&feed.id));
+                                        if !skip_feed(&feed.id) {
+                                            child.set_unread_count(count_for_feed(&feed.id));
+                                        }
                                     }
                                     SidebarItem::SmartFeed(name) => {
                                         let count = match (name.as_str(), smart) {

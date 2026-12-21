@@ -1312,14 +1312,22 @@ impl ViaductWindow {
         }
         let wanted: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
         let store = self.imp().timeline_view.get().store();
+        // The feeds these rows belong to. When every id is a loaded row
+        // (opening an article, marking a few), only those feeds need a
+        // new count; otherwise every feed is counted again.
+        let mut feeds = std::collections::HashSet::new();
+        let mut found = 0usize;
         for i in 0..store.n_items() {
             if let Some(node) = store.item(i).and_downcast::<ArticleNode>()
                 && let Some(article) = node.article()
                 && wanted.contains(article.article_id.as_str())
             {
                 node.set_read(read);
+                feeds.insert(article.feed_id);
+                found += 1;
             }
         }
+        let only_feeds = (found == wanted.len()).then_some(feeds);
         if read {
             self.withdraw_article_notifications(&ids);
         }
@@ -1331,7 +1339,14 @@ impl ViaductWindow {
                 return;
             }
             if let Some(window) = window_weak.upgrade() {
-                window.refresh_unread_counts();
+                match only_feeds {
+                    Some(feeds) => window
+                        .imp()
+                        .sidebar_view
+                        .get()
+                        .refresh_unread_counts_for_feeds(window.account(), feeds),
+                    None => window.refresh_unread_counts(),
+                }
             }
         });
     }

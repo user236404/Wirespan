@@ -689,6 +689,18 @@ impl Account {
             .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
+    /// Unread counts for `feed_ids` only (a feed with none is absent).
+    pub async fn unread_counts_for_feeds(
+        &self,
+        feed_ids: Vec<String>,
+    ) -> Result<HashMap<String, i64>> {
+        let (tx, rx) = oneshot::channel();
+        self.dispatch_read(ArticlesDbOp::UnreadCountsForFeeds(feed_ids, tx))
+            .await?;
+        rx.await
+            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+    }
+
     /// Each feed's newest article date (NNW `Account.fetchLastUpdateDates`,
     /// for Dinosaurs). Feeds with no articles are absent.
     pub async fn latest_article_dates_by_feed(

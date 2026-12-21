@@ -251,6 +251,10 @@ pub enum ArticlesDbOp {
     /// Per-feed unread totals for sidebar badges. Returns a map keyed by
     /// `feed_id`; feeds with zero unread are absent from the map.
     UnreadCountsByFeed(oneshot::Sender<Result<HashMap<String, i64>>>),
+    /// Unread counts for just these feeds (absent = zero). Opening an
+    /// article changes one feed's count; re-counting every feed for it
+    /// took 17-24 ms at 30,000 articles.
+    UnreadCountsForFeeds(Vec<String>, oneshot::Sender<Result<HashMap<String, i64>>>),
     /// Each feed's newest article date, keyed by `feed_id` (NNW
     /// `ArticlesTable.fetchLastUpdateDates`, for Dinosaurs); feeds with no
     /// articles are absent.
@@ -673,6 +677,10 @@ pub(crate) fn handle_op(conn: &mut Connection, op: ArticlesDbOp) {
         }
         ArticlesDbOp::UnreadCountsByFeed(tx) => {
             let res = unread_counts_by_feed(conn);
+            let _ = tx.send(res);
+        }
+        ArticlesDbOp::UnreadCountsForFeeds(feed_ids, tx) => {
+            let res = unread_counts_for_feeds(conn, &feed_ids);
             let _ = tx.send(res);
         }
         ArticlesDbOp::LatestArticleDatesByFeed(tx) => {
@@ -1548,6 +1556,28 @@ fn fetch_statuses_by_ids(
 /// row are treated as unread (NNW semantics: a missing status implies the
 /// article was just inserted and hasn't been seen yet) — the LEFT JOIN +
 /// COALESCE handles that without a separate insert path.
+fn unread_counts_for_feeds(
+    conn: &mut Connection,
+    feed_ids: &[String],
+) -> Result<HashMap<String, i64>> {
+    // Same semantics as `unread_counts_by_feed`, one feed at a time so each
+    // count is a seek on `articles_feed_id_idx`.
+    let mut stmt = conn.prepare_cached(
+        "SELECT COUNT(*)
+         FROM articles a
+         LEFT JOIN statuses s ON a.article_id = s.article_id
+         WHERE a.feed_id = ?1 AND COALESCE(s.read, 0) = 0",
+    )?;
+    let mut out = HashMap::new();
+    for feed_id in feed_ids {
+        let count: i64 = stmt.query_row([feed_id], |row| row.get(0))?;
+        if count > 0 {
+            out.insert(feed_id.clone(), count);
+        }
+    }
+    Ok(out)
+}
+
 fn unread_counts_by_feed(conn: &mut Connection) -> Result<HashMap<String, i64>> {
     let mut stmt = conn.prepare_cached(
         "SELECT a.feed_id, COUNT(*)
@@ -3535,6 +3565,35 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn unread_counts_for_feeds_matches_the_full_count() {
+        let mut conn = in_memory();
+        let mut other = fts_article("b1", "Other", "words");
+        other.feed_id = "other".to_string();
+        batch_insert(
+            &mut conn,
+            vec![
+                fts_article("a1", "One", "w"),
+                fts_article("a2", "Two", "w"),
+                other,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO statuses (article_id, read, starred, date_arrived)
+             VALUES ('a1', 1, 0, 0)",
+            [],
+        )
+        .unwrap();
+        let all = unread_counts_by_feed(&mut conn).unwrap();
+        let some =
+            unread_counts_for_feeds(&mut conn, &["feed".to_string(), "none".to_string()]).unwrap();
+        assert_eq!(some.get("feed"), all.get("feed"));
+        assert_eq!(some.get("feed"), Some(&1));
+        assert!(!some.contains_key("none"));
+        assert!(!some.contains_key("other"));
     }
 
     /// VACUUM renumbers the rowids of a table without an INTEGER PRIMARY
