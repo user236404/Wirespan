@@ -89,9 +89,6 @@ pub fn present(parent: &ViaductWindow, variant: ReaderAPIVariant) {
     }
     group.add(&user_row);
     group.add(&password_row);
-    for entry in [&endpoint_entry, &user_entry, &password_entry] {
-        entry.set_activates_default(true);
-    }
 
     let status = gtk::Label::builder()
         .halign(gtk::Align::Start)
@@ -166,6 +163,19 @@ pub fn present(parent: &ViaductWindow, variant: ReaderAPIVariant) {
     window.set_titlebar(Some(&gtk::HeaderBar::new()));
     window.set_default_widget(Some(&sign_in));
     crate::ui::close_on_escape(&window);
+    // Return in any field signs in. Not through the window's default
+    // widget: the NetNewsWire look moves the buttons into its own footer,
+    // which clears the default.
+    for entry in [&endpoint_entry, &user_entry, &password_entry] {
+        let sign_in = sign_in.downgrade();
+        entry.connect_activate(move |_| {
+            if let Some(button) = sign_in.upgrade()
+                && button.is_sensitive()
+            {
+                button.emit_clicked();
+            }
+        });
+    }
 
     {
         let window = window.downgrade();
