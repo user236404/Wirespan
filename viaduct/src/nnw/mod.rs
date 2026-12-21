@@ -60,6 +60,7 @@ pub mod image_finder;
 pub mod motion;
 pub mod palette;
 pub mod prefs;
+pub mod restore;
 pub mod row_text;
 pub mod scroll_edge;
 pub mod settings;

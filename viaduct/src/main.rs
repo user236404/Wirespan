@@ -344,5 +344,7 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
         viaduct::preferences::apply_fonts(&settings);
     }
     let window = ui::window::ViaductWindow::new(app, account);
+    viaduct::nnw::restore::apply_window_size(&window);
+    viaduct::nnw::restore::apply_panes(&window);
     window.present();
 }

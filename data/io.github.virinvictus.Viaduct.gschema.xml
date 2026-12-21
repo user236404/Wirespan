@@ -325,5 +325,56 @@
       </description>
     </key>
 
+    <key name="window-width" type="i">
+      <default>1200</default>
+      <summary>Main window width</summary>
+      <description>The main window's width when it was last closed, restored at launch.</description>
+    </key>
+
+    <key name="window-height" type="i">
+      <default>800</default>
+      <summary>Main window height</summary>
+      <description>The main window's height when it was last closed, restored at launch.</description>
+    </key>
+
+    <key name="window-maximized" type="b">
+      <default>false</default>
+      <summary>Main window maximized</summary>
+      <description>Whether the main window was maximized when it was last closed.</description>
+    </key>
+
+    <key name="sidebar-width" type="i">
+      <default>260</default>
+      <summary>Sidebar width</summary>
+      <description>The sidebar's width when the window was last closed.</description>
+    </key>
+
+    <key name="timeline-width" type="i">
+      <default>-1</default>
+      <summary>Timeline width</summary>
+      <description>The timeline's width when the window was last closed; -1 keeps the layout's own.</description>
+    </key>
+
+    <key name="selected-sidebar-item" type="s">
+      <default>""</default>
+      <summary>Selected sidebar row</summary>
+      <description>
+        The sidebar row selected when the window was last closed, as
+        "feed:URL", "folder:NAME", "smart:NAME" or "custom:NAME".
+      </description>
+    </key>
+
+    <key name="selected-article-id" type="s">
+      <default>""</default>
+      <summary>Selected article</summary>
+      <description>The article selected when the window was last closed.</description>
+    </key>
+
+    <key name="collapsed-folders" type="as">
+      <default>[]</default>
+      <summary>Collapsed folders</summary>
+      <description>Names of the sidebar folders that were collapsed when the window was last closed.</description>
+    </key>
+
   </schema>
 </schemalist>

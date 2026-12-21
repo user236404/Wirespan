@@ -119,6 +119,9 @@ pub(crate) mod imp {
         /// that feed's timeline and statuses load, its first unread
         /// article is selected.
         pub pending_first_unread: std::cell::Cell<bool>,
+        /// The article to select once the restored sidebar row's timeline
+        /// has loaded (`nnw::restore`).
+        pub pending_article_id: RefCell<Option<String>>,
         /// Phase 20c: once the user presses F9, they own the sidebar's
         /// visibility and width-driven auto-collapse stops touching it.
         pub sidebar_manual_override: std::cell::Cell<bool>,
@@ -250,6 +253,7 @@ impl ViaductWindow {
             let Some(window) = weak_for_close.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            crate::nnw::restore::save(&window);
 
             // Phase 17 background mode: when the user has enabled
             // run-in-background, hide the window instead of quitting so
@@ -576,7 +580,10 @@ impl ViaductWindow {
                         // fresh one it shows the honest "No articles yet —
                         // hit Sync" state. Either way the user starts on a
                         // navigable row, not a section header.
-                        window.select_first_feed();
+                        crate::nnw::restore::apply_collapsed_folders(&window);
+                        if !crate::nnw::restore::select_saved_sidebar_item(&window) {
+                            window.select_first_feed();
+                        }
                         if opml_empty && crate::ui::welcome_dialog::should_present() {
                             crate::ui::welcome_dialog::present(&window);
                         }
@@ -721,6 +728,7 @@ impl ViaductWindow {
                         if count == 0 && navigable_selection {
                             timeline.set_no_articles_state();
                         }
+                        crate::nnw::restore::select_pending_article(&window);
                         let populate_ms = populate_at.elapsed().as_millis();
 
                         let status_at = std::time::Instant::now();
@@ -2366,6 +2374,7 @@ impl ViaductWindow {
     /// a backgrounded viaduct could only be killed. Same path as the tray's
     /// Quit: `Application::quit` skips the hide-on-close branch.
     pub(crate) fn act_quit(&self) {
+        crate::nnw::restore::save(self);
         crate::tray::stop_service();
         let imp = self.imp();
         imp.sidebar_view.get().unparent_popovers();

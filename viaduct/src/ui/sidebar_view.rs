@@ -120,6 +120,10 @@ mod imp {
         /// was on, so the window's selection handler doesn't refetch the
         /// timeline for a row that didn't change.
         pub(crate) restoring_selection: std::cell::Cell<bool>,
+        /// Names of the folders the user collapsed. The tree expands
+        /// every folder it builds, so each rebuild collapses these again
+        /// (`nnw::restore` seeds it at launch and saves it at close).
+        pub(crate) collapsed_folders: RefCell<std::collections::HashSet<String>>,
         /// The status bar's unread-total callback (the window registers
         /// one; invoked at the end of every successful count round).
         pub(crate) unread_total_listener: RefCell<Option<UnreadTotalListener>>,
@@ -458,6 +462,7 @@ impl SidebarView {
             .map(|item| sidebar_item_key(&item));
         // The controller rebuild already changes the rows (and so the
         // selection), so the flag covers it as well as the root refresh.
+        self.remember_collapsed_folders();
         self.imp().restoring_selection.set(true);
         if let Some(controller) = self.imp().controller.get() {
             controller.rebuild();
@@ -465,6 +470,7 @@ impl SidebarView {
         if let Some(data_source) = self.imp().data_source.get() {
             data_source.refresh_root();
         }
+        self.collapse_remembered_folders();
         let restored = previous
             .as_deref()
             .is_some_and(|key| self.select_by_key(key));
@@ -514,7 +520,65 @@ impl SidebarView {
     }
 
     /// Select the row whose item has `key` (see `sidebar_item_key`).
-    fn select_by_key(&self, key: &str) -> bool {
+    /// Note which folder rows are collapsed right now, adding to and
+    /// removing from the remembered set. Folders not in the tree keep
+    /// their entry, so a folder hidden by a filter stays collapsed.
+    pub(crate) fn remember_collapsed_folders(&self) {
+        let Some(model) = self.selection().model() else {
+            return;
+        };
+        let mut set = self.imp().collapsed_folders.borrow_mut();
+        for i in 0..model.n_items() {
+            let Some(row) = model.item(i).and_downcast::<gtk::TreeListRow>() else {
+                continue;
+            };
+            let folder = row
+                .item()
+                .and_downcast::<TreeNode>()
+                .and_then(|node| node.represented_object())
+                .and_then(|obj| match obj.downcast_ref::<SidebarItem>() {
+                    Some(SidebarItem::Folder(folder)) => Some(folder.name.clone()),
+                    _ => None,
+                });
+            if let Some(name) = folder {
+                if row.is_expanded() {
+                    set.remove(&name);
+                } else {
+                    set.insert(name);
+                }
+            }
+        }
+    }
+
+    /// Collapse the remembered folders in the current tree.
+    pub(crate) fn collapse_remembered_folders(&self) {
+        let set = self.imp().collapsed_folders.borrow().clone();
+        if set.is_empty() {
+            return;
+        }
+        let Some(model) = self.selection().model() else {
+            return;
+        };
+        // Collapsing removes the rows under a folder, so walk from the end.
+        for i in (0..model.n_items()).rev() {
+            let Some(row) = model.item(i).and_downcast::<gtk::TreeListRow>() else {
+                continue;
+            };
+            let is_collapsed_folder = row
+                .item()
+                .and_downcast::<TreeNode>()
+                .and_then(|node| node.represented_object())
+                .is_some_and(|obj| {
+                    matches!(obj.downcast_ref::<SidebarItem>(),
+                        Some(SidebarItem::Folder(folder)) if set.contains(&folder.name))
+                });
+            if is_collapsed_folder && row.is_expanded() {
+                row.set_expanded(false);
+            }
+        }
+    }
+
+    pub(crate) fn select_by_key(&self, key: &str) -> bool {
         let selection = self.selection();
         let Some(model) = selection.model() else {
             return false;
@@ -907,7 +971,7 @@ fn menu_from(groups: &[crate::nnw::context_menu::Group]) -> gio::Menu {
 /// Stable identity of a sidebar row across tree rebuilds: a feed by URL
 /// (a rename or move changes everything else), a folder by name, a smart
 /// feed by name or id.
-fn sidebar_item_key(item: &SidebarItem) -> String {
+pub(crate) fn sidebar_item_key(item: &SidebarItem) -> String {
     match item {
         SidebarItem::SmartFeedGroup => "group:smart".to_string(),
         SidebarItem::CustomSmartFeedsGroup => "group:custom".to_string(),
