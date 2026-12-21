@@ -50,6 +50,7 @@ mod tests {
                 .is_some_and(|s| !s.has_key("appearance"))
         );
         assert_eq!(settings.string(keys::WINDOW_BUTTONS), "mac");
+        assert!(settings.boolean(keys::ROUNDED_CORNERS));
         assert!(settings.boolean(keys::SIDEBAR_GLOW));
         assert_eq!(settings.string(keys::TIMELINE_THUMBNAILS), "none");
         assert!(settings.boolean(keys::GLASS));

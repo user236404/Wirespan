@@ -77,6 +77,7 @@ use gtk::subclass::prelude::ObjectSubclassIsExt;
 /// `data/io.github.virinvictus.Viaduct.gschema.xml`).
 pub mod keys {
     pub const WINDOW_BUTTONS: &str = "window-buttons";
+    pub const ROUNDED_CORNERS: &str = "rounded-corners";
     pub const SIDEBAR_GLOW: &str = "sidebar-glow";
     pub const TIMELINE_THUMBNAILS: &str = "timeline-thumbnails";
     pub const GLASS: &str = "glass";

@@ -96,6 +96,7 @@ fn global_owner() -> gtk::Settings {
 pub fn install_stylesheet() {
     apply();
     connect_dark_changed(&global_owner(), |_| apply());
+    crate::nnw::style::follow_rounded_corners();
 }
 
 fn apply() {

@@ -289,6 +289,14 @@ fn appearance(settings: &gio::Settings, _parent: &ViaductWindow) -> gtk::Widget 
         ),
     );
     pane.row(
+        "Corners:",
+        &check(
+            settings,
+            nnw_keys::ROUNDED_CORNERS,
+            "Round windows, sheets and menus",
+        ),
+    );
+    pane.row(
         "Sidebar:",
         &check(
             settings,
