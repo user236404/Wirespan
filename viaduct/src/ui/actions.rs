@@ -62,6 +62,24 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     register(window, "add-miniflux-account", |w| {
         crate::ui::miniflux_account_dialog::present(w);
     });
+    register(window, "add-freshrss-account", |w| {
+        crate::ui::reader_api_account_dialog::present(
+            w,
+            crate::network::inoreader::ReaderAPIVariant::FreshRSS,
+        );
+    });
+    register(window, "add-bazqux-account", |w| {
+        crate::ui::reader_api_account_dialog::present(
+            w,
+            crate::network::inoreader::ReaderAPIVariant::BazQux,
+        );
+    });
+    register(window, "add-theoldreader-account", |w| {
+        crate::ui::reader_api_account_dialog::present(
+            w,
+            crate::network::inoreader::ReaderAPIVariant::TheOldReader,
+        );
+    });
     register(window, "update-credentials", |w| {
         crate::ui::update_credentials_dialog::present(w);
     });

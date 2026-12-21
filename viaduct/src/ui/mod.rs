@@ -26,6 +26,7 @@ pub mod batch;
 pub mod miniflux_account_dialog;
 pub mod open_uri;
 pub mod preferences_dialog;
+pub mod reader_api_account_dialog;
 pub mod reader_view;
 pub mod refresh;
 pub mod sidebar;

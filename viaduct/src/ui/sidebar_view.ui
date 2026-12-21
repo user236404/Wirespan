@@ -42,6 +42,18 @@
         <attribute name="action">win.add-miniflux-account</attribute>
       </item>
       <item>
+        <attribute name="label" translatable="yes">Add FreshRSS Account…</attribute>
+        <attribute name="action">win.add-freshrss-account</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Add BazQux Account…</attribute>
+        <attribute name="action">win.add-bazqux-account</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Add The Old Reader Account…</attribute>
+        <attribute name="action">win.add-theoldreader-account</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">Activity Log…</attribute>
         <attribute name="action">win.activity-log</attribute>
       </item>
