@@ -136,6 +136,46 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     register(window, "about", |w| w.act_about());
     register(window, "quit", |w| w.act_quit());
 
+    // NetNewsWire commands (`ui::nnw_actions`). The `-key` / `-menu`
+    // twins exist because a bare-key accelerator list is rewritten as the
+    // focus moves (`set_bare_key_accels`), which would drop a Ctrl
+    // accelerator sharing the action.
+    register(window, "mark-above-read", |w| w.act_mark_above_read());
+    register(window, "mark-below-read", |w| w.act_mark_below_read());
+    register(window, "clean-up", |w| w.act_clean_up());
+    register(window, "clean-up-key", |w| w.act_clean_up());
+    register(window, "go-today", |w| w.act_go_to_smart_feed("Today"));
+    register(window, "go-all-unread", |w| {
+        w.act_go_to_smart_feed("All Unread")
+    });
+    register(window, "go-starred", |w| w.act_go_to_smart_feed("Starred"));
+    register(window, "prev-subscription", |w| {
+        w.act_go_to_adjacent_subscription(false)
+    });
+    register(window, "next-subscription", |w| {
+        w.act_go_to_adjacent_subscription(true)
+    });
+    register(window, "next-unread-menu", |w| w.act_next_unread());
+    register(window, "toggle-read-menu", |w| w.act_toggle_read());
+    register(window, "toggle-star-menu", |w| w.act_toggle_star());
+    register(window, "mark-all-read-key", |w| w.act_mark_all_read());
+    register(window, "close-window", |w| w.close());
+    register(window, "collapse-folder", |w| {
+        w.act_set_selected_folder_expanded(false)
+    });
+    register(window, "expand-folder", |w| {
+        w.act_set_selected_folder_expanded(true)
+    });
+    register(window, "collapse-all-folders", |w| {
+        w.act_set_all_folders_expanded(false)
+    });
+    register(window, "expand-all-folders", |w| {
+        w.act_set_all_folders_expanded(true)
+    });
+    register(window, "delete-sidebar-item", |w| {
+        w.act_delete_selected_sidebar_item()
+    });
+
     if crate::is_debug_mode() {
         // Debug
         register(window, "debug-crash", |w| w.act_debug_crash());
@@ -192,6 +232,22 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     // NetNewsWire's Settings… is Command-comma.
     app.set_accels_for_action("win.preferences", &["<Ctrl>comma"]);
     app.set_accels_for_action("win.quit", &["<Ctrl>q"]);
+    // NetNewsWire's menu shortcuts, Command as Ctrl and Control+Command as
+    // Ctrl+Alt (MainMenu.xib).
+    app.set_accels_for_action("win.go-today", &["<Ctrl>1"]);
+    app.set_accels_for_action("win.go-all-unread", &["<Ctrl>2"]);
+    app.set_accels_for_action("win.go-starred", &["<Ctrl>3"]);
+    app.set_accels_for_action("win.next-unread-menu", &["<Ctrl>slash"]);
+    app.set_accels_for_action("win.toggle-read-menu", &["<Ctrl><Shift>u"]);
+    app.set_accels_for_action("win.toggle-star-menu", &["<Ctrl><Shift>l"]);
+    app.set_accels_for_action("win.mark-above-read", &["<Ctrl><Alt>k"]);
+    app.set_accels_for_action("win.mark-below-read", &["<Ctrl><Shift>k"]);
+    app.set_accels_for_action("win.clean-up", &["<Ctrl>apostrophe"]);
+    app.set_accels_for_action("win.show-read", &["<Ctrl><Shift>h"]);
+    app.set_accels_for_action("win.new-folder", &["<Ctrl><Shift>n"]);
+    app.set_accels_for_action("win.export-opml", &["<Ctrl><Alt>e"]);
+    app.set_accels_for_action("win.activity-log", &["<Ctrl>8"]);
+    app.set_accels_for_action("win.close-window", &["<Ctrl>w"]);
 
     // While a text field has the focus (the search field, a rename), the
     // bare keys are typing: take their accelerators off, and put them
@@ -217,17 +273,25 @@ pub(crate) fn sync_bare_key_accels(window: &ViaductWindow) {
 /// while these are on, typing "Bondi" into the search field fires
 /// next-unread for the `n` and mark-older-read for the `o` instead of
 /// typing them (and Return opens the browser, Escape closes the article).
+///
+/// The keys follow NetNewsWire's `GlobalKeyboardShortcuts.plist`: `k` marks
+/// all as read and `m` marks unread and goes on to the next unread, as
+/// there. `j` stays as an extra way down the list.
 const BARE_KEY_ACCELS: &[(&str, &[&str])] = &[
-    ("win.next-unread", &["n"]),
+    ("win.next-unread", &["n", "plus"]),
     ("win.prev-unread", &["minus"]),
     ("win.select-next", &["Down", "j"]),
-    ("win.select-prev", &["Up", "k"]),
-    ("win.toggle-read", &["r", "m"]),
-    ("win.mark-unread-advance", &["<Shift>m"]),
+    ("win.select-prev", &["Up"]),
+    ("win.toggle-read", &["r", "u"]),
+    ("win.mark-unread-advance", &["m", "<Shift>m"]),
     ("win.toggle-star", &["s"]),
+    ("win.mark-all-read-key", &["k"]),
     ("win.mark-all-read-advance", &["l"]),
     ("win.mark-older-read", &["o"]),
-    ("win.open-in-browser", &["b", "Return"]),
+    ("win.open-in-browser", &["b", "Return", "KP_Enter"]),
+    ("win.prev-subscription", &["a"]),
+    ("win.next-subscription", &["z"]),
+    ("win.clean-up-key", &["quotedbl"]),
     ("win.close-article", &["Escape"]),
 ];
 

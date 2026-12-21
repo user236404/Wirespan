@@ -24,6 +24,7 @@ pub mod article_renderer_widget;
 pub mod avatar;
 pub mod batch;
 pub mod miniflux_account_dialog;
+pub mod nnw_actions;
 pub mod open_uri;
 pub mod preferences_dialog;
 pub mod reader_api_account_dialog;

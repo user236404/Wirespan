@@ -41,19 +41,61 @@ Licensed under the MIT License. See LICENSE in the project root for details.
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Move Up List</property>
-                <property name="accelerator">Up k</property>
+                <property name="accelerator">Up</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Next Unread</property>
-                <property name="accelerator">n</property>
+                <property name="accelerator">n plus &lt;Ctrl&gt;slash</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Previous Unread</property>
                 <property name="accelerator">minus</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Previous Subscription</property>
+                <property name="accelerator">a</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Next Subscription</property>
+                <property name="accelerator">z</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Today</property>
+                <property name="accelerator">&lt;Ctrl&gt;1</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">All Unread</property>
+                <property name="accelerator">&lt;Ctrl&gt;2</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Starred</property>
+                <property name="accelerator">&lt;Ctrl&gt;3</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Collapse / Expand Folder</property>
+                <property name="accelerator">comma period</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Collapse / Expand All Folders</property>
+                <property name="accelerator">semicolon apostrophe</property>
               </object>
             </child>
           </object>
@@ -64,25 +106,25 @@ Licensed under the MIT License. See LICENSE in the project root for details.
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle Read</property>
-                <property name="accelerator">r m</property>
+                <property name="accelerator">r u &lt;Ctrl&gt;&lt;Shift&gt;u</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Mark Unread and Go to Next Unread</property>
-                <property name="accelerator">&lt;Shift&gt;m</property>
+                <property name="accelerator">m</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle Starred</property>
-                <property name="accelerator">s</property>
+                <property name="accelerator">s &lt;Ctrl&gt;&lt;Shift&gt;l</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Mark All as Read</property>
-                <property name="accelerator">&lt;Ctrl&gt;k</property>
+                <property name="accelerator">k &lt;Ctrl&gt;k</property>
               </object>
             </child>
             <child>
@@ -95,6 +137,30 @@ Licensed under the MIT License. See LICENSE in the project root for details.
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Mark Older as Read</property>
                 <property name="accelerator">o</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Mark Above as Read</property>
+                <property name="accelerator">&lt;Ctrl&gt;&lt;Alt&gt;k</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Mark Below as Read</property>
+                <property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;k</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Clean Up Articles</property>
+                <property name="accelerator">quotedbl &lt;Ctrl&gt;apostrophe</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Hide Read Articles</property>
+                <property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;h</property>
               </object>
             </child>
           </object>
@@ -147,6 +213,30 @@ Licensed under the MIT License. See LICENSE in the project root for details.
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Add Feed</property>
                 <property name="accelerator">&lt;Ctrl&gt;n</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">New Folder</property>
+                <property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;n</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Export Subscriptions</property>
+                <property name="accelerator">&lt;Ctrl&gt;&lt;Alt&gt;e</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Activity Log</property>
+                <property name="accelerator">&lt;Ctrl&gt;8</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Close Window</property>
+                <property name="accelerator">&lt;Ctrl&gt;w</property>
               </object>
             </child>
             <child>

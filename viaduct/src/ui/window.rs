@@ -539,6 +539,7 @@ impl ViaductWindow {
         );
 
         self.install_timeline_capture_shortcuts();
+        crate::ui::nnw_actions::install_sidebar_keys(self);
 
         // Article pane starts in the empty state. The pane's own template
         // defaults to its empty page; calling `clear()` here is
@@ -1271,7 +1272,7 @@ impl ViaductWindow {
 
     /// The currently-selected timeline article, decoded from the selection.
     /// `None` when nothing is selected or the selected row isn't an article.
-    fn selected_article(&self) -> Option<(ArticleNode, crate::models::Article)> {
+    pub(crate) fn selected_article(&self) -> Option<(ArticleNode, crate::models::Article)> {
         let item = self.imp().timeline_view.get().selection().selected_item()?;
         let node = item.downcast_ref::<ArticleNode>()?;
         let article = node.article()?;
@@ -1279,7 +1280,7 @@ impl ViaductWindow {
     }
 
     /// The sidebar row whose articles the timeline shows, if any.
-    fn current_sidebar_item(&self) -> Option<SidebarItem> {
+    pub(crate) fn current_sidebar_item(&self) -> Option<SidebarItem> {
         let model = self.imp().sidebar_view.get().list_view().model()?;
         let sel = model.downcast_ref::<gtk::SingleSelection>()?;
         selected_sidebar_item(sel)
@@ -1289,7 +1290,7 @@ impl ViaductWindow {
     /// writes through `Account::set_articles_read`, which keeps each
     /// article's stored star (a row's own star may still be the
     /// placeholder from before its status loaded).
-    fn set_read_ids(&self, ids: Vec<String>, read: bool) {
+    pub(crate) fn set_read_ids(&self, ids: Vec<String>, read: bool) {
         if ids.is_empty() {
             return;
         }
@@ -2898,7 +2899,7 @@ impl ViaductWindow {
 
     /// `for_article`: the controller is the article's. In the NetNewsWire
     /// layout Up and Down scroll the article there, as in NetNewsWire, so
-    /// they are left out (j and k still move the timeline).
+    /// they are left out (j still moves the timeline).
     fn build_nav_capture_controller(for_article: bool) -> gtk::ShortcutController {
         let controller = gtk::ShortcutController::new();
         controller.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -2908,15 +2909,20 @@ impl ViaductWindow {
             ("Down", "win.select-next"),
             ("j", "win.select-next"),
             ("n", "win.next-unread"),
+            ("plus", "win.next-unread"),
             ("Up", "win.select-prev"),
-            ("k", "win.select-prev"),
             ("minus", "win.prev-unread"),
             // Space / Shift+Space removed — WebKit owns article-pane
             // page-down/up natively (pre1.6). Re-add once we have an
             // at-bottom monitor for the smart-read advance behaviour.
             ("r", "win.toggle-read"),
-            ("m", "win.toggle-read"),
+            ("u", "win.toggle-read"),
+            ("m", "win.mark-unread-advance"),
             ("<Shift>m", "win.mark-unread-advance"),
+            ("k", "win.mark-all-read-key"),
+            ("a", "win.prev-subscription"),
+            ("z", "win.next-subscription"),
+            ("quotedbl", "win.clean-up-key"),
             ("s", "win.toggle-star"),
             ("b", "win.open-in-browser"),
             ("Return", "win.open-in-browser"),
