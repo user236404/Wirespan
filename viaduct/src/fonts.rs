@@ -3,8 +3,8 @@
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
 //! Bundled-font installation. Lives in the binary crate (rather than
-//! `viaduct-core::paths`) because installing fonts and refreshing
-//! `fc-cache` is a GTK-runtime concern — the fonts only matter for the
+//! `viaduct-core::paths`) because installing fonts is a GTK-runtime
+//! concern — the fonts only matter for the
 //! WebKit article pane's typography, not for any headless code path.
 //!
 //! Run from `main.rs` after `paths::ensure_dirs` so the `~/.local/share/fonts/viaduct`
@@ -48,15 +48,14 @@ pub fn install_bundled() -> Result<()> {
         }
     }
 
+    // No `fc-cache` here. Running it blocked startup for about 2 s on
+    // every launch that wrote a font (mostly sleeping, so the directory's
+    // timestamp would move past the cache's), before GTK had shown
+    // anything. Fontconfig scans a font directory whose cache is missing
+    // or stale when the process first uses it, and a handful of files
+    // takes milliseconds, so the fonts are there for this run anyway.
     if changed {
-        tracing::info!(
-            "Installed bundled fonts to {}. Rebuilding font cache...",
-            target_dir.display()
-        );
-        let _ = std::process::Command::new("fc-cache")
-            .arg("-f")
-            .arg(&target_dir)
-            .status();
+        tracing::info!("Installed bundled fonts to {}", target_dir.display());
     }
     Ok(())
 }
