@@ -317,6 +317,12 @@ pub fn present(parent: &ViaductWindow) {
                                     "Miniflux account stored. Restart viaduct, then refresh, to pull your subscriptions.".to_string()
                                 } else if parent.account().is_miniflux_account() {
                                     "Miniflux credentials updated.".to_string()
+                                } else if parent.account().reader_api_variant()
+                                    != Some(crate::network::inoreader::ReaderAPIVariant::Inoreader)
+                                {
+                                    // FreshRSS, BazQux and The Old Reader come
+                                    // after Miniflux in the startup sniff.
+                                    "Miniflux account stored. Restart viaduct to switch to it, then refresh.".to_string()
                                 } else {
                                     "Miniflux account stored. Inoreader credentials are also present, so Inoreader stays active until they are removed; restart applies Miniflux only after that.".to_string()
                                 }
