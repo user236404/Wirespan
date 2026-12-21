@@ -71,6 +71,7 @@ pub mod style;
 pub mod thumbnails;
 pub mod timeline;
 pub mod toolbar;
+pub mod warmup;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
