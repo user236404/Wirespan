@@ -25,6 +25,7 @@ pub mod avatar;
 pub mod batch;
 pub mod dinosaurs_dialog;
 pub mod error_log_dialog;
+pub mod image_shrink;
 pub mod miniflux_account_dialog;
 pub mod nnw_actions;
 pub mod open_uri;

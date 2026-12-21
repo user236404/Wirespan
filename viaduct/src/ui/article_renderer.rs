@@ -992,9 +992,37 @@ pub fn install_image_uri_scheme(ctx: &webkit6::WebContext, image_cache: Arc<Imag
 
             match rx.await {
                 Ok(Some(bytes)) => {
-                    let mime = sniff_image_mime(&bytes);
-                    let len = bytes.len() as i64;
-                    let g_bytes = glib::Bytes::from_owned(bytes);
+                    // A very large picture goes to WebKit shrunk, so it
+                    // scales down smoothly (`image_shrink`).
+                    let scale = request
+                        .web_view()
+                        .map_or(1, |view| view.scale_factor())
+                        .max(1);
+                    let max_side = crate::ui::image_shrink::COLUMN_MAX * scale;
+                    let key = format!("{scale}x {original_url}");
+                    let g_bytes = match crate::ui::image_shrink::cached(&key) {
+                        Some(shrunk) => shrunk,
+                        None => {
+                            let mime = sniff_image_mime(&bytes);
+                            let (bytes, shrunk) = gio::spawn_blocking(move || {
+                                let shrunk =
+                                    crate::ui::image_shrink::shrink(&bytes, mime, max_side);
+                                (bytes, shrunk)
+                            })
+                            .await
+                            .unwrap_or_else(|_| (Vec::new(), None));
+                            match shrunk {
+                                Some(shrunk) => {
+                                    let shrunk = glib::Bytes::from_owned(shrunk);
+                                    crate::ui::image_shrink::remember(&key, shrunk.clone());
+                                    shrunk
+                                }
+                                None => glib::Bytes::from_owned(bytes),
+                            }
+                        }
+                    };
+                    let mime = sniff_image_mime(&g_bytes);
+                    let len = g_bytes.len() as i64;
                     let stream = gio::MemoryInputStream::from_bytes(&g_bytes);
                     request.finish(&stream, len, Some(mime));
                 }
