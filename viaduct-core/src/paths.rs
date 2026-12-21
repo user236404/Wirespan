@@ -37,7 +37,8 @@ pub fn opml_path() -> Result<PathBuf> {
 }
 
 /// The subscription list for one account kind: `local.opml` for the local
-/// account, `inoreader.opml` / `miniflux.opml` for the sync accounts. Each
+/// account, `inoreader.opml` / `miniflux.opml` / `freshrss.opml` /
+/// `bazqux.opml` / `theoldreader.opml` for the sync accounts. Each
 /// account has its own file because a sync account's reconcile is
 /// server-authoritative: sharing `local.opml` meant signing in to a sync
 /// account replaced the local subscriptions with the server's list.
@@ -46,6 +47,9 @@ pub fn account_opml_path(kind: AccountKind) -> Result<PathBuf> {
         AccountKind::Local => opml_path()?,
         AccountKind::Inoreader => data_dir()?.join("inoreader.opml"),
         AccountKind::Miniflux => data_dir()?.join("miniflux.opml"),
+        AccountKind::FreshRSS => data_dir()?.join("freshrss.opml"),
+        AccountKind::BazQux => data_dir()?.join("bazqux.opml"),
+        AccountKind::TheOldReader => data_dir()?.join("theoldreader.opml"),
     })
 }
 
@@ -55,6 +59,22 @@ pub enum AccountKind {
     Local,
     Inoreader,
     Miniflux,
+    FreshRSS,
+    BazQux,
+    TheOldReader,
+}
+
+impl AccountKind {
+    /// The kind of a Reader API account.
+    pub fn for_reader_api(variant: crate::network::inoreader::ReaderAPIVariant) -> Self {
+        use crate::network::inoreader::ReaderAPIVariant;
+        match variant {
+            ReaderAPIVariant::Inoreader => Self::Inoreader,
+            ReaderAPIVariant::FreshRSS => Self::FreshRSS,
+            ReaderAPIVariant::BazQux => Self::BazQux,
+            ReaderAPIVariant::TheOldReader => Self::TheOldReader,
+        }
+    }
 }
 
 /// v2.7.0 — JSON store for user-defined Smart Feeds. Sits beside the

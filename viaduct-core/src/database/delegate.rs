@@ -88,9 +88,44 @@ impl SyncRateLimiter {
 /// on the sync's two list calls (NNW keys these "subscriptions" /
 /// "tags" in its account settings; our account-level store is the
 /// articles `db_info` table). Each carries `-etag` and `-last-modified`
-/// suffixes; an empty value means "absent".
+/// suffixes; an empty value means "absent". These are Inoreader's; the
+/// other Reader API services key theirs by variant (`reader_api_key`).
 const SYNC_CGET_SUBSCRIPTIONS: &str = "sync-cget-subscriptions";
 const SYNC_CGET_TAGS: &str = "sync-cget-tags";
+
+/// The `db_info` key for one of a Reader API account's sync markers.
+/// The table is shared by every account Viaduct has had, so each service
+/// keeps its own: signing in to FreshRSS after Inoreader must not reuse
+/// Inoreader's last-fetch time or conditional-GET validators. Inoreader
+/// keeps the names it has always used, so existing installs carry on.
+pub fn reader_api_key(variant: ReaderAPIVariant, marker: ReaderAPIMarker) -> String {
+    let inoreader = variant == ReaderAPIVariant::Inoreader;
+    match marker {
+        ReaderAPIMarker::SubscriptionsCget if inoreader => SYNC_CGET_SUBSCRIPTIONS.to_string(),
+        ReaderAPIMarker::TagsCget if inoreader => SYNC_CGET_TAGS.to_string(),
+        ReaderAPIMarker::LastArticleFetch if inoreader => {
+            INOREADER_LAST_ARTICLE_FETCH_KEY.to_string()
+        }
+        ReaderAPIMarker::DecimalIds if inoreader => INOREADER_DECIMAL_IDS_KEY.to_string(),
+        ReaderAPIMarker::SubscriptionsCget => {
+            format!("{}-cget-subscriptions", variant.keyring_id())
+        }
+        ReaderAPIMarker::TagsCget => format!("{}-cget-tags", variant.keyring_id()),
+        ReaderAPIMarker::LastArticleFetch => {
+            format!("{}-last-article-fetch", variant.keyring_id())
+        }
+        ReaderAPIMarker::DecimalIds => format!("{}-decimal-ids-v1", variant.keyring_id()),
+    }
+}
+
+/// The sync markers a Reader API account keeps in `db_info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReaderAPIMarker {
+    SubscriptionsCget,
+    TagsCget,
+    LastArticleFetch,
+    DecimalIds,
+}
 
 /// `db_info` flag: Inoreader articles are stored under the server's
 /// canonical decimal item id (NNW's `syncServiceID` contract, the shape
@@ -184,6 +219,12 @@ pub trait AccountDelegate: Send + Sync {
     /// refresher; see that method for the identity-collision reason).
     fn is_miniflux(&self) -> bool {
         false
+    }
+
+    /// The Reader API service this delegate syncs with, or `None` for
+    /// the local and Miniflux delegates.
+    fn reader_api_variant(&self) -> Option<ReaderAPIVariant> {
+        None
     }
 
     // --- Server halves of the sidebar CRUD ops. The Account performs
@@ -314,23 +355,46 @@ impl AccountDelegate for LocalAccountDelegate {
     }
 }
 
-pub struct InoreaderAccountDelegate {
+/// The Reader API account delegate (NNW `ReaderAPIAccountDelegate`):
+/// Inoreader, FreshRSS, BazQux and The Old Reader, which differ only in
+/// the variant its caller is built for.
+pub struct ReaderAPIAccountDelegate {
     caller: ReaderAPICaller,
     rate_limiter: SyncRateLimiter,
 }
 
-impl Default for InoreaderAccountDelegate {
+/// The name this delegate had while Inoreader was its only service.
+pub type InoreaderAccountDelegate = ReaderAPIAccountDelegate;
+
+impl Default for ReaderAPIAccountDelegate {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl InoreaderAccountDelegate {
+impl ReaderAPIAccountDelegate {
+    /// An Inoreader delegate.
     pub fn new() -> Self {
+        Self::for_variant(ReaderAPIVariant::Inoreader, None)
+    }
+
+    /// A delegate for `variant`. `endpoint` is the server address a
+    /// FreshRSS account was set up with; it is read again from the
+    /// keyring before each sync, so a changed address applies without a
+    /// restart.
+    pub fn for_variant(variant: ReaderAPIVariant, endpoint: Option<&str>) -> Self {
         Self {
-            caller: ReaderAPICaller::new(ReaderAPIVariant::Inoreader),
+            caller: ReaderAPICaller::with_endpoint(variant, endpoint),
             rate_limiter: SyncRateLimiter::new(),
         }
+    }
+
+    pub fn variant(&self) -> ReaderAPIVariant {
+        self.caller.variant()
+    }
+
+    fn key(&self, marker: ReaderAPIMarker) -> String {
+        reader_api_key(self.variant(), marker)
     }
 
     /// True when Inoreader's Zone 1 (read) usage is close enough to the
@@ -359,16 +423,26 @@ impl InoreaderAccountDelegate {
     }
 
     async fn get_auth_token(&self) -> Result<String> {
-        let creds = fetch_credentials("inoreader").await?.ok_or_else(|| {
-            ViaductError::Network(NetworkError::Auth(
-                "no Inoreader credentials in the keyring".to_string(),
-            ))
-        })?;
+        let variant = self.variant();
+        let name = variant.display_name();
+        if variant.needs_endpoint()
+            && let Some(endpoint) =
+                crate::network::credentials::fetch_endpoint(variant.keyring_id()).await?
+        {
+            self.caller.set_endpoint(&endpoint);
+        }
+        let creds = fetch_credentials(variant.keyring_id())
+            .await?
+            .ok_or_else(|| {
+                ViaductError::Network(NetworkError::Auth(format!(
+                    "no {name} credentials in the keyring"
+                )))
+            })?;
 
         let password = creds.password.ok_or_else(|| {
-            ViaductError::Network(NetworkError::Auth(
-                "stored Inoreader credentials carry no password".to_string(),
-            ))
+            ViaductError::Network(NetworkError::Auth(format!(
+                "stored {name} credentials carry no password"
+            )))
         })?;
         self.caller
             .validate_credentials(&creds.username, &password)
@@ -382,8 +456,10 @@ impl InoreaderAccountDelegate {
         // 1. Sync Folders and Feeds. Both lists ride account-level
         // conditional GET (NNW `e69cb835a`); a 304 skips the reconcile
         // rather than reconciling against a half-present server picture.
-        let sub_cget = load_conditional_get(account, SYNC_CGET_SUBSCRIPTIONS).await?;
-        let tags_cget = load_conditional_get(account, SYNC_CGET_TAGS).await?;
+        let sub_cget_key = self.key(ReaderAPIMarker::SubscriptionsCget);
+        let tags_cget_key = self.key(ReaderAPIMarker::TagsCget);
+        let sub_cget = load_conditional_get(account, &sub_cget_key).await?;
+        let tags_cget = load_conditional_get(account, &tags_cget_key).await?;
         let mut subscriptions = self
             .caller
             .retrieve_subscriptions(auth_token, &sub_cget)
@@ -434,8 +510,8 @@ impl InoreaderAccountDelegate {
                 // Markers commit only after the reconcile is applied, so an
                 // interrupted cycle can't 304 away its own retry (the
                 // v3.4.0 `5e33560da` ordering rule, list-shaped).
-                store_conditional_get(account, SYNC_CGET_SUBSCRIPTIONS, &subscription_cget).await?;
-                store_conditional_get(account, SYNC_CGET_TAGS, &tag_cget).await?;
+                store_conditional_get(account, &sub_cget_key, &subscription_cget).await?;
+                store_conditional_get(account, &tags_cget_key, &tag_cget).await?;
             }
             // Both lists 304 (or a refetch above still came back without
             // a list): nothing changed server-side, so skipping loses
@@ -451,10 +527,11 @@ impl InoreaderAccountDelegate {
         // once the subscription list is known. Only hashed rows in this
         // account's own feeds go, and starred ones stay, so articles a
         // local account keeps in the same database are left alone.
-        if account
-            .db_info_get(INOREADER_DECIMAL_IDS_KEY)
-            .await?
-            .is_none()
+        // The Old Reader's ids aren't decimal, so there is nothing to
+        // move, and a newly added service never stored hashed ids.
+        let decimal_ids_key = self.key(ReaderAPIMarker::DecimalIds);
+        if self.variant() == ReaderAPIVariant::Inoreader
+            && account.db_info_get(&decimal_ids_key).await?.is_none()
         {
             let feed_ids = crate::database::accounts::opml_feed_ids(&account.load_opml().await?);
             if !feed_ids.is_empty() {
@@ -463,7 +540,7 @@ impl InoreaderAccountDelegate {
                     removed,
                     "inoreader: dropped articles stored under hashed ids"
                 );
-                account.db_info_set(INOREADER_DECIMAL_IDS_KEY, "1").await?;
+                account.db_info_set(&decimal_ids_key, "1").await?;
             }
         }
 
@@ -570,8 +647,9 @@ impl InoreaderAccountDelegate {
             // Without it only unread and starred items ever arrived, so a
             // new profile had none of the account's read history.
             let fetch_start = chrono::Utc::now().timestamp();
+            let last_fetch_key = self.key(ReaderAPIMarker::LastArticleFetch);
             let since = account
-                .db_info_get(INOREADER_LAST_ARTICLE_FETCH_KEY)
+                .db_info_get(&last_fetch_key)
                 .await?
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(fetch_start - ARTICLE_HISTORY_SECS);
@@ -670,7 +748,7 @@ impl InoreaderAccountDelegate {
                     .await?;
             }
             account
-                .db_info_set(INOREADER_LAST_ARTICLE_FETCH_KEY, &fetch_start.to_string())
+                .db_info_set(&last_fetch_key, &fetch_start.to_string())
                 .await?;
         }
 
@@ -685,7 +763,7 @@ impl InoreaderAccountDelegate {
                         let stream_id = stream_id.clone();
                         // The server's decimal item id, the same id its
                         // unread/starred lists and the status sends use.
-                        let article_id = entry.unique_id();
+                        let article_id = entry.unique_id_for(self.variant());
 
                         let date_published = entry
                             .published_timestamp
@@ -743,7 +821,7 @@ impl InoreaderAccountDelegate {
     }
 }
 
-impl AccountDelegate for InoreaderAccountDelegate {
+impl AccountDelegate for ReaderAPIAccountDelegate {
     fn refresh_all(
         &self,
         account: Arc<Account>,
@@ -914,10 +992,19 @@ impl AccountDelegate for InoreaderAccountDelegate {
                     self.caller.delete_subscription(&token, id).await?;
                 }
             }
+            // The Old Reader has no disable-tag call; its label goes
+            // away with the last feed in it (NNW `removeFolder`).
+            if self.variant() == ReaderAPIVariant::TheOldReader {
+                return Ok(());
+            }
             self.caller
                 .delete_tag(&token, &format!("user/-/label/{name}"))
                 .await
         })
+    }
+
+    fn reader_api_variant(&self) -> Option<ReaderAPIVariant> {
+        Some(self.variant())
     }
 
     fn import_opml(
@@ -2034,5 +2121,37 @@ mod tests {
             !zone1_usage_near_limit(-1, 100),
             "negative usage never trips"
         );
+    }
+
+    #[test]
+    fn reader_api_markers_are_keyed_by_service() {
+        use ReaderAPIMarker::*;
+        // Inoreader keeps the names existing installs already have.
+        let ino = ReaderAPIVariant::Inoreader;
+        assert_eq!(
+            reader_api_key(ino, SubscriptionsCget),
+            "sync-cget-subscriptions"
+        );
+        assert_eq!(reader_api_key(ino, TagsCget), "sync-cget-tags");
+        assert_eq!(
+            reader_api_key(ino, LastArticleFetch),
+            "inoreader-last-article-fetch"
+        );
+        assert_eq!(reader_api_key(ino, DecimalIds), "inoreader-decimal-ids-v1");
+        assert_eq!(
+            reader_api_key(ReaderAPIVariant::FreshRSS, LastArticleFetch),
+            "freshrss-last-article-fetch"
+        );
+        assert_eq!(
+            reader_api_key(ReaderAPIVariant::TheOldReader, TagsCget),
+            "theoldreader-cget-tags"
+        );
+        // No two services share a key.
+        let mut seen = std::collections::HashSet::new();
+        for variant in ReaderAPIVariant::ALL {
+            for marker in [SubscriptionsCget, TagsCget, LastArticleFetch, DecimalIds] {
+                assert!(seen.insert(reader_api_key(variant, marker)));
+            }
+        }
     }
 }

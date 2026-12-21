@@ -27,7 +27,7 @@ Modern feed readers tend to be Electron / browser-engine apps with sprawling mem
 | Feature | Notes |
 |---|---|
 | **NetNewsWire-faithful parsing** | RSS 2.0, RDF, Atom, JSON Feed, RSS-in-JSON. Permissive `DateParser` ported from `RSDateParser`. CDATA, `xhtml`-typed Atom content, `<media:*>` namespace, MD5 synthetic IDs. |
-| **Local + Inoreader accounts** | Local OPML-on-disk account; Inoreader sync engine ported from NNW's ReaderAPI. Other remote sync engines deliberately out of scope. |
+| **Local, Inoreader, Miniflux and Reader API accounts** | Local OPML-on-disk account; Inoreader sync engine ported from NNW's ReaderAPI, which this fork also points at FreshRSS, BazQux and The Old Reader; self-hosted Miniflux. Other remote sync engines deliberately out of scope. |
 | **Smart Feeds** | Today / All Unread / Starred: virtual feeds via SQLite + FTS5 queries. |
 | **Single-writer DB worker** | Every SQLite write funnels through a dedicated tokio task. The GTK thread never blocks on I/O. |
 | **Locked-down WebKit pane** | One `WebKitWebView` for article rendering. JS / WebGL / WebRTC / DevTools / LocalStorage / IndexedDB all OFF. Strict CSP routes images through a custom `viaduct-img://` URI scheme so the WebView gets zero direct internet access. |

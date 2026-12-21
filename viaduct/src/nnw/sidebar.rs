@@ -166,7 +166,9 @@ pub(crate) fn account_name(account: &crate::database::accounts::Account) -> &'st
     } else if account.is_miniflux_account() {
         "Miniflux"
     } else {
-        "Inoreader"
+        account
+            .reader_api_variant()
+            .map_or("Inoreader", |variant| variant.display_name())
     }
 }
 

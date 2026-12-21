@@ -98,17 +98,128 @@ fn resolve_app_credentials(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The Reader API services Viaduct syncs with (NNW `ReaderAPIVariant`).
+/// They speak the same protocol and differ in a few places: where the
+/// API lives (a fixed host, or the user's own server for FreshRSS),
+/// whether requests carry Inoreader's app registration, and how The Old
+/// Reader writes item ids. NNW's `generic` case has no sign-in of its
+/// own there either, so it isn't offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReaderAPIVariant {
     Inoreader,
+    FreshRSS,
+    BazQux,
+    TheOldReader,
 }
 
 impl ReaderAPIVariant {
-    pub fn host(&self) -> &'static str {
+    /// Every variant, in the order the backend sniff and the menus use.
+    pub const ALL: [ReaderAPIVariant; 4] = [
+        Self::Inoreader,
+        Self::FreshRSS,
+        Self::BazQux,
+        Self::TheOldReader,
+    ];
+
+    /// The fixed API host, or `None` for FreshRSS, whose API is on the
+    /// user's own server.
+    pub fn host(&self) -> Option<&'static str> {
         match self {
-            Self::Inoreader => "https://www.inoreader.com",
+            Self::Inoreader => Some("https://www.inoreader.com"),
+            Self::BazQux => Some("https://bazqux.com"),
+            Self::TheOldReader => Some("https://theoldreader.com"),
+            Self::FreshRSS => None,
         }
     }
+
+    /// Whether the user supplies the server address.
+    pub fn needs_endpoint(&self) -> bool {
+        self.host().is_none()
+    }
+
+    /// The service's name as NetNewsWire shows it.
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Inoreader => "Inoreader",
+            Self::FreshRSS => "FreshRSS",
+            Self::BazQux => "BazQux",
+            Self::TheOldReader => "The Old Reader",
+        }
+    }
+
+    /// The Secret Service id the account's login is stored under. Also
+    /// the prefix of the account's sync markers in `db_info` (Inoreader
+    /// keeps the unprefixed names it always had; see `db_info_key`).
+    pub fn keyring_id(&self) -> &'static str {
+        match self {
+            Self::Inoreader => "inoreader",
+            Self::FreshRSS => "freshrss",
+            Self::BazQux => "bazqux",
+            Self::TheOldReader => "theoldreader",
+        }
+    }
+
+    /// The variant stored under `id`, the inverse of [`Self::keyring_id`].
+    pub fn from_keyring_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.keyring_id() == id)
+    }
+
+    /// Whether requests carry Inoreader's `AppId`/`AppKey` pair. Only
+    /// Inoreader asks for one.
+    pub fn sends_app_credentials(&self) -> bool {
+        *self == Self::Inoreader
+    }
+
+    /// Whether item ids are the long-form hex of a 64-bit integer, which
+    /// Viaduct stores as the signed decimal. The Old Reader's ids are
+    /// opaque hex strings that are used as they are.
+    pub fn uses_numeric_item_ids(&self) -> bool {
+        *self != Self::TheOldReader
+    }
+
+    /// The API base for `endpoint`, the address the user typed for a
+    /// variant without a fixed host. FreshRSS serves the Reader API at
+    /// `/api/greader.php` under its base URL; an address that already
+    /// names it is kept, and a bare server address gets it appended. A
+    /// fixed-host variant ignores `endpoint`.
+    pub fn api_base_url(&self, endpoint: Option<&str>) -> Option<Url> {
+        if let Some(host) = self.host() {
+            return Url::parse(host).ok();
+        }
+        let mut text = endpoint?.trim().to_string();
+        if text.is_empty() {
+            return None;
+        }
+        if !text.contains("://") {
+            text = format!("https://{text}");
+        }
+        while text.ends_with('/') {
+            text.pop();
+        }
+        if !text.ends_with("/greader.php") {
+            if !text.ends_with("/api") {
+                text.push_str("/api");
+            }
+            text.push_str("/greader.php");
+        }
+        let url = Url::parse(&text).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) {
+            return None;
+        }
+        Some(url)
+    }
+}
+
+/// `path` (an endpoint's absolute path, `/reader/api/0/token`) appended
+/// to the API base's path, as NNW's `appendingPathComponent` does.
+/// `Url::join` would replace the base's path instead, dropping
+/// FreshRSS's `/api/greader.php`.
+fn join_endpoint(base: &Url, path: &str) -> Url {
+    let mut url = base.clone();
+    let joined = format!("{}{}", base.path().trim_end_matches('/'), path);
+    url.set_path(&joined);
+    url.set_query(None);
+    url
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -178,12 +289,22 @@ pub struct ReaderAPIEntry {
 
 impl ReaderAPIEntry {
     pub fn unique_id(&self) -> String {
+        self.unique_id_for(ReaderAPIVariant::Inoreader)
+    }
+
+    /// The stored id for this entry on `variant`'s server (NNW
+    /// `uniqueID(variant:)`): the signed decimal of the hex item id, or
+    /// for The Old Reader, whose ids aren't numbers, the id itself.
+    pub fn unique_id_for(&self, variant: ReaderAPIVariant) -> String {
         // Should look something like "tag:google.com,2005:reader/item/00058b10ce338909"
         let id_part = self
             .article_id
             .split('/')
             .next_back()
             .unwrap_or(&self.article_id);
+        if !variant.uses_numeric_item_ids() {
+            return id_part.to_string();
+        }
 
         // Convert hex representation back to integer and then a string
         // representation. Parse unsigned, then reinterpret the bit
@@ -205,8 +326,12 @@ impl ReaderAPIEntry {
 /// zero-padded 16-digit hex, two's complement for negative IDs. Returns
 /// `None` for an articleID that can't be encoded, which callers skip
 /// (NNW's `itemIDParameter`, `0833627ee`: the old encoding was
-/// sign-blind and unpadded, sending negative IDs through raw).
-fn item_id_parameter(article_id: &str) -> Option<String> {
+/// sign-blind and unpadded, sending negative IDs through raw). The Old
+/// Reader's ids aren't numbers and go through as they are, as in NNW.
+fn item_id_parameter(variant: ReaderAPIVariant, article_id: &str) -> Option<String> {
+    if !variant.uses_numeric_item_ids() {
+        return Some(format!("tag:google.com,2005:reader/item/{article_id}"));
+    }
     let id_value: i64 = article_id.parse().ok()?;
     Some(format!(
         "tag:google.com,2005:reader/item/{:016x}",
@@ -435,6 +560,10 @@ fn conditional_get_from_response(headers: &reqwest::header::HeaderMap) -> Condit
 pub struct ReaderAPICaller {
     client: reqwest::Client,
     variant: ReaderAPIVariant,
+    /// Where the API lives: the variant's fixed host, or the user's
+    /// server for FreshRSS (`None` until one is set). Settable so an
+    /// account whose address changes keeps the same caller.
+    base_url: std::sync::RwLock<Option<Url>>,
     access_token: tokio::sync::RwLock<Option<String>>,
     /// Most recent Zone 1 usage report, refreshed from the rate-limit
     /// headers on every sync-path response. `None` for services that
@@ -451,11 +580,24 @@ fn google_login(auth_token: &str) -> reqwest::header::HeaderValue {
 }
 
 impl ReaderAPICaller {
+    /// A caller for a fixed-host variant. A FreshRSS caller made this way
+    /// has no server until [`Self::set_endpoint`] gives it one.
     pub fn new(variant: ReaderAPIVariant) -> Self {
+        Self::with_base_url(variant, variant.api_base_url(None))
+    }
+
+    /// A caller for `variant` at `endpoint`, the server address the user
+    /// typed (ignored for a fixed-host variant).
+    pub fn with_endpoint(variant: ReaderAPIVariant, endpoint: Option<&str>) -> Self {
+        Self::with_base_url(variant, variant.api_base_url(endpoint))
+    }
+
+    fn with_base_url(variant: ReaderAPIVariant, base_url: Option<Url>) -> Self {
         Self {
             client: crate::network::http::build_api_client()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             variant,
+            base_url: std::sync::RwLock::new(base_url),
             access_token: tokio::sync::RwLock::new(None),
             usage_limits: tokio::sync::RwLock::new(None),
         }
@@ -476,12 +618,52 @@ impl ReaderAPICaller {
         self.usage_limits.read().await.clone()
     }
 
-    fn api_base_url(&self) -> Url {
-        Url::parse(self.variant.host()).expect("Invalid base URL")
+    pub fn variant(&self) -> ReaderAPIVariant {
+        self.variant
+    }
+
+    /// Point a user-hosted variant at `endpoint`. Returns whether the
+    /// address changed; a change drops the cached edit token, which
+    /// belongs to the old server.
+    pub fn set_endpoint(&self, endpoint: &str) -> bool {
+        let url = self.variant.api_base_url(Some(endpoint));
+        let changed = {
+            let Ok(mut slot) = self.base_url.write() else {
+                return false;
+            };
+            if *slot == url {
+                false
+            } else {
+                *slot = url;
+                true
+            }
+        };
+        if changed && let Ok(mut token) = self.access_token.try_write() {
+            *token = None;
+        }
+        changed
+    }
+
+    /// The API base, or an error when a FreshRSS account has no server.
+    pub fn api_base_url(&self) -> Result<Url> {
+        self.base_url
+            .read()
+            .ok()
+            .and_then(|url| url.clone())
+            .ok_or_else(|| {
+                ViaductError::Network(NetworkError::Auth(format!(
+                    "no {} server address is set",
+                    self.variant.display_name()
+                )))
+            })
+    }
+
+    fn endpoint_url(&self, endpoint: ReaderAPIEndpoints) -> Result<Url> {
+        Ok(join_endpoint(&self.api_base_url()?, endpoint.path()))
     }
 
     fn add_variant_headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if self.variant == ReaderAPIVariant::Inoreader {
+        if self.variant.sends_app_credentials() {
             // v4.4.3: resolved per request (config file → runtime env →
             // build-time env → empty); see inoreader_app_credentials.
             let creds = inoreader_app_credentials();
@@ -495,10 +677,7 @@ impl ReaderAPICaller {
     }
 
     pub async fn validate_credentials(&self, username: &str, password: &str) -> Result<String> {
-        let url = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::Login.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let url = self.endpoint_url(ReaderAPIEndpoints::Login)?;
 
         let mut request = self
             .client
@@ -543,10 +722,7 @@ impl ReaderAPICaller {
             }
         }
 
-        let url = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::Token.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let url = self.endpoint_url(ReaderAPIEndpoints::Token)?;
         let mut request = self
             .client
             .get(url)
@@ -625,10 +801,7 @@ impl ReaderAPICaller {
         auth_token: &str,
         conditional_get: &ConditionalGetHeaders,
     ) -> Result<ReaderAPIListResult<ReaderAPISubscription>> {
-        let url = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::SubscriptionList.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let url = self.endpoint_url(ReaderAPIEndpoints::SubscriptionList)?;
         let request = self
             .client
             .get(url)
@@ -672,10 +845,7 @@ impl ReaderAPICaller {
         auth_token: &str,
         conditional_get: &ConditionalGetHeaders,
     ) -> Result<ReaderAPIListResult<ReaderAPITag>> {
-        let url = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::TagList.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let url = self.endpoint_url(ReaderAPIEndpoints::TagList)?;
         let request = self
             .client
             .get(url)
@@ -683,6 +853,7 @@ impl ReaderAPICaller {
             .header("Authorization", google_login(auth_token));
 
         let request = if self.variant == ReaderAPIVariant::Inoreader {
+            // Inoreader alone lists tag types (folders vs. labels) on request.
             request.query(&[("types", "1")])
         } else {
             request
@@ -723,10 +894,7 @@ impl ReaderAPICaller {
         auth_token: &str,
         url: &str,
     ) -> Result<ReaderAPISubscription> {
-        let endpoint = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::SubscriptionAdd.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let endpoint = self.endpoint_url(ReaderAPIEndpoints::SubscriptionAdd)?;
 
         let resp = self
             .with_write_token(auth_token, |token| {
@@ -760,10 +928,7 @@ impl ReaderAPICaller {
     }
 
     pub async fn delete_subscription(&self, auth_token: &str, subscription_id: &str) -> Result<()> {
-        let endpoint = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::SubscriptionEdit.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let endpoint = self.endpoint_url(ReaderAPIEndpoints::SubscriptionEdit)?;
 
         let resp = self
             .with_write_token(auth_token, |token| {
@@ -794,10 +959,7 @@ impl ReaderAPICaller {
         add_tag_name: Option<&str>,
         title: Option<&str>,
     ) -> Result<()> {
-        let endpoint = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::SubscriptionEdit.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let endpoint = self.endpoint_url(ReaderAPIEndpoints::SubscriptionEdit)?;
 
         let resp = self
             .with_write_token(auth_token, |token| {
@@ -880,10 +1042,7 @@ impl ReaderAPICaller {
     }
 
     pub async fn rename_tag(&self, auth_token: &str, old_name: &str, new_name: &str) -> Result<()> {
-        let endpoint = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::RenameTag.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let endpoint = self.endpoint_url(ReaderAPIEndpoints::RenameTag)?;
 
         let resp = self
             .with_write_token(auth_token, |token| {
@@ -907,10 +1066,7 @@ impl ReaderAPICaller {
     }
 
     pub async fn delete_tag(&self, auth_token: &str, folder_external_id: &str) -> Result<()> {
-        let endpoint = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::DisableTag.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let endpoint = self.endpoint_url(ReaderAPIEndpoints::DisableTag)?;
 
         let resp = self
             .with_write_token(auth_token, |token| {
@@ -938,10 +1094,7 @@ impl ReaderAPICaller {
             return Ok(Vec::new());
         }
 
-        let endpoint = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::Contents.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let endpoint = self.endpoint_url(ReaderAPIEndpoints::Contents)?;
 
         let resp = self
             .with_write_token(auth_token, |token| {
@@ -953,7 +1106,7 @@ impl ReaderAPICaller {
                 for id in article_ids {
                     // Inoreader (and others) often want hex IDs for some reason in these calls.
                     // NNW converts decimal IDs to hex.
-                    if let Some(param) = item_id_parameter(id) {
+                    if let Some(param) = item_id_parameter(self.variant, id) {
                         params.push(("i".to_string(), param));
                     }
                 }
@@ -1039,10 +1192,7 @@ impl ReaderAPICaller {
                 query.push(("c", c.clone()));
             }
 
-            let url = self
-                .api_base_url()
-                .join(ReaderAPIEndpoints::ItemIds.path())
-                .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+            let url = self.endpoint_url(ReaderAPIEndpoints::ItemIds)?;
             let mut request = self
                 .client
                 .get(url)
@@ -1090,10 +1240,7 @@ impl ReaderAPICaller {
             return Ok(());
         }
 
-        let endpoint = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::EditTag.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let endpoint = self.endpoint_url(ReaderAPIEndpoints::EditTag)?;
 
         let action = if add { "a" } else { "r" };
 
@@ -1105,7 +1252,7 @@ impl ReaderAPICaller {
                 ];
 
                 for id in article_ids {
-                    if let Some(param) = item_id_parameter(id) {
+                    if let Some(param) = item_id_parameter(self.variant, id) {
                         params.push(("i".to_string(), param));
                     }
                 }
@@ -1127,10 +1274,7 @@ impl ReaderAPICaller {
     }
 
     pub async fn import_opml(&self, auth_token: &str, opml_data: &[u8]) -> Result<()> {
-        let endpoint = self
-            .api_base_url()
-            .join(ReaderAPIEndpoints::SubscriptionImport.path())
-            .map_err(|e| ViaductError::Network(NetworkError::InvalidUrl(e)))?;
+        let endpoint = self.endpoint_url(ReaderAPIEndpoints::SubscriptionImport)?;
 
         let mut request = self
             .client
@@ -1289,20 +1433,23 @@ mod tests {
     #[test]
     fn item_id_parameter_zero_pads_and_handles_negatives() {
         assert_eq!(
-            item_id_parameter("1560279178774793").unwrap(),
+            item_id_parameter(ReaderAPIVariant::Inoreader, "1560279178774793").unwrap(),
             "tag:google.com,2005:reader/item/00058b10ce338909"
         );
         // NNW `0833627ee`: negative IDs encode as two's complement, not
         // raw, and the form is always 16 digits.
         assert_eq!(
-            item_id_parameter("-12817").unwrap(),
+            item_id_parameter(ReaderAPIVariant::Inoreader, "-12817").unwrap(),
             "tag:google.com,2005:reader/item/ffffffffffffcdef"
         );
         assert_eq!(
-            item_id_parameter("0").unwrap(),
+            item_id_parameter(ReaderAPIVariant::Inoreader, "0").unwrap(),
             "tag:google.com,2005:reader/item/0000000000000000"
         );
-        assert_eq!(item_id_parameter("feed/not-a-number"), None);
+        assert_eq!(
+            item_id_parameter(ReaderAPIVariant::Inoreader, "feed/not-a-number"),
+            None
+        );
     }
 
     fn headers_from(pairs: &[(&str, &str)]) -> reqwest::header::HeaderMap {
@@ -1451,5 +1598,164 @@ mod tests {
         .build()
         .expect("builds");
         assert!(bare.headers().get(reqwest::header::IF_NONE_MATCH).is_none());
+    }
+
+    #[test]
+    fn fixed_hosts_and_user_hosted_freshrss() {
+        assert_eq!(
+            ReaderAPIVariant::BazQux
+                .api_base_url(None)
+                .unwrap()
+                .as_str(),
+            "https://bazqux.com/"
+        );
+        assert_eq!(
+            ReaderAPIVariant::TheOldReader
+                .api_base_url(Some("https://ignored.example"))
+                .unwrap()
+                .as_str(),
+            "https://theoldreader.com/"
+        );
+        assert!(ReaderAPIVariant::FreshRSS.api_base_url(None).is_none());
+        assert!(
+            ReaderAPIVariant::FreshRSS
+                .api_base_url(Some("  "))
+                .is_none()
+        );
+        assert!(ReaderAPIVariant::FreshRSS.needs_endpoint());
+        assert!(!ReaderAPIVariant::Inoreader.needs_endpoint());
+
+        // A bare server gets FreshRSS's Reader API path; one that names
+        // it (as NNW asks for) is kept; a scheme defaults to https.
+        for (typed, expected) in [
+            (
+                "https://rss.example.com",
+                "https://rss.example.com/api/greader.php",
+            ),
+            (
+                "https://rss.example.com/",
+                "https://rss.example.com/api/greader.php",
+            ),
+            (
+                "rss.example.com/freshrss/p",
+                "https://rss.example.com/freshrss/p/api/greader.php",
+            ),
+            (
+                "https://rss.example.com/api",
+                "https://rss.example.com/api/greader.php",
+            ),
+            (
+                "http://10.0.0.2:8080/api/greader.php/",
+                "http://10.0.0.2:8080/api/greader.php",
+            ),
+        ] {
+            assert_eq!(
+                ReaderAPIVariant::FreshRSS
+                    .api_base_url(Some(typed))
+                    .unwrap()
+                    .as_str(),
+                expected,
+                "{typed}"
+            );
+        }
+        assert!(
+            ReaderAPIVariant::FreshRSS
+                .api_base_url(Some("ftp://rss.example.com"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn endpoints_append_to_the_api_path() {
+        let freshrss = ReaderAPIVariant::FreshRSS
+            .api_base_url(Some("https://rss.example.com"))
+            .unwrap();
+        assert_eq!(
+            join_endpoint(&freshrss, ReaderAPIEndpoints::Login.path()).as_str(),
+            "https://rss.example.com/api/greader.php/accounts/ClientLogin"
+        );
+        assert_eq!(
+            join_endpoint(&freshrss, ReaderAPIEndpoints::Contents.path()).as_str(),
+            "https://rss.example.com/api/greader.php/reader/api/0/stream/items/contents"
+        );
+        let inoreader = ReaderAPIVariant::Inoreader.api_base_url(None).unwrap();
+        assert_eq!(
+            join_endpoint(&inoreader, ReaderAPIEndpoints::Token.path()).as_str(),
+            "https://www.inoreader.com/reader/api/0/token"
+        );
+    }
+
+    #[test]
+    fn keyring_ids_round_trip() {
+        for variant in ReaderAPIVariant::ALL {
+            assert_eq!(
+                ReaderAPIVariant::from_keyring_id(variant.keyring_id()),
+                Some(variant)
+            );
+        }
+        assert_eq!(ReaderAPIVariant::from_keyring_id("miniflux"), None);
+    }
+
+    #[test]
+    fn only_inoreader_sends_app_credentials() {
+        for variant in ReaderAPIVariant::ALL {
+            let caller = ReaderAPICaller::with_endpoint(variant, Some("https://rss.example.com"));
+            let request = caller
+                .add_variant_headers(reqwest::Client::new().get("http://localhost/"))
+                .build()
+                .expect("builds");
+            let has_app_id = request.headers().contains_key("AppId");
+            let has_app_key = request.headers().contains_key("AppKey");
+            assert_eq!(
+                has_app_id,
+                variant == ReaderAPIVariant::Inoreader,
+                "{variant:?}"
+            );
+            assert_eq!(
+                has_app_key,
+                variant == ReaderAPIVariant::Inoreader,
+                "{variant:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn freshrss_caller_needs_and_follows_its_endpoint() {
+        let caller = ReaderAPICaller::new(ReaderAPIVariant::FreshRSS);
+        assert!(caller.api_base_url().is_err());
+        assert!(caller.set_endpoint("https://one.example"));
+        assert!(!caller.set_endpoint("https://one.example/"));
+        assert_eq!(
+            caller
+                .endpoint_url(ReaderAPIEndpoints::Token)
+                .unwrap()
+                .as_str(),
+            "https://one.example/api/greader.php/reader/api/0/token"
+        );
+        assert!(caller.set_endpoint("https://two.example"));
+        assert_eq!(
+            caller.api_base_url().unwrap().host_str(),
+            Some("two.example")
+        );
+    }
+
+    #[test]
+    fn the_old_reader_ids_pass_through() {
+        let entry = make_entry("tag:google.com,2005:reader/item/5f2a9b0c1d2e3f4a5b6c7d8e");
+        assert_eq!(
+            entry.unique_id_for(ReaderAPIVariant::TheOldReader),
+            "5f2a9b0c1d2e3f4a5b6c7d8e"
+        );
+        assert_eq!(
+            item_id_parameter(ReaderAPIVariant::TheOldReader, "5f2a9b0c1d2e3f4a5b6c7d8e").unwrap(),
+            "tag:google.com,2005:reader/item/5f2a9b0c1d2e3f4a5b6c7d8e"
+        );
+        // FreshRSS and BazQux use the numeric form, as Inoreader does.
+        let numeric = make_entry("tag:google.com,2005:reader/item/000000000004c608");
+        assert_eq!(numeric.unique_id_for(ReaderAPIVariant::FreshRSS), "312840");
+        assert_eq!(
+            item_id_parameter(ReaderAPIVariant::BazQux, "312840").unwrap(),
+            "tag:google.com,2005:reader/item/000000000004c608"
+        );
     }
 }

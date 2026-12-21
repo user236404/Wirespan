@@ -59,48 +59,93 @@ pub struct Account {
     delegate: Arc<dyn AccountDelegate>,
 }
 
+/// A remote account's login found in the keyring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteLogin {
+    /// A Reader API service; `endpoint` is FreshRSS's server address.
+    ReaderAPI {
+        variant: crate::network::inoreader::ReaderAPIVariant,
+        endpoint: Option<String>,
+    },
+    Miniflux,
+}
+
+/// The remote login [`Account::new`] activates: Viaduct shows one account
+/// at a time, and the active backend is whichever login is stored, in
+/// this order (each was added after the one before it): Inoreader,
+/// Miniflux (an API token under "miniflux" or a username/password pair
+/// under "miniflux-basic"), FreshRSS (only with its server address),
+/// BazQux, The Old Reader. `None` means the local account.
+///
+/// A Secret Service that cannot be reached at all is not a fatal
+/// condition, it just means there are no stored logins to find.
+/// Propagating the error here made `Account::new` fail on any system
+/// without a running keyring daemon (a bare Wayland session, a
+/// container, CI), which took the whole app down at startup rather than
+/// degrading to the local account it would have used anyway.
+pub async fn stored_remote_login() -> Option<RemoteLogin> {
+    use crate::network::credentials::{fetch_credentials, fetch_endpoint};
+    use crate::network::inoreader::ReaderAPIVariant;
+
+    async fn has_login(id: &str) -> bool {
+        match fetch_credentials(id).await {
+            Ok(creds) => creds.is_some(),
+            Err(e) => {
+                tracing::warn!(?e, id, "Secret Service unavailable; skipping this login");
+                false
+            }
+        }
+    }
+
+    if has_login(ReaderAPIVariant::Inoreader.keyring_id()).await {
+        return Some(RemoteLogin::ReaderAPI {
+            variant: ReaderAPIVariant::Inoreader,
+            endpoint: None,
+        });
+    }
+    if has_login("miniflux").await || has_login("miniflux-basic").await {
+        return Some(RemoteLogin::Miniflux);
+    }
+    for variant in ReaderAPIVariant::ALL {
+        if variant == ReaderAPIVariant::Inoreader || !has_login(variant.keyring_id()).await {
+            continue;
+        }
+        let endpoint = if variant.needs_endpoint() {
+            match fetch_endpoint(variant.keyring_id()).await {
+                Ok(Some(url)) => Some(url),
+                _ => {
+                    tracing::warn!(
+                        id = variant.keyring_id(),
+                        "login stored without a server address; skipping"
+                    );
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        return Some(RemoteLogin::ReaderAPI { variant, endpoint });
+    }
+    None
+}
+
 impl Account {
     pub async fn new(
         db_tx: mpsc::Sender<DbOp>,
         read_tx: Option<cbc::Sender<ArticlesDbOp>>,
         sync_tx: mpsc::Sender<SyncDbOp>,
     ) -> Result<Self> {
-        // A Secret Service that cannot be reached at all is not a fatal
-        // condition, it just means there are no stored Inoreader credentials
-        // to find. Propagating the error here made `Account::new` fail on any
-        // system without a running keyring daemon (a bare Wayland session, a
-        // container, CI), which took the whole app down at startup rather
-        // than degrading to the local account it would have used anyway.
-        let creds = match crate::network::credentials::fetch_credentials("inoreader").await {
-            Ok(creds) => creds,
-            Err(e) => {
-                tracing::warn!(?e, "Secret Service unavailable; using a local account");
-                None
-            }
-        };
-
-        let delegate: Arc<dyn AccountDelegate> = if creds.is_some() {
-            Arc::new(crate::database::delegate::InoreaderAccountDelegate::new())
-        } else {
-            // Miniflux is the second backend sniff, in order: Inoreader
-            // credentials win when both are stored (single-account app;
-            // the active backend is whichever credentials were stored,
-            // and Inoreader predates Miniflux). Either credential case
-            // activates the backend: "miniflux" holds an API token,
-            // "miniflux-basic" a username/password pair.
-            let token = crate::network::credentials::fetch_credentials("miniflux").await;
-            let basic = crate::network::credentials::fetch_credentials("miniflux-basic").await;
-            for probe in [&token, &basic] {
-                if let Err(e) = probe {
-                    tracing::warn!(?e, "Secret Service unavailable for Miniflux; local account");
-                }
-            }
-            let has_miniflux_creds = matches!(&token, Ok(Some(_))) || matches!(&basic, Ok(Some(_)));
-            if has_miniflux_creds {
+        let delegate: Arc<dyn AccountDelegate> = match stored_remote_login().await {
+            Some(RemoteLogin::ReaderAPI { variant, endpoint }) => Arc::new(
+                crate::database::delegate::ReaderAPIAccountDelegate::for_variant(
+                    variant,
+                    endpoint.as_deref(),
+                ),
+            ),
+            Some(RemoteLogin::Miniflux) => {
                 Arc::new(crate::database::delegate::MinifluxAccountDelegate::new())
-            } else {
-                Arc::new(LocalAccountDelegate)
             }
+            None => Arc::new(LocalAccountDelegate),
         };
 
         Self::new_with_delegate(db_tx, read_tx, sync_tx, delegate).await
@@ -125,7 +170,9 @@ impl Account {
         } else if delegate.is_miniflux() {
             AccountKind::Miniflux
         } else {
-            AccountKind::Inoreader
+            delegate
+                .reader_api_variant()
+                .map_or(AccountKind::Inoreader, AccountKind::for_reader_api)
         };
         let opml_file_path = account_opml_path(kind)?;
         let opml_writer = OpmlWriter::spawn(opml_file_path.clone());
@@ -198,7 +245,12 @@ impl Account {
                 }
                 any
             }
-            AccountKind::Local => false,
+            // These came after per-account files, so they never shared
+            // `local.opml`.
+            AccountKind::Local
+            | AccountKind::FreshRSS
+            | AccountKind::BazQux
+            | AccountKind::TheOldReader => false,
         };
         if synced_before && let Err(e) = tokio::fs::copy(&shared, &self.opml_path).await {
             tracing::warn!(?e, "could not copy local.opml for the sync account");
@@ -1641,6 +1693,13 @@ impl Account {
     /// id a refresher fetch computes) and split every article in two.
     pub fn is_miniflux_account(&self) -> bool {
         self.delegate.is_miniflux()
+    }
+
+    /// The Reader API service the account syncs with (Inoreader,
+    /// FreshRSS, BazQux, The Old Reader), or `None` for the local and
+    /// Miniflux accounts.
+    pub fn reader_api_variant(&self) -> Option<crate::network::inoreader::ReaderAPIVariant> {
+        self.delegate.reader_api_variant()
     }
 }
 

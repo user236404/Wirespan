@@ -781,10 +781,10 @@ async fn sync_and_compare_opml(account: &Arc<Account>) -> (bool, Option<String>)
     if account.is_local_account() {
         return (false, None);
     }
-    // The AppId/AppKey gate is Inoreader-specific: a Miniflux account
-    // authenticates with its own credentials and must not be told to
-    // register an Inoreader app.
-    if !account.is_miniflux_account()
+    // The AppId/AppKey gate is Inoreader-specific: Miniflux and the
+    // other Reader API services authenticate with their own credentials
+    // and must not be told to register an Inoreader app.
+    if account.reader_api_variant() == Some(crate::network::inoreader::ReaderAPIVariant::Inoreader)
         && !crate::network::inoreader::inoreader_app_credentials_configured()
     {
         let path = crate::paths::inoreader_app_config_path()
