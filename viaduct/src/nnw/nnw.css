@@ -1179,14 +1179,14 @@ window.nnw-dialog .nnw-glass-tools button:hover { background-color: var(--nnw-co
 window.nnw-dialog .nnw-glass-tools button:checked,
 window.nnw-dialog .nnw-glass-tools button:active { background-color: var(--nnw-control-pressed); }
 
-/* A search bar (Keyboard Shortcuts) sits on the glass, with no band. */
+/* A search bar sits on the glass, with no band. */
 window.nnw-dialog searchbar > revealer > box {
   background: none;
   border: none;
   box-shadow: none;
 }
 
-/* A stack switcher (About and Credits, the shortcut pages) is AppKit's
+/* A stack switcher (About and Credits) is AppKit's
  * segmented control: one gray capsule, the chosen segment raised. */
 window.nnw-dialog stackswitcher {
   padding: 2px;
@@ -1240,4 +1240,47 @@ window.nnw-dialog label.dim-label,
 window.nnw-dialog list.boxed-list > row label.dim-label {
   color: var(--nnw-label-secondary);
   opacity: 1;
+}
+
+/* ---- Keyboard Shortcuts (ui/shortcuts_window.rs) ----------------------- */
+
+/* One page of grouped lists on the glass: a search field under the
+ * title, then two columns. Each group is a rounded panel of 30pt rows,
+ * the action on the left and its keys on the right as small key caps,
+ * a second way after a quiet "or". */
+window.nnw-dialog entry.nnw-shortcuts-search {
+  margin: 4px 24px 14px 24px;
+  border-radius: 999px;
+}
+.nnw-shortcuts-columns { margin: 0 24px 24px 24px; }
+window.nnw-dialog label.nnw-shortcuts-heading { margin: 12px 0 0 4px; }
+window.nnw-dialog label.nnw-shortcuts-heading:first-child { margin-top: 0; }
+.nnw-shortcuts-group {
+  background-color: var(--nnw-group-bg);
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--nnw-separator);
+}
+.nnw-shortcuts-row {
+  padding: 2px 10px 2px 12px;
+  min-height: 28px;
+  border-bottom: 1px solid var(--nnw-separator);
+}
+.nnw-shortcuts-row.last { border-bottom: none; }
+.nnw-shortcuts-row > label { color: var(--nnw-label); }
+label.nnw-keycap {
+  min-width: 14px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background-color: var(--nnw-control-bg);
+  box-shadow: 0 0.5px 1.5px var(--nnw-control-shadow),
+              inset 0 0 0 1px var(--nnw-separator);
+  color: var(--nnw-label);
+  font-size: 11px;
+  font-weight: 500;
+  font-feature-settings: "tnum";
+}
+label.nnw-shortcuts-or {
+  margin: 0 2px;
+  font-size: 11px;
+  color: var(--nnw-label-secondary);
 }

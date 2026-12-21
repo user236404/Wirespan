@@ -33,6 +33,7 @@ pub mod reader_api_account_dialog;
 pub mod reader_view;
 pub mod refresh;
 pub mod refresh_gate;
+pub mod shortcuts_window;
 pub mod sidebar;
 pub mod sidebar_view;
 pub mod smart_feed_dialog;

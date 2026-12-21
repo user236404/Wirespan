@@ -2525,14 +2525,7 @@ impl ViaductWindow {
     }
 
     pub(crate) fn act_shortcuts(&self) {
-        let builder = gtk::Builder::from_string(include_str!("shortcuts.ui"));
-        let Some(shortcuts_window) = builder.object::<gtk::ShortcutsWindow>("shortcuts_window")
-        else {
-            tracing::warn!("shortcuts.ui missing 'shortcuts_window' object");
-            return;
-        };
-        shortcuts_window.set_transient_for(Some(self));
-        shortcuts_window.present();
+        crate::ui::shortcuts_window::present(self);
     }
 
     pub(crate) fn act_preferences(&self) {

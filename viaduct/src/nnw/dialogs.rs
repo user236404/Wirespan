@@ -128,9 +128,7 @@ fn restyle_alert(window: &gtk::Window, content: &gtk::Box) {
 /// window, with GTK's header bar for its title bar, and not already on
 /// the glass (the Settings and video windows, the sheets).
 fn framed(window: &gtk::Window) -> bool {
-    let plain = window.type_() == gtk::Window::static_type()
-        || window.is::<gtk::AboutDialog>()
-        || window.is::<gtk::ShortcutsWindow>();
+    let plain = window.type_() == gtk::Window::static_type() || window.is::<gtk::AboutDialog>();
     plain
         && !window.has_css_class("nnw-glass-window")
         && !window.has_css_class("nnw-sheet")
