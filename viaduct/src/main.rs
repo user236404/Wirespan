@@ -140,6 +140,8 @@ fn main() -> glib::ExitCode {
 
     let account_for_activate = account.clone();
     app.connect_activate(move |app| build_ui(app, account_for_activate.clone()));
+    // A click on a new-article notification.
+    viaduct::ui::refresh::install_notification_actions(&app);
 
     // Subscription links: every open (first launch or second instance)
     // carries one URI; normalize the feed:/feeds: schemes and land the

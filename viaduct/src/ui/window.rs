@@ -125,9 +125,10 @@ pub(crate) mod imp {
         /// Phase 20c: once the user presses F9, they own the sidebar's
         /// visibility and width-driven auto-collapse stops touching it.
         pub sidebar_manual_override: std::cell::Cell<bool>,
-        /// Per-feed notification ids handed to `send_notification`, kept so
-        /// they can be withdrawn again when the user comes back to the
-        /// window. `gio::Application` has no "list what I sent" API, so the
+        /// Notification ids handed to `send_notification` (an article's,
+        /// or a feed's "N more new articles"), kept so they can be
+        /// withdrawn again: an article's when it is read, a feed's when
+        /// the user comes back to the window. `gio::Application` has no "list what I sent" API, so the
         /// ids have to be remembered on our side or they can only expire on
         /// the daemon's own schedule.
         pub sent_notification_ids: RefCell<std::collections::HashSet<String>>,
@@ -472,8 +473,9 @@ impl ViaductWindow {
             }
         }));
 
-        // Clear any per-feed refresh notifications the moment the window
-        // becomes active. Keyed on `is-active` rather than the background
+        // Clear any per-feed "N more new articles" notifications the
+        // moment the window becomes active (article notifications stay
+        // until the article is read). Keyed on `is-active` rather than the background
         // re-summon path alone, because the notification is equally stale
         // when the window never went away and the user simply focused it.
         self.connect_notify_local(Some("is-active"), |window, _| {
@@ -1304,6 +1306,9 @@ impl ViaductWindow {
                 node.set_read(read);
             }
         }
+        if read {
+            self.withdraw_article_notifications(&ids);
+        }
         let account = self.account();
         let window_weak = self.downgrade();
         glib::spawn_future_local(async move {
@@ -1370,6 +1375,9 @@ impl ViaductWindow {
                         .map(|a| a.article_id.clone()),
                 ),
                 Err(e) => tracing::warn!(?e, "mark read: full timeline fetch failed"),
+            }
+            if let Some(window) = window_weak.upgrade() {
+                window.withdraw_article_notifications(&ids);
             }
             if let Err(e) = account.set_articles_read(ids, true).await {
                 tracing::warn!(?e, "bulk read update failed");
@@ -2092,6 +2100,9 @@ impl ViaductWindow {
                 }
             };
             let ids: Vec<String> = articles.into_iter().map(|a| a.article_id).collect();
+            if let Some(window) = window_weak.upgrade() {
+                window.withdraw_article_notifications(&ids);
+            }
             if let Err(e) = account.set_articles_read(ids, true).await {
                 tracing::warn!(?e, "mark-feed-read: read update failed");
                 return;
@@ -2124,6 +2135,9 @@ impl ViaductWindow {
                 }
             }
             let ids: Vec<String> = articles.into_iter().map(|a| a.article_id).collect();
+            if let Some(window) = window_weak.upgrade() {
+                window.withdraw_article_notifications(&ids);
+            }
             if let Err(e) = account.set_articles_read(ids, true).await {
                 tracing::warn!(?e, "mark-folder-read: read update failed");
                 return;
@@ -2273,6 +2287,36 @@ impl ViaductWindow {
             return;
         }
         crate::ui::open_uri::open(self, &att.url, "Couldn't open the enclosure");
+    }
+
+    /// A click on a new-article notification (`app.open-article`):
+    /// bring the window forward and select the article's feed and the
+    /// article, as NetNewsWire's `OPEN_ARTICLE` response does
+    /// (`AppDelegate.userNotificationCenter(_:didReceive:)` →
+    /// `MainWindowController.handle(_:)`). With no article (a feed's
+    /// "N more new articles" notification) the feed alone is selected.
+    pub(crate) fn open_article_from_notification(&self, feed_url: &str, article_id: &str) {
+        let imp = self.imp();
+        let was_hidden = !self.is_visible();
+        self.present();
+        if was_hidden {
+            self.unhide_from_background();
+        }
+        let sidebar = imp.sidebar_view.get();
+        let key = format!("feed:{feed_url}");
+        sidebar.expand_folder_holding_feed(feed_url);
+        let already_selected = self
+            .current_sidebar_item()
+            .is_some_and(|item| crate::ui::sidebar_view::sidebar_item_key(&item) == key);
+        imp.pending_article_id
+            .replace((!article_id.is_empty()).then(|| article_id.to_string()));
+        if already_selected {
+            // The timeline may predate the article (or be emptied while
+            // hidden): load it again, then select.
+            self.reload_current_timeline();
+        } else if !sidebar.select_by_key(&key) {
+            imp.pending_article_id.replace(None);
+        }
     }
 
     /// Edit › Find › Find… (Ctrl+F). NetNewsWire's Command-F finds in the
@@ -2855,6 +2899,9 @@ impl ViaductWindow {
                                 .scroll_to(pos, gtk::ListScrollFlags::NONE, None);
                         }
                     }
+                    // An article a notification asked for, on the feed
+                    // that was already showing.
+                    crate::nnw::restore::select_pending_article(&window);
                     timeline.refresh_statuses(account.clone());
                 }
                 Err(e) => tracing::warn!(?e, "reload_current_timeline failed"),

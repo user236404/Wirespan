@@ -578,6 +578,32 @@ impl SidebarView {
         }
     }
 
+    /// Expand the folder that holds the feed at `feed_url`, so that
+    /// `select_by_key` can find its row.
+    pub(crate) fn expand_folder_holding_feed(&self, feed_url: &str) {
+        let Some(model) = self.selection().model() else {
+            return;
+        };
+        for i in 0..model.n_items() {
+            let Some(row) = model.item(i).and_downcast::<gtk::TreeListRow>() else {
+                continue;
+            };
+            let holds_feed = row
+                .item()
+                .and_downcast::<TreeNode>()
+                .and_then(|node| node.represented_object())
+                .is_some_and(|obj| {
+                    matches!(obj.downcast_ref::<SidebarItem>(),
+                        Some(SidebarItem::Folder(folder))
+                            if folder.feeds.iter().any(|feed| feed.url == feed_url))
+                });
+            if holds_feed {
+                row.set_expanded(true);
+                return;
+            }
+        }
+    }
+
     pub(crate) fn select_by_key(&self, key: &str) -> bool {
         let selection = self.selection();
         let Some(model) = selection.model() else {

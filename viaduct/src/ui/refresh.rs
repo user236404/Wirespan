@@ -176,6 +176,7 @@ impl ViaductWindow {
                         account.take_synced_new_counts();
                         std::collections::HashMap::new()
                     },
+                    per_feed_new_articles: std::collections::HashMap::new(),
                     opml_changed,
                     sync_error,
                     synced: !account.is_local_account(),
@@ -383,27 +384,32 @@ impl ViaductWindow {
         self.show_toast_public(&msg);
     }
 
-    /// Show desktop notifications for a refresh cycle's new articles,
-    /// **per-feed** (v2.4.0). Walks `tally.per_feed_new`; for each feed
-    /// with new articles, fetches its `FeedSettings` and fires a
-    /// `gio::Notification` titled with the feed's display name **only
-    /// when both** the global `notifications-on-refresh` GSetting is on
-    /// **and** that feed's per-feed `new_article_notifications_enabled`
-    /// flag is set. Silent when either gate is off, when no feeds had
-    /// new articles, or when the feed couldn't be resolved.
+    /// Show desktop notifications for a refresh cycle's new articles:
+    /// one for each new unread article, as NetNewsWire's
+    /// `UserNotificationManager.accountDidDownloadArticles(_:)` sends
+    /// (titled with the feed's name, the article's title under it), for
+    /// the feeds whose per-feed `new_article_notifications_enabled` flag
+    /// is set, while the global `notifications-on-refresh` GSetting is on.
     ///
-    /// **Gated on zero *unread*, not zero *new*.** A newly-arrived
-    /// article is not necessarily unread: `UpdateFeed` marks anything
-    /// older than six months `read = 1` on insert, so a feed that
-    /// backfills its archive reports a large `per_feed_new` while
-    /// leaving the user nothing to read. Notifying there trains people
-    /// to ignore the notification. Each feed's unread count is checked
-    /// and a feed sitting at zero stays silent no matter how much it
-    /// just delivered.
+    /// Capped where NetNewsWire is not: at most
+    /// [`MAX_ARTICLE_NOTIFICATIONS_PER_FEED`] per feed per refresh, the
+    /// newest, and then one "N more new articles" notification for the
+    /// feed, so a feed that posts thirty items at once doesn't bury the
+    /// desktop. A sync account's feeds report counts, not articles, and
+    /// get that one per-feed notification alone.
     ///
-    /// Every id sent is recorded in `sent_notification_ids` so
-    /// `withdraw_refresh_notifications` can clear the tray when the user
-    /// comes back to the window.
+    /// Clicking a notification opens its article (`app.open-article`,
+    /// NetNewsWire's `OPEN_ARTICLE` action; the summary opens the feed),
+    /// and an article's notification is withdrawn when it is marked read
+    /// (`statusesDidChange(_:)`; `withdraw_article_notifications`).
+    ///
+    /// **Gated on unread, not new.** A newly-arrived article is not
+    /// necessarily unread: `UpdateFeed` marks anything older than six
+    /// months `read = 1` on insert, so a feed that backfills its archive
+    /// reports a large `per_feed_new` while leaving the user nothing to
+    /// read. A feed sitting at zero unread stays silent, and each
+    /// article's own status is checked, as NetNewsWire's
+    /// `!article.status.read` is.
     fn dispatch_refresh_notification(&self, tally: &RefreshTally) {
         if tally.per_feed_new.is_empty() {
             return;
@@ -419,19 +425,25 @@ impl ViaductWindow {
         };
         let account = self.account();
         let feed_names = self.imp().sidebar_view.get().feed_names();
-        let app = app.clone();
-        let entries: Vec<(String, usize)> = tally
+        let entries: Vec<(String, usize, Vec<NewArticle>)> = tally
             .per_feed_new
             .iter()
             .filter(|(_, count)| **count > 0)
-            .map(|(id, count)| (id.clone(), *count))
+            .map(|(id, count)| {
+                let articles = tally
+                    .per_feed_new_articles
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default();
+                (id.clone(), *count, articles)
+            })
             .collect();
         let weak = self.downgrade();
         glib::spawn_future_local(async move {
             // One bulk query for the whole cycle rather than per feed;
             // a feed absent from the map has no unread rows at all.
             let unread = account.unread_counts_by_feed().await.unwrap_or_default();
-            for (feed_id, count) in entries {
+            for (feed_id, count, articles) in entries {
                 if unread.get(&feed_id).copied().unwrap_or(0) <= 0 {
                     continue;
                 }
@@ -447,31 +459,93 @@ impl ViaductWindow {
                     .get(&feed_id)
                     .cloned()
                     .unwrap_or_else(|| s.feed_url.clone());
-                let body = if count == 1 {
-                    "1 new article".to_string()
+                let statuses = if articles.is_empty() {
+                    Default::default()
                 } else {
-                    format!("{count} new articles")
+                    let ids = articles.iter().map(|a| a.article_id.clone()).collect();
+                    account.fetch_statuses_by_ids(ids).await.unwrap_or_default()
                 };
-                let notif = gio::Notification::new(&display_name);
-                notif.set_body(Some(&body));
-                notif.set_priority(gio::NotificationPriority::Normal);
-                // Per-feed `id` so the notification daemon coalesces
-                // repeated refreshes of the same feed instead of
-                // stacking N notifications when a user refreshes
-                // several times in quick succession.
-                let id = format!("viaduct.refresh.{}", feed_id);
-                app.send_notification(Some(&id), &notif);
+                let plan = plan_feed_notifications(count, articles, |id| {
+                    statuses.get(id).is_some_and(|(read, _)| *read)
+                });
+                let mut sent: Vec<String> = Vec::new();
+                for article in &plan.articles {
+                    let notif = gio::Notification::new(&display_name);
+                    notif.set_body(Some(&article.title));
+                    notif.set_priority(gio::NotificationPriority::Normal);
+                    notif.set_default_action_and_target_value(
+                        "app.open-article",
+                        Some(&(s.feed_url.as_str(), article.article_id.as_str()).to_variant()),
+                    );
+                    let id = article_notification_id(&article.article_id);
+                    app.send_notification(Some(&id), &notif);
+                    sent.push(id);
+                }
+                if plan.rest > 0 {
+                    let body = if plan.articles.is_empty() {
+                        if plan.rest == 1 {
+                            "1 new article".to_string()
+                        } else {
+                            format!("{} new articles", plan.rest)
+                        }
+                    } else if plan.rest == 1 {
+                        "1 more new article".to_string()
+                    } else {
+                        format!("{} more new articles", plan.rest)
+                    };
+                    let notif = gio::Notification::new(&display_name);
+                    notif.set_body(Some(&body));
+                    notif.set_priority(gio::NotificationPriority::Normal);
+                    // No article: opens the feed.
+                    notif.set_default_action_and_target_value(
+                        "app.open-article",
+                        Some(&(s.feed_url.as_str(), "").to_variant()),
+                    );
+                    // Per-feed `id` so the notification daemon coalesces
+                    // repeated refreshes of the same feed instead of
+                    // stacking them.
+                    let id = feed_notification_id(&feed_id);
+                    app.send_notification(Some(&id), &notif);
+                    sent.push(id);
+                }
                 if let Some(window) = weak.upgrade() {
-                    window.imp().sent_notification_ids.borrow_mut().insert(id);
+                    window.imp().sent_notification_ids.borrow_mut().extend(sent);
                 }
             }
         });
     }
 
-    /// Withdraw every per-feed refresh notification this session sent and
-    /// forget the ids. Called when the window becomes active (the user is
-    /// looking at the app, so a tray badge telling them to look at the app
-    /// is noise) and on the background re-summon path.
+    /// Withdraw the notifications of articles just marked read, as
+    /// NetNewsWire's `UserNotificationManager.statusesDidChange(_:)`
+    /// removes the delivered `articleID:` notifications.
+    pub(crate) fn withdraw_article_notifications(&self, article_ids: &[String]) {
+        let imp = self.imp();
+        if imp.sent_notification_ids.borrow().is_empty() || article_ids.is_empty() {
+            return;
+        }
+        let Some(app) = self.application() else {
+            return;
+        };
+        let read: std::collections::HashSet<&str> =
+            article_ids.iter().map(String::as_str).collect();
+        imp.sent_notification_ids.borrow_mut().retain(|id| {
+            let is_read = id
+                .strip_prefix(ARTICLE_NOTIFICATION_PREFIX)
+                .is_some_and(|article_id| read.contains(article_id));
+            if is_read {
+                app.withdraw_notification(id);
+            }
+            !is_read
+        });
+    }
+
+    /// Withdraw the per-feed refresh notifications ("N more new
+    /// articles") this session sent and forget their ids. Called when the
+    /// window becomes active (the user is looking at the app, so a
+    /// notification telling them to look at the app is noise) and on the
+    /// background re-summon path. An article's own notification stays
+    /// until the article is read, as in NetNewsWire
+    /// (`withdraw_article_notifications`).
     ///
     /// Withdrawing an id that has already been dismissed is harmless, so
     /// there is no need to track which ones are still on screen.
@@ -479,15 +553,13 @@ impl ViaductWindow {
         let Some(app) = self.application() else {
             return;
         };
-        let ids: Vec<String> = self
-            .imp()
-            .sent_notification_ids
-            .borrow_mut()
-            .drain()
-            .collect();
-        for id in ids {
-            app.withdraw_notification(&id);
-        }
+        self.imp().sent_notification_ids.borrow_mut().retain(|id| {
+            let per_feed = id.starts_with(FEED_NOTIFICATION_PREFIX);
+            if per_feed {
+                app.withdraw_notification(id);
+            }
+            !per_feed
+        });
     }
     pub(crate) fn refresh_specific_feeds(&self, feeds: Vec<crate::models::Feed>) {
         // v2.6.13: same re-entry guard as `act_refresh`. Used by the
@@ -608,6 +680,147 @@ async fn pair_feeds_with_settings(
         .collect()
 }
 
+/// Register `app.open-article`, the action behind a click on a
+/// new-article notification (NetNewsWire's `OPEN_ARTICLE`). Its target is
+/// the feed's URL and the article's id (empty for a feed's summary).
+/// Registered on the application before it runs, so that a click that
+/// starts Viaduct finds it: with no window yet, the choice goes where
+/// the restored selection is read from and the window opens on it.
+pub fn install_notification_actions(app: &gtk::Application) {
+    let action = gio::SimpleAction::new(
+        "open-article",
+        Some(&<(String, String)>::static_variant_type()),
+    );
+    let app_weak = app.downgrade();
+    action.connect_activate(move |_, target| {
+        let Some((feed_url, article_id)) = target.and_then(|t| t.get::<(String, String)>()) else {
+            return;
+        };
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let window = app
+            .windows()
+            .into_iter()
+            .find_map(|w| w.downcast::<ViaductWindow>().ok());
+        match window {
+            Some(window) => window.open_article_from_notification(&feed_url, &article_id),
+            None => {
+                if let Some(settings) = crate::preferences::settings() {
+                    use crate::nnw::restore::keys;
+                    let _ = settings
+                        .set_string(keys::SELECTED_SIDEBAR_ITEM, &format!("feed:{feed_url}"));
+                    let _ = settings.set_string(keys::SELECTED_ARTICLE_ID, &article_id);
+                }
+                app.activate();
+            }
+        }
+    });
+    app.add_action(&action);
+}
+
+/// The most articles of one feed that get a notification each in one
+/// refresh; the rest share one "N more new articles" notification.
+pub(crate) const MAX_ARTICLE_NOTIFICATIONS_PER_FEED: usize = 5;
+
+/// How many of a feed's newest new articles a refresh keeps for its
+/// notifications. More than [`MAX_ARTICLE_NOTIFICATIONS_PER_FEED`], so
+/// that the newest unread ones can still be found among them when some
+/// arrive already read (older than six months), and few enough that a
+/// first fetch of a large archive keeps no more than this per feed.
+pub(crate) const NOTIFICATION_CANDIDATES_PER_FEED: usize = 20;
+
+/// The id prefix of an article's notification: NetNewsWire's
+/// `"articleID:\(article.articleID)"` request identifier.
+const ARTICLE_NOTIFICATION_PREFIX: &str = "viaduct.article.";
+/// The id prefix of a feed's "N more new articles" notification.
+const FEED_NOTIFICATION_PREFIX: &str = "viaduct.refresh.";
+
+pub(crate) fn article_notification_id(article_id: &str) -> String {
+    format!("{ARTICLE_NOTIFICATION_PREFIX}{article_id}")
+}
+
+fn feed_notification_id(feed_id: &str) -> String {
+    format!("{FEED_NOTIFICATION_PREFIX}{feed_id}")
+}
+
+/// What a notification needs of a new article.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NewArticle {
+    pub article_id: String,
+    /// The title as NetNewsWire's `truncatedTitle` shows it: HTML taken
+    /// out, "Untitled" when there is none.
+    pub title: String,
+    /// Published (else arrival) time, for picking the newest.
+    pub date: i64,
+}
+
+impl NewArticle {
+    fn from_article(article: &crate::models::Article) -> Self {
+        let title = article
+            .title
+            .as_deref()
+            .map(|t| crate::text::sanitized_title(t.trim(), false))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Untitled".to_string());
+        Self {
+            article_id: article.article_id.clone(),
+            title,
+            date: article
+                .date_published
+                .map(|d| d.timestamp())
+                .unwrap_or_else(|| chrono::Utc::now().timestamp()),
+        }
+    }
+}
+
+/// Keep `article` in `list` if it is among the `cap` newest seen.
+fn keep_newest(list: &mut Vec<NewArticle>, article: NewArticle, cap: usize) {
+    if list.len() < cap {
+        list.push(article);
+        return;
+    }
+    if let Some((oldest, _)) = list
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, a)| a.date)
+        .filter(|(_, a)| a.date < article.date)
+    {
+        list[oldest] = article;
+    }
+}
+
+/// One feed's notifications for a refresh.
+#[derive(Debug, PartialEq)]
+struct FeedNotifications {
+    /// The articles that get one each, newest first.
+    articles: Vec<NewArticle>,
+    /// How many more new articles share the summary notification.
+    rest: usize,
+}
+
+/// Split a feed's `count` new articles (`newest`: the newest of them,
+/// newest first) into the unread ones that get a notification each and
+/// the rest, leaving out those `is_read` says arrived read.
+fn plan_feed_notifications(
+    count: usize,
+    newest: Vec<NewArticle>,
+    is_read: impl Fn(&str) -> bool,
+) -> FeedNotifications {
+    let known = newest.len();
+    let unread: Vec<NewArticle> = newest
+        .into_iter()
+        .filter(|a| !is_read(&a.article_id))
+        .collect();
+    let read = known - unread.len();
+    let articles: Vec<NewArticle> = unread
+        .into_iter()
+        .take(MAX_ARTICLE_NOTIFICATIONS_PER_FEED)
+        .collect();
+    let rest = count.saturating_sub(read).saturating_sub(articles.len());
+    FeedNotifications { articles, rest }
+}
+
 /// Run a refresh cycle and return the total `new_articles` count across all
 /// `ArticleChanges` batches the refresher emitted. Drops the refresher
 /// before awaiting the drain task so all `changes_tx` clones close and the
@@ -625,6 +838,12 @@ async fn pair_feeds_with_settings(
 pub(crate) struct RefreshTally {
     pub feeds_attempted: usize,
     pub per_feed_new: std::collections::HashMap<String, usize>,
+    /// The newest of each feed's new articles (at most
+    /// [`NOTIFICATION_CANDIDATES_PER_FEED`], newest first), for the
+    /// per-article notifications. Only the per-feed refresher fills it:
+    /// a sync account's new articles arrive as counts alone, so its feeds
+    /// get the one per-feed notification.
+    pub per_feed_new_articles: std::collections::HashMap<String, Vec<NewArticle>>,
     /// v4.4.3 (issue #1): the account sync changed the OPML tree
     /// (bootstrap reconcile, server-side subscription change), so the
     /// caller must rebuild the sidebar for it to show without a
@@ -694,12 +913,24 @@ async fn run_refresh_with_tally(
     let drain = tokio::spawn(async move {
         let mut per_feed: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
+        let mut per_feed_articles: std::collections::HashMap<String, Vec<NewArticle>> =
+            std::collections::HashMap::new();
         while let Some(changes) = changes_rx.recv().await {
             for article in &changes.new_articles {
                 *per_feed.entry(article.feed_id.clone()).or_insert(0) += 1;
+                keep_newest(
+                    per_feed_articles
+                        .entry(article.feed_id.clone())
+                        .or_default(),
+                    NewArticle::from_article(article),
+                    NOTIFICATION_CANDIDATES_PER_FEED,
+                );
             }
         }
-        per_feed
+        for list in per_feed_articles.values_mut() {
+            list.sort_by_key(|a| std::cmp::Reverse(a.date));
+        }
+        (per_feed, per_feed_articles)
     });
     let mut refresher =
         crate::network::AccountRefresher::new(account.clone(), changes_tx, retention_days);
@@ -715,7 +946,7 @@ async fn run_refresh_with_tally(
         refresher.refresh_feeds(paired).await;
     }
     drop(refresher);
-    let mut per_feed_new = drain.await.unwrap_or_default();
+    let (mut per_feed_new, per_feed_new_articles) = drain.await.unwrap_or_default();
     // v2.6.14: force mimalloc to return per-cycle transient pages to
     // the OS before we log post-cycle RSS. Without this, the cycle's
     // freed-but-cached allocations sit in mimalloc's internal pools
@@ -761,6 +992,7 @@ async fn run_refresh_with_tally(
     RefreshTally {
         feeds_attempted,
         per_feed_new,
+        per_feed_new_articles,
         opml_changed,
         sync_error,
         synced: !account.is_local_account(),
@@ -896,6 +1128,68 @@ mod tests {
             edited_name: edited_name.map(str::to_string),
             home_page_url: None,
         }
+    }
+
+    fn new_article(id: &str, date: i64) -> NewArticle {
+        NewArticle {
+            article_id: id.to_string(),
+            title: format!("Title {id}"),
+            date,
+        }
+    }
+
+    #[test]
+    fn keep_newest_holds_the_newest_up_to_the_cap() {
+        let mut list = Vec::new();
+        for (i, date) in [5, 1, 9, 3, 7].into_iter().enumerate() {
+            keep_newest(&mut list, new_article(&i.to_string(), date), 3);
+        }
+        let mut dates: Vec<i64> = list.iter().map(|a| a.date).collect();
+        dates.sort();
+        assert_eq!(dates, vec![5, 7, 9]);
+    }
+
+    #[test]
+    fn a_feed_gets_five_article_notifications_and_a_summary() {
+        let newest: Vec<NewArticle> = (0..8)
+            .map(|i| new_article(&i.to_string(), 100 - i))
+            .collect();
+        let plan = plan_feed_notifications(30, newest, |_| false);
+        let ids: Vec<&str> = plan
+            .articles
+            .iter()
+            .map(|a| a.article_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["0", "1", "2", "3", "4"]);
+        assert_eq!(plan.rest, 25);
+    }
+
+    #[test]
+    fn articles_that_arrived_read_get_no_notification() {
+        let newest: Vec<NewArticle> = (0..3)
+            .map(|i| new_article(&i.to_string(), 100 - i))
+            .collect();
+        let plan = plan_feed_notifications(3, newest, |id| id == "1");
+        let ids: Vec<&str> = plan
+            .articles
+            .iter()
+            .map(|a| a.article_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["0", "2"]);
+        assert_eq!(plan.rest, 0);
+    }
+
+    #[test]
+    fn a_sync_feed_without_articles_gets_one_summary() {
+        let plan = plan_feed_notifications(4, Vec::new(), |_| false);
+        assert!(plan.articles.is_empty());
+        assert_eq!(plan.rest, 4);
+    }
+
+    #[test]
+    fn notification_ids_name_the_article_or_the_feed() {
+        assert_eq!(article_notification_id("abc"), "viaduct.article.abc");
+        assert_eq!(feed_notification_id("f"), "viaduct.refresh.f");
     }
 
     #[test]
