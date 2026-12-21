@@ -950,10 +950,7 @@ impl ArticlePaneView {
         // A video file plays in WebKit's own <video> (GStreamer decodes
         // it); YouTube and Vimeo play in their embed page.
         let player = if matches!(source, VideoSource::File { .. }) {
-            format!(
-                "<video src=\"{embed_url_attr}\" controls autoplay playsinline \
-                 referrerpolicy=\"no-referrer\"></video>"
-            )
+            format!("<video src=\"{embed_url_attr}\" controls autoplay playsinline></video>")
         } else {
             format!(
                 "<iframe src=\"{embed_url_attr}\" allow=\"autoplay; fullscreen; encrypted-media; \
@@ -961,11 +958,24 @@ impl ArticlePaneView {
                  referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>"
             )
         };
+        // A video file is fetched with no Referer. The page's address is
+        // Viaduct's own made-up origin, and a CDN that guards against
+        // hotlinking refuses a request from a site it doesn't know: X's
+        // video.twimg.com answered 403. (A <video> takes no
+        // referrerpolicy of its own; only the page's policy reaches its
+        // requests.) The embeds keep it, since YouTube refuses to play
+        // without one.
+        let referrer = if matches!(source, VideoSource::File { .. }) {
+            "<meta name=\"referrer\" content=\"no-referrer\">"
+        } else {
+            ""
+        };
         let html = format!(
             "<!DOCTYPE html>\n\
              <html>\n\
              <head>\n\
              <meta charset=\"utf-8\">\n\
+             {referrer}\n\
              <style>\n\
              * {{ box-sizing: border-box; margin: 0; padding: 0; }}\n\
              html, body {{ width: 100%; height: 100%; background: #000; }}\n\
