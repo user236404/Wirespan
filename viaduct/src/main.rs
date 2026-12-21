@@ -34,6 +34,7 @@ fn main() -> glib::ExitCode {
     // spawned so this is fine. Skip if the user has already exported the
     // variable so a power user can tune higher / disable purging.
     tune_mimalloc();
+    video_in_system_memory();
     init_tracing();
 
     // Point GSettings at our compiled schema dir before any gio call. Dev
@@ -260,6 +261,28 @@ fn tune_mimalloc() {
         // unsafe marker exists for the multi-thread case.
         unsafe {
             std::env::set_var("MIMALLOC_PURGE_DELAY", "100");
+        }
+    }
+}
+
+/// Videos (the video window's `<video>`) reach the screen through
+/// system memory, not WebKit's DMA-BUF or GL video sinks. On NVIDIA's
+/// driver those sinks showed a solid green picture over working sound
+/// (seen with an RTX 3060 and WebKitGTK 2.54); with both off the same
+/// video played. The cost, where the GPU path works, is one copy of each
+/// frame through the CPU while a video plays, in a window that opens only
+/// for that; the article pane plays no media. A variable the user set
+/// stays as they set it. The web processes inherit these when they start.
+fn video_in_system_memory() {
+    for name in [
+        "WEBKIT_GST_DMABUF_SINK_DISABLED",
+        "WEBKIT_GST_DISABLE_GL_SINK",
+    ] {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: as in `tune_mimalloc`: no other thread exists yet.
+            unsafe {
+                std::env::set_var(name, "1");
+            }
         }
     }
 }
