@@ -15,7 +15,8 @@
 //! well under what we already keep in the ImageCache LRU.
 
 use chrono::{DateTime, Utc};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 const RING_CAPACITY: usize = 500;
@@ -67,6 +68,28 @@ pub enum ActivityKind {
     },
 }
 
+impl ActivityKind {
+    /// A refresh that failed: the events NNW 7's Error Log lists (HTTP,
+    /// network, parse and database errors). Skips, 304s and successes
+    /// aren't failures; nor are the account-level sync notes, which mix
+    /// pauses and quota skips in with errors.
+    pub fn is_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::HttpError { .. }
+                | Self::NetworkError { .. }
+                | Self::ParseError { .. }
+                | Self::DbError { .. }
+        )
+    }
+
+    /// A refresh that reached the feed and read it fine: clears the
+    /// feed's error mark.
+    fn is_feed_success(&self) -> bool {
+        matches!(self, Self::Success { .. } | Self::NotModified)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ActivityEvent {
     pub at: DateTime<Utc>,
@@ -79,12 +102,22 @@ pub struct ActivityEvent {
 #[derive(Default)]
 pub struct ActivityLog {
     events: RwLock<VecDeque<ActivityEvent>>,
+    /// Each feed's failure when its most recent refresh failed, by feed
+    /// id: the sidebar's per-feed error marks. Kept apart from the ring so
+    /// an old failure doesn't lose its mark to eviction, and untouched by
+    /// `clear`. Session-only, like the ring.
+    feed_errors: RwLock<HashMap<String, ActivityEvent>>,
+    /// Bumped on every failure and every change to `feed_errors`, so the
+    /// GTK side can poll cheaply for "anything new for the Error Log or
+    /// the marks?".
+    failure_generation: AtomicU64,
 }
 
 impl ActivityLog {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             events: RwLock::new(VecDeque::with_capacity(RING_CAPACITY)),
+            ..Self::default()
         })
     }
 
@@ -111,6 +144,24 @@ impl ActivityLog {
     }
 
     pub fn push(&self, ev: ActivityEvent) {
+        if !ev.feed_id.is_empty() {
+            if ev.kind.is_failure() {
+                self.feed_errors
+                    .write()
+                    .unwrap()
+                    .insert(ev.feed_id.clone(), ev.clone());
+                self.failure_generation.fetch_add(1, Ordering::Relaxed);
+            } else if ev.kind.is_feed_success()
+                && self
+                    .feed_errors
+                    .write()
+                    .unwrap()
+                    .remove(&ev.feed_id)
+                    .is_some()
+            {
+                self.failure_generation.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let mut g = self.events.write().unwrap();
         if g.len() == RING_CAPACITY {
             g.pop_front();
@@ -122,6 +173,27 @@ impl ActivityLog {
     pub fn snapshot(&self) -> Vec<ActivityEvent> {
         let g = self.events.read().unwrap();
         g.iter().rev().cloned().collect()
+    }
+
+    /// The failures still in the ring, newest first: NNW 7's Error Log
+    /// (`ErrorLogWindowController`), less its on-disk database.
+    pub fn failures(&self) -> Vec<ActivityEvent> {
+        let g = self.events.read().unwrap();
+        g.iter()
+            .rev()
+            .filter(|e| e.kind.is_failure())
+            .cloned()
+            .collect()
+    }
+
+    /// The feeds whose most recent refresh failed, with that failure.
+    pub fn feed_errors(&self) -> HashMap<String, ActivityEvent> {
+        self.feed_errors.read().unwrap().clone()
+    }
+
+    /// Changes whenever a failure lands or a feed's error mark clears.
+    pub fn failure_generation(&self) -> u64 {
+        self.failure_generation.load(Ordering::Relaxed)
     }
 
     pub fn clear(&self) {
@@ -182,6 +254,49 @@ mod tests {
         assert_eq!(snap[0].feed_id, "c");
         assert_eq!(snap[1].feed_id, "b");
         assert_eq!(snap[2].feed_id, "a");
+    }
+
+    #[test]
+    fn failures_and_feed_errors_follow_the_latest_refresh() {
+        let log = ActivityLog::new();
+        let g0 = log.failure_generation();
+        log.push(ev(
+            "a",
+            ActivityKind::NetworkError {
+                detail: "timed out".into(),
+            },
+        ));
+        log.push(ev(
+            "b",
+            ActivityKind::HttpError {
+                status: 404,
+                response_body: None,
+            },
+        ));
+        log.push(ev("c", ActivityKind::NotModified));
+        let failures = log.failures();
+        assert_eq!(failures.len(), 2);
+        assert_eq!(failures[0].feed_id, "b");
+        let errors = log.feed_errors();
+        assert!(errors.contains_key("a") && errors.contains_key("b"));
+        assert!(log.failure_generation() > g0);
+
+        // A skip leaves the mark; a success clears it.
+        log.push(ev("a", ActivityKind::Skipped(SkipReason::Throttled)));
+        assert!(log.feed_errors().contains_key("a"));
+        let g1 = log.failure_generation();
+        log.push(ev(
+            "a",
+            ActivityKind::Success {
+                new: 0,
+                updated: 0,
+                deleted: 0,
+            },
+        ));
+        assert!(!log.feed_errors().contains_key("a"));
+        assert!(log.failure_generation() > g1);
+        // The log still lists the old failure.
+        assert_eq!(log.failures().len(), 2);
     }
 
     #[test]

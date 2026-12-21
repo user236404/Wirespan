@@ -10,7 +10,7 @@ use crate::ui::tree::{TreeController, TreeControllerDelegate, TreeNode};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -275,6 +275,73 @@ impl ReadFeedsFilter {
     }
 }
 
+/// The sidebar's per-feed error marks: the warning glyph on a feed row
+/// whose most recent refresh this session failed, with the error as its
+/// tooltip, cleared by the next successful refresh (NNW 7 surfaces the
+/// same failures in its Error Log). Session-only, fed from the Activity
+/// Log's `feed_errors`. A feed with no session failure falls back to the
+/// persisted last HTTP status (`apply_feed_warning`).
+#[derive(Default)]
+pub struct FeedErrorMarks {
+    /// Feed id → error text.
+    errors: RefCell<HashMap<String, String>>,
+    /// Every row's mark (rows recycle, so this stays near the visible row
+    /// count); each is named after the feed it is bound to.
+    icons: RefCell<Vec<glib::WeakRef<gtk::Image>>>,
+}
+
+/// CSS class on a mark showing a session failure, so the persisted-status
+/// check that lands later from the settings fetch leaves it alone.
+const SESSION_ERROR_CLASS: &str = "viaduct-feed-error";
+
+impl FeedErrorMarks {
+    fn register(&self, icon: &gtk::Image) {
+        self.icons.borrow_mut().push(icon.downgrade());
+    }
+
+    /// Bind a row's mark to `feed_id` (empty for a non-feed row) and show
+    /// the feed's session failure, if any.
+    fn bind(&self, icon: &gtk::Image, feed_id: &str) {
+        icon.set_widget_name(feed_id);
+        let error = self.errors.borrow().get(feed_id).cloned();
+        show_session_error(icon, error.as_deref());
+    }
+
+    /// Replace the failures, updating the bound marks whose feed changed.
+    pub fn set_errors(&self, errors: HashMap<String, String>) {
+        let old = self.errors.replace(errors);
+        let new = self.errors.borrow();
+        let changed = |id: &str| old.get(id) != new.get(id);
+        self.icons.borrow_mut().retain(|weak| {
+            let Some(icon) = weak.upgrade() else {
+                return false;
+            };
+            let id = icon.widget_name();
+            if !id.is_empty() && changed(&id) {
+                show_session_error(&icon, new.get(id.as_str()).map(String::as_str));
+            }
+            true
+        });
+    }
+}
+
+/// Show `error` on a feed row's mark, or take a session mark down.
+fn show_session_error(icon: &gtk::Image, error: Option<&str>) {
+    match error {
+        Some(error) => {
+            icon.set_tooltip_text(Some(&format!("Last refresh failed: {error}")));
+            icon.add_css_class(SESSION_ERROR_CLASS);
+            icon.set_visible(true);
+        }
+        None if icon.has_css_class(SESSION_ERROR_CLASS) => {
+            icon.remove_css_class(SESSION_ERROR_CLASS);
+            icon.set_tooltip_text(None);
+            icon.set_visible(false);
+        }
+        None => {}
+    }
+}
+
 /// Port of `SidebarOutlineDataSource`.
 /// This bridges the `TreeController` domain logic into a GTK `GtkTreeListModel`.
 pub struct SidebarDataSource {
@@ -354,6 +421,7 @@ pub fn setup_sidebar_list_view(
     account: Arc<Account>,
     image_cache: Arc<ImageCache>,
     read_filter: &ReadFeedsFilter,
+    error_marks: Rc<FeedErrorMarks>,
 ) -> gtk::SingleSelection {
     let tree_model = gtk::TreeListModel::new(
         data_source.root_model(),
@@ -371,6 +439,7 @@ pub fn setup_sidebar_list_view(
     let factory = gtk::SignalListItemFactory::new();
 
     let account_for_setup = account.clone();
+    let marks_for_setup = error_marks.clone();
     factory.connect_setup(move |_factory, list_item| {
         let item = list_item
             .downcast_ref::<gtk::ListItem>()
@@ -486,6 +555,7 @@ pub fn setup_sidebar_list_view(
         warning_icon.set_pixel_size(16);
         warning_icon.set_valign(gtk::Align::Center);
         warning_icon.set_visible(false);
+        marks_for_setup.register(&warning_icon);
 
         let badge = gtk::Label::new(None);
         badge.add_css_class("numeric");
@@ -551,6 +621,9 @@ pub fn setup_sidebar_list_view(
         // into this row's (invisible) avatar page and inflates it.
         avatar.set_widget_name("");
         warning_icon.set_visible(false);
+        warning_icon.set_tooltip_text(None);
+        warning_icon.remove_css_class(SESSION_ERROR_CLASS);
+        warning_icon.set_widget_name("");
         // Recycled rows restore truncation; the header binds below opt out.
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         label.set_tooltip_text(None);
@@ -629,6 +702,7 @@ pub fn setup_sidebar_list_view(
                         // guard; the display name collides for same-named feeds.
                         avatar.set_widget_name(&feed.id);
                         icon_stack.set_visible_child_name("avatar");
+                        error_marks.bind(&warning_icon, &feed.id);
                         spawn_favicon_fetch(
                             account.clone(),
                             image_cache.clone(),
@@ -748,8 +822,11 @@ fn apply_unread_badge(
 /// status (>= 400). A 304/200, a None (never refreshed), or a network error
 /// that left the prior 2xx untouched all read as healthy. Network failures
 /// aren't flagged here because we don't persist a distinct error state for
-/// them yet.
+/// them yet. A session failure (`FeedErrorMarks`) outranks it.
 fn apply_feed_warning(icon: &gtk::Image, last_response_code: Option<i64>) {
+    if icon.has_css_class(SESSION_ERROR_CLASS) {
+        return;
+    }
     match last_response_code {
         Some(code) if code >= 400 => {
             icon.set_tooltip_text(Some(&format!("Last refresh failed: HTTP {code}")));

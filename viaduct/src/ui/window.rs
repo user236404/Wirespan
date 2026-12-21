@@ -2497,6 +2497,12 @@ impl ViaductWindow {
         crate::ui::activity_dialog::present(self);
     }
 
+    /// Window › Error Log (NNW 7 `showErrorLog:`, Command-9): the
+    /// session's refresh failures, newest first.
+    pub(crate) fn act_error_log(&self) {
+        crate::ui::error_log_dialog::present(self);
+    }
+
     /// Open the Add Feed dialog. Port of NNW's `Add Feed` window:
     /// URL field (feed or website — discovery handles either), optional
     /// name override, optional folder selection. On submit, runs the

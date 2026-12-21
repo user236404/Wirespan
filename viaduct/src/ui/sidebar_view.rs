@@ -27,7 +27,7 @@ use std::sync::Arc;
 use crate::database::accounts::Account;
 use crate::network::ImageCache;
 use crate::ui::sidebar::{
-    ReadFeedsFilter, SidebarDataSource, SidebarItem, SidebarTreeControllerDelegate,
+    FeedErrorMarks, ReadFeedsFilter, SidebarDataSource, SidebarItem, SidebarTreeControllerDelegate,
     setup_sidebar_list_view,
 };
 use crate::ui::timeline::FeedNameMap;
@@ -108,6 +108,10 @@ mod imp {
         pub selection: OnceCell<gtk::SingleSelection>,
         /// View › Hide Read Feeds (`win.hide-read-feeds`).
         pub read_filter: OnceCell<Rc<ReadFeedsFilter>>,
+        /// Per-feed refresh-error marks, and the Activity Log failure
+        /// generation they were last synced at.
+        pub error_marks: OnceCell<Rc<FeedErrorMarks>>,
+        pub error_marks_generation: std::cell::Cell<Option<u64>>,
         pub feed_names: OnceCell<FeedNameMap>,
         pub feed_urls: OnceCell<FeedUrlMap>,
         pub smart_feed_popover: OnceCell<gtk::PopoverMenu>,
@@ -191,6 +195,7 @@ impl SidebarView {
         ));
         let data_source = Rc::new(SidebarDataSource::new());
         data_source.set_tree_controller(controller.clone());
+        let error_marks = Rc::new(FeedErrorMarks::default());
         let read_filter = ReadFeedsFilter::new();
         read_filter.set_read_filtered(
             crate::preferences::settings()
@@ -203,8 +208,10 @@ impl SidebarView {
             account.clone(),
             image_cache,
             &read_filter,
+            error_marks.clone(),
         );
         let _ = imp.read_filter.set(read_filter);
+        let _ = imp.error_marks.set(error_marks);
 
         let _ = imp.delegate.set(delegate);
         let _ = imp.controller.set(controller);
@@ -496,6 +503,24 @@ impl SidebarView {
         self.imp().restoring_selection.set(false);
         if previous.is_some() && !restored {
             self.select_first_feed();
+        }
+    }
+
+    /// Show the Activity Log's per-feed failures as row marks, if they
+    /// changed since the last call (`generation` is the log's
+    /// `failure_generation`; `errors` is only built when it moved).
+    pub fn sync_feed_errors(
+        &self,
+        generation: u64,
+        errors: impl FnOnce() -> HashMap<String, String>,
+    ) {
+        let imp = self.imp();
+        if imp.error_marks_generation.get() == Some(generation) {
+            return;
+        }
+        imp.error_marks_generation.set(Some(generation));
+        if let Some(marks) = imp.error_marks.get() {
+            marks.set_errors(errors());
         }
     }
 

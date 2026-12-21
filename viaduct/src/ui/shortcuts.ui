@@ -270,6 +270,12 @@ Licensed under the MIT License. See LICENSE in the project root for details.
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Error Log</property>
+                <property name="accelerator">&lt;Ctrl&gt;9</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Close Window</property>
                 <property name="accelerator">&lt;Ctrl&gt;w</property>
               </object>

@@ -91,7 +91,7 @@ pub fn present(parent: &ViaductWindow) {
 /// The `adw::StatusPage` replacement: a centred icon, title, and dim
 /// wrapping description. No adwaita-specific behaviour to preserve, so this
 /// is a plain composite rather than an owned widget.
-fn status_page(icon: &str, title: &str, description: &str) -> gtk::Box {
+pub(crate) fn status_page(icon: &str, title: &str, description: &str) -> gtk::Box {
     let outer = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
@@ -148,11 +148,11 @@ fn row_for(ev: &ActivityEvent) -> gtk::ListBoxRow {
     )
 }
 
-fn display_title(ev: &ActivityEvent) -> String {
+pub(crate) fn display_title(ev: &ActivityEvent) -> String {
     ev.feed_name.clone().unwrap_or_else(|| ev.feed_url.clone())
 }
 
-fn display_subtitle(ev: &ActivityEvent) -> String {
+pub(crate) fn display_subtitle(ev: &ActivityEvent) -> String {
     match &ev.kind {
         ActivityKind::Success {
             new,

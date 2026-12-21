@@ -58,6 +58,10 @@
         <attribute name="action">win.activity-log</attribute>
       </item>
       <item>
+        <attribute name="label" translatable="yes">Error Log…</attribute>
+        <attribute name="action">win.error-log</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">Preferences</attribute>
         <attribute name="action">win.preferences</attribute>
       </item>

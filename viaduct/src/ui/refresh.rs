@@ -426,6 +426,21 @@ impl ViaductWindow {
         });
     }
 
+    /// Bring the sidebar's per-feed error marks up to date with the
+    /// Activity Log (a no-op when no failure landed or cleared since).
+    pub(crate) fn sync_feed_error_marks(&self) {
+        let log = self.activity_log();
+        self.imp()
+            .sidebar_view
+            .get()
+            .sync_feed_errors(log.failure_generation(), || {
+                log.feed_errors()
+                    .iter()
+                    .map(|(id, ev)| (id.clone(), crate::ui::activity_dialog::display_subtitle(ev)))
+                    .collect()
+            });
+    }
+
     /// Toast feedback so a refresh that produces no visible state change
     /// is at least surfaced. Dismissed automatically by `AdwToast`.
     /// Flip the sync button's icon → spinner. Call at refresh start;
@@ -470,8 +485,13 @@ impl ViaductWindow {
 
         let bar_weak = bar.downgrade();
         let label_weak = label.downgrade();
+        let window_weak = self.downgrade();
         let source = glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
             use std::sync::atomic::Ordering;
+            // Error marks land as each feed fails, not at the end.
+            if let Some(window) = window_weak.upgrade() {
+                window.sync_feed_error_marks();
+            }
             let total = progress.total.load(Ordering::Relaxed);
             let completed = progress.completed.load(Ordering::Relaxed);
             let Some(bar) = bar_weak.upgrade() else {
@@ -501,6 +521,7 @@ impl ViaductWindow {
     /// DB's per-feed check dates, which can lag the cycle end). Call at
     /// the same time as `set_refresh_in_progress(false)`.
     pub(crate) fn hide_refresh_progress(&self) {
+        self.sync_feed_error_marks();
         let imp = self.imp();
         if let Some(source) = imp.refresh_progress_source.borrow_mut().take() {
             source.remove();
