@@ -1449,7 +1449,7 @@ fn count_smart_feed_unread(
 fn search(conn: &mut Connection, query: &str) -> Result<Vec<Article>> {
     let mut stmt = conn.prepare(
         "SELECT a.* FROM articles a
-         INNER JOIN search s ON a.article_id = s.article_id
+         INNER JOIN search s ON a.rowid = s.rowid
          WHERE search MATCH ?
          ORDER BY rank",
     )?;
@@ -1478,14 +1478,14 @@ fn search_with_snippets(
     let sql = if feed_filter.is_some() {
         "SELECT a.*, snippet(search, -1, '', '', '…', 10) AS snip
          FROM search
-         INNER JOIN articles a ON a.article_id = search.article_id
+         INNER JOIN articles a ON a.rowid = search.rowid
          WHERE search MATCH ?1 AND a.feed_id = ?2
          ORDER BY rank
          LIMIT 1000"
     } else {
         "SELECT a.*, snippet(search, -1, '', '', '…', 10) AS snip
          FROM search
-         INNER JOIN articles a ON a.article_id = search.article_id
+         INNER JOIN articles a ON a.rowid = search.rowid
          WHERE search MATCH ?1
          ORDER BY rank
          LIMIT 1000"
@@ -3535,6 +3535,33 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// VACUUM renumbers the rowids of a table without an INTEGER PRIMARY
+    /// KEY, and the search index finds articles by rowid: after a vacuum
+    /// that followed a delete, search must still name the right article.
+    #[test]
+    fn search_finds_the_right_article_after_vacuum() {
+        let mut conn = in_memory();
+        batch_insert(
+            &mut conn,
+            vec![
+                fts_article("a1", "First", "alpha words"),
+                fts_article("a2", "Second", "bravo words"),
+                fts_article("a3", "Third", "charlie words"),
+            ],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM articles WHERE article_id = 'a1'", [])
+            .unwrap();
+        vacuum(&mut conn).unwrap();
+        let hits = search_with_snippets(&mut conn, "charlie", None).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0.article_id, "a3");
+        let hits = search_with_snippets(&mut conn, "charlie", Some("feed")).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0.article_id, "a3");
+        assert!(search(&mut conn, "alpha").unwrap().is_empty());
     }
 
     /// A database damaged by the old REPLACE writes is repaired once when the
