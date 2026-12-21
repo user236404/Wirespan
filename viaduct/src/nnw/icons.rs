@@ -65,6 +65,8 @@ pub const SETTINGS_APPEARANCE: &str = "nnw-palette-symbolic";
 pub const SETTINGS_TIMELINE: &str = "nnw-list-bullets-symbolic";
 /// `gearshape.2` (Settings: Advanced)
 pub const SETTINGS_ADVANCED: &str = "nnw-sliders-horizontal-symbolic";
+/// `at` (Settings: Accounts)
+pub const SETTINGS_ACCOUNTS: &str = "nnw-at-symbolic";
 
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
@@ -94,6 +96,7 @@ pub(crate) const ALL: &[&str] = &[
     SETTINGS_APPEARANCE,
     SETTINGS_TIMELINE,
     SETTINGS_ADVANCED,
+    SETTINGS_ACCOUNTS,
 ];
 
 #[cfg(test)]

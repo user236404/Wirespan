@@ -47,5 +47,6 @@
     <file alias="nnw-palette-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-palette-symbolic.svg</file>
     <file alias="nnw-list-bullets-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-list-bullets-symbolic.svg</file>
     <file alias="nnw-sliders-horizontal-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-sliders-horizontal-symbolic.svg</file>
+    <file alias="nnw-at-symbolic.svg" preprocess="xml-stripblanks">nnw/nnw-at-symbolic.svg</file>
   </gresource>
 </gresources>

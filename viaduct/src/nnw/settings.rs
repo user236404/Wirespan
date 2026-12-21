@@ -11,7 +11,8 @@
 //! its title.
 //!
 //! Viaduct's settings are grouped the way NetNewsWire groups its own:
-//! General (unread counts, refreshing, notifications, videos), Appearance
+//! General (unread counts, refreshing, notifications, videos), Accounts
+//! (the account and its sign-out, adding another), Appearance
 //! (the style, light or dark, the article theme, and this look's window
 //! buttons, sidebar glow and glass), Timeline (thumbnails, sort order,
 //! read articles) and Advanced (font overrides). Every control writes the
@@ -46,14 +47,19 @@ const GROUP_GAP: i32 = 22;
 const STACK_GAP: i32 = 6;
 const HELP_GAP: i32 = 3;
 
-/// The tabs, in NetNewsWire's order (Viaduct manages accounts from the
-/// sidebar, so there is no Accounts tab).
+/// The tabs, in NetNewsWire's order.
 const TABS: &[Tab] = &[
     Tab {
         name: "general",
         title: "General",
         icon: icons::SETTINGS_GENERAL,
         build: general,
+    },
+    Tab {
+        name: "accounts",
+        title: "Accounts",
+        icon: icons::SETTINGS_ACCOUNTS,
+        build: super::accounts::pane,
     },
     Tab {
         name: "appearance",

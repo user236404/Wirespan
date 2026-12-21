@@ -46,6 +46,7 @@
 //! `ui/sidebar_view.rs::display_name_for_feed`, made `pub(crate)` for
 //! the window title.
 
+pub mod accounts;
 pub mod arrows;
 pub mod article;
 pub mod context_menu;
