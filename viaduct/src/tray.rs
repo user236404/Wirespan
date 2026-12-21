@@ -57,6 +57,17 @@ struct ViaductTray {
     /// (silently falls back to the host's icon-theme search path).
     /// v2.6.7.
     icon_theme_path: String,
+    /// The unread total, for the tooltip (`launcher.rs` sends it).
+    unread: u32,
+}
+
+/// The tooltip's line: the unread total, as the status bar words it.
+fn unread_tooltip(unread: u32) -> String {
+    if unread == 0 {
+        "No unread articles".to_string()
+    } else {
+        format!("{unread} unread")
+    }
 }
 
 impl Tray for ViaductTray {
@@ -85,6 +96,16 @@ impl Tray for ViaductTray {
 
     fn icon_theme_path(&self) -> String {
         self.icon_theme_path.clone()
+    }
+
+    /// The unread count on hover, where NetNewsWire shows it on its
+    /// dock badge.
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: "Viaduct".into(),
+            description: unread_tooltip(self.unread),
+            ..Default::default()
+        }
     }
 
     fn category(&self) -> ksni::Category {
@@ -132,6 +153,22 @@ thread_local! {
     /// Set when `stop_service` fires while the spawn is still in flight
     /// (no handle to shut down yet); the arriving handle honors it.
     static TRAY_STOP_PENDING: RefCell<bool> = const { RefCell::new(false) };
+    /// The unread total, for a tray that starts later.
+    static UNREAD_TOTAL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The unread total changed: put it in the tooltip.
+pub fn set_unread_total(total: u32) {
+    if UNREAD_TOTAL.with(|cell| cell.replace(total)) == total {
+        return;
+    }
+    let Some(handle) = TRAY_HANDLE.with(|cell| cell.borrow().clone()) else {
+        return;
+    };
+    // `update` talks to the tray's service task: off the GTK thread.
+    crate::spawn_on_runtime(async move {
+        handle.update(|tray| tray.unread = total).await;
+    });
 }
 
 /// Wire the tray: install the GSetting change listener, start the
@@ -217,6 +254,7 @@ fn start_service(tx: tokio::sync::mpsc::UnboundedSender<TrayAction>) {
             tx,
             icons,
             icon_theme_path,
+            unread: UNREAD_TOTAL.with(std::cell::Cell::get),
         };
         // ksni's `spawn` consumes the tray and yields a Handle on the
         // current Tokio runtime (the global one we install in `main`),
@@ -440,4 +478,15 @@ pub(crate) fn stop_service() {
             TRAY_STOP_PENDING.with(|p| *p.borrow_mut() = true);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tooltip_carries_the_unread_count() {
+        assert_eq!(unread_tooltip(0), "No unread articles");
+        assert_eq!(unread_tooltip(42), "42 unread");
+    }
 }

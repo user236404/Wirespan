@@ -195,6 +195,8 @@ fn main() -> glib::ExitCode {
     // flipping the toggle on / off in Preferences immediately
     // shows / hides the icon. No-op when the schema isn't installed.
     viaduct::tray::wire(&app);
+    // The unread count on the launcher icon (NetNewsWire's dock badge).
+    viaduct::launcher::wire(&app);
 
     // Strip our own `--debug` flag from argv before handing it to GTK —
     // GApplication parses argv itself and bails on unknown options.

@@ -469,6 +469,12 @@ impl ViaductWindow {
                         .status_unread_label
                         .get()
                         .set_text(&format!("{total} unread",));
+                    if let Some(app) = window.application() {
+                        crate::launcher::set_unread_total(
+                            &app,
+                            u32::try_from(total.max(0)).unwrap_or(u32::MAX),
+                        );
+                    }
                 }
             }
         }));

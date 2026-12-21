@@ -19,6 +19,7 @@ pub use viaduct_core::{
 
 pub mod fonts;
 pub mod icons;
+pub mod launcher;
 pub mod nnw;
 pub mod preferences;
 pub mod theme;
