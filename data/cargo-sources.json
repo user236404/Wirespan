@@ -138,19 +138,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/ashpd/ashpd-0.10.3.crate",
-        "sha256": "de3d60bee1a1d38c2077030f4788e1b4e31058d2e79a8cfc8f2b440bd44db290",
-        "dest": "cargo/vendor/ashpd-0.10.3"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"de3d60bee1a1d38c2077030f4788e1b4e31058d2e79a8cfc8f2b440bd44db290\", \"files\": {}}",
-        "dest": "cargo/vendor/ashpd-0.10.3",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/ashpd/ashpd-0.13.10.crate",
         "sha256": "3118453e020b8e3e0da25ef9a1d0d51d668874358af11aded9d91a8b9c25f323",
         "dest": "cargo/vendor/ashpd-0.13.10"

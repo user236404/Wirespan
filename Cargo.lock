@@ -91,23 +91,6 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
 name = "ashpd"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de3d60bee1a1d38c2077030f4788e1b4e31058d2e79a8cfc8f2b440bd44db290"
-dependencies = [
- "enumflags2",
- "futures-channel",
- "futures-util",
- "rand 0.8.6",
- "serde",
- "serde_repr",
- "tokio",
- "url",
- "zbus",
-]
-
-[[package]]
-name = "ashpd"
 version = "0.13.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3118453e020b8e3e0da25ef9a1d0d51d668874358af11aded9d91a8b9c25f323"
@@ -1779,7 +1762,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78f2bfed90f1618b4b48dcad9307f25e14ae894e2949642c87c351601d62cebd"
 dependencies = [
  "aes",
- "ashpd 0.13.10",
+ "ashpd",
  "cbc",
  "cipher",
  "digest",
@@ -3150,7 +3133,6 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
- "serde_derive",
 ]
 
 [[package]]
@@ -3206,7 +3188,7 @@ version = "4.5.0"
 dependencies = [
  "ammonia",
  "anyhow",
- "ashpd 0.10.3",
+ "ashpd",
  "chrono",
  "crossbeam-channel",
  "gtk4",
@@ -3234,7 +3216,7 @@ name = "viaduct-core"
 version = "4.5.0"
 dependencies = [
  "anyhow",
- "ashpd 0.10.3",
+ "ashpd",
  "chrono",
  "crossbeam-channel",
  "encoding_rs",
@@ -3906,7 +3888,6 @@ dependencies = [
  "enumflags2",
  "serde",
  "serde_bytes",
- "url",
  "winnow",
  "zvariant_derive",
  "zvariant_utils",
