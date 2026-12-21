@@ -74,7 +74,7 @@ Viaduct targets **GTK 4.16+ / WebKitGTK 6.0** on Wayland (Hyprland, GNOME, or an
 | Library | Version | Fedora package | Debian/Ubuntu package |
 |---|---|---|---|
 | GTK4 | ≥ 4.16 | `gtk4-devel` | `libgtk-4-dev` |
-| WebKitGTK | 6.0 | `webkitgtk6.0-devel` | `libwebkitgtk-6.0-dev` |
+| WebKitGTK | 6.0 (2.42 or newer) | `webkitgtk6.0-devel` | `libwebkitgtk-6.0-dev` |
 | SQLite (bundled) | — | — | — |
 | TLS | rustls (vendored) | — | — |
 

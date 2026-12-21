@@ -131,6 +131,7 @@ impl ArticleRenderer {
 
         article_renderer::apply_locked_down_settings(&web_view);
         crate::nnw::article::guard_generic_fonts(&web_view);
+        crate::nnw::motion::smooth_article_scrolling(&web_view);
 
         // v3.6.0 (NNW `75755af70`, #4868): hand WebKit's UA to the media
         // downloaders so image/favicon/home-page fetches identify as the

@@ -15,7 +15,9 @@
 //! * disclosure triangles turn and a folder's feeds come into view
 //!   (`animator().expandItem`, about 0.2 s) — [`note_expanded_rows`] and
 //!   `nnw.css` ("Motion");
-//! * sheets come down over the window — `nnw.css`.
+//! * sheets come down over the window — `nnw.css`;
+//! * the article scrolls from the keyboard with WKWebView's momentum —
+//!   [`smooth_article_scrolling`].
 //!
 //! Selection, the unread dot, the star, timeline reloads and article
 //! swaps stay instant, as there. Every animation here (and GTK's own CSS
@@ -164,6 +166,56 @@ fn sidebar_width(paned: &gtk::Paned, sidebar: &gtk::Widget) -> i32 {
 }
 
 // ---- Scrolling -----------------------------------------------------------
+
+/// WebKit's keyboard scrolling with momentum: its `KeyboardScrollingAnimator`,
+/// the one WKWebView scrolls NetNewsWire's article with on the Mac. A held
+/// arrow key speeds up to a steady glide and, let go, eases to a stop on
+/// a spring; Space, Shift+Space, Page Up and Page Down glide a page, Home
+/// and End all the way. WebKitGTK keeps it behind an internal feature
+/// flag, off by default, and steps a fixed amount per key repeat instead.
+const KEYBOARD_MOMENTUM: &str = "EventHandlerDrivenSmoothKeyboardScrolling";
+
+/// Turn WebKit's smooth scrolling and keyboard momentum on or off for
+/// `view` with the desktop's animations, and follow them live: with
+/// reduced motion every key jumps straight to where it scrolls.
+pub fn smooth_article_scrolling(view: &webkit6::WebView) {
+    apply_article_scrolling(view, enabled());
+    let Some(gtk_settings) = gtk::Settings::default() else {
+        return;
+    };
+    let weak = view.downgrade();
+    let handler = gtk_settings.connect_gtk_enable_animations_notify(move |settings| {
+        if let Some(view) = weak.upgrade() {
+            apply_article_scrolling(&view, settings.is_gtk_enable_animations());
+        }
+    });
+    // GtkSettings outlives the view: drop the handler with it.
+    let gtk_settings = gtk_settings.downgrade();
+    let handler = RefCell::new(Some(handler));
+    view.connect_destroy(move |_| {
+        if let (Some(settings), Some(handler)) = (gtk_settings.upgrade(), handler.take()) {
+            settings.disconnect(handler);
+        }
+    });
+}
+
+fn apply_article_scrolling(view: &webkit6::WebView, on: bool) {
+    let Some(settings) = webkit6::prelude::WebViewExt::settings(view) else {
+        return;
+    };
+    settings.set_enable_smooth_scrolling(on);
+    if let Some(feature) = keyboard_momentum() {
+        settings.set_feature_enabled(&feature, on);
+    }
+}
+
+/// WebKit's keyboard momentum feature, where this WebKitGTK has it.
+fn keyboard_momentum() -> Option<webkit6::Feature> {
+    let features = webkit6::Settings::all_features()?;
+    (0..features.length())
+        .filter_map(|i| features.get(i))
+        .find(|feature| feature.identifier().as_deref() == Some(KEYBOARD_MOMENTUM))
+}
 
 /// Keys that move the selection (Viaduct's shortcuts and the list's own).
 fn moves_selection(key: gtk::gdk::Key) -> bool {
@@ -407,6 +459,54 @@ pub fn appear(row: &gtk::TreeListRow, widget: &gtk::Widget) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether `view` scrolls smoothly and with keyboard momentum.
+    fn article_scrolling(view: &webkit6::WebView) -> (bool, bool) {
+        let settings = webkit6::prelude::WebViewExt::settings(view).unwrap();
+        let feature = keyboard_momentum().expect("WebKit has keyboard momentum");
+        (
+            settings.enables_smooth_scrolling(),
+            settings.is_feature_enabled(&feature),
+        )
+    }
+
+    /// The article scrolls with WebKit's keyboard momentum while the
+    /// desktop allows animations, and steps without it (and without
+    /// smooth scrolling) with reduced motion, following the desktop live.
+    #[gtk::test]
+    fn article_scrolling_follows_reduced_motion() {
+        let Some(gtk_settings) = gtk::Settings::default() else {
+            return; // no display
+        };
+        assert!(keyboard_momentum().is_some(), "{KEYBOARD_MOMENTUM} missing");
+        let animations = gtk_settings.is_gtk_enable_animations();
+        gtk_settings.set_gtk_enable_animations(true);
+
+        let view = webkit6::WebView::new();
+        smooth_article_scrolling(&view);
+        assert_eq!(article_scrolling(&view), (true, true));
+
+        gtk_settings.set_gtk_enable_animations(false);
+        assert_eq!(article_scrolling(&view), (false, false));
+
+        gtk_settings.set_gtk_enable_animations(true);
+        assert_eq!(article_scrolling(&view), (true, true));
+
+        gtk_settings.set_gtk_enable_animations(animations);
+    }
+
+    /// Keyboard momentum is a per-view setting: another WebView, such as
+    /// the video window's, keeps WebKit's default.
+    #[gtk::test]
+    fn keyboard_momentum_is_the_articles_alone() {
+        if gtk::Settings::default().is_none() {
+            return;
+        }
+        let other = webkit6::WebView::new();
+        let settings = webkit6::prelude::WebViewExt::settings(&other).unwrap();
+        let feature = keyboard_momentum().expect("WebKit has keyboard momentum");
+        assert!(!settings.is_feature_enabled(&feature));
+    }
 
     #[test]
     fn easing_starts_and_ends_at_rest_and_never_turns_back() {
