@@ -920,7 +920,15 @@ impl ArticlePaneView {
         // renderer's locked-down per-renderer one.
         let header = gtk::HeaderBar::new();
 
-        let view = webkit6::WebView::new();
+        // The window opens to play: WebKit's default lets only silent
+        // media start by itself, so a video with sound (an X post's)
+        // stopped on its first frame until its play button was found.
+        let policies = webkit6::WebsitePolicies::builder()
+            .autoplay(webkit6::AutoplayPolicy::Allow)
+            .build();
+        let view = webkit6::WebView::builder()
+            .website_policies(&policies)
+            .build();
         view.set_vexpand(true);
         view.set_hexpand(true);
 
