@@ -325,6 +325,17 @@
       </description>
     </key>
 
+    <key name="graphics-check" type="s">
+      <default>""</default>
+      <summary>Graphics check</summary>
+      <description>
+        Set once, shortly after the first launch: "gpu" when GTK draws with
+        a graphics card, "software" when it draws on the CPU. On software,
+        glass and the sidebar glow were turned off (unless already set),
+        since they slow scrolling there. Empty checks again at next launch.
+      </description>
+    </key>
+
     <key name="glass" type="b">
       <default>true</default>
       <summary>Glass</summary>

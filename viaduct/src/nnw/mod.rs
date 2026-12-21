@@ -54,6 +54,7 @@ pub mod dialogs;
 pub mod favicons;
 pub mod glass;
 pub mod glow;
+pub mod gpu;
 pub mod icon_view;
 pub mod icons;
 pub mod image_finder;
@@ -85,6 +86,7 @@ pub mod keys {
     pub const TIMELINE_THUMBNAILS: &str = "timeline-thumbnails";
     pub const GLASS: &str = "glass";
     pub const GLASS_WALLPAPER: &str = "glass-wallpaper";
+    pub const GRAPHICS_CHECK: &str = "graphics-check";
 }
 
 /// The family that stands in for SF Pro. Bundled (`fonts.rs`).
@@ -134,6 +136,7 @@ pub fn install(window: &crate::ui::window::ViaductWindow) {
     );
     // After the glow, so the glass goes under it.
     glass::install(window);
+    gpu::install(window);
     timeline::follow_reading_focus(
         window,
         &imp.timeline_view.get().list_view(),

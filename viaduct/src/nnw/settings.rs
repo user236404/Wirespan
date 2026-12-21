@@ -325,7 +325,15 @@ fn appearance(settings: &gio::Settings, _parent: &ViaductWindow) -> gtk::Widget 
             "Let the wallpaper’s light through",
         ),
     );
-    pane.help("And show what scrolls under the toolbars.");
+    if super::gpu::turned_off_for_software(settings) {
+        pane.help(
+            "And show what scrolls under the toolbars. Glass and the glow \
+             started off because this computer draws without a graphics card, \
+             where they slow scrolling.",
+        );
+    } else {
+        pane.help("And show what scrolls under the toolbars.");
+    }
     let pictures = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     pictures.set_halign(gtk::Align::Start);
     pane.more(&pictures);
