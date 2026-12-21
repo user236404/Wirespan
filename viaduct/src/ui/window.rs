@@ -879,12 +879,6 @@ impl ViaductWindow {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| build_empty_body_fallback(&article));
 
-            let is_stub = body.len() < 500
-                || body.contains("Read more")
-                || body.contains("Continue reading")
-                || body.contains("Continue Reading");
-            let has_url = external.is_some();
-
             // Hand the article + metadata to the pane. ArticleRenderContext
             // bundles every input the pane needs; the pane resets reader
             // state, refreshes the play-video button, and re-renders.
@@ -941,11 +935,14 @@ impl ViaductWindow {
                 if !still_selected {
                     return;
                 }
+                // Reader View opens by itself only for a feed set to
+                // "Always Use Reader View", as in NetNewsWire. Short or
+                // summary-only articles show as the feed sent them; they
+                // used to switch to Reader View, which broke feeds whose
+                // pages it can't extract.
                 let auto = settings
                     .as_ref()
-                    .map(|s| s.reader_view_always_enabled)
-                    .unwrap_or(false)
-                    || (is_stub && has_url);
+                    .is_some_and(|s| s.reader_view_always_enabled);
                 if let Some(window) = window_weak.upgrade() {
                     window.imp().article_pane.get().set_auto_reader(auto);
                     // The theme's avatar cell: serve the feed icon through
