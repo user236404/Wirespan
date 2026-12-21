@@ -208,6 +208,35 @@ Licensed under the MIT License. See LICENSE in the project root for details.
         </child>
         <child>
           <object class="GtkShortcutsGroup">
+            <property name="title" translatable="yes">Find</property>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Find in Article</property>
+                <property name="accelerator">&lt;Ctrl&gt;f</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Find Next</property>
+                <property name="accelerator">&lt;Ctrl&gt;g</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Find Previous</property>
+                <property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;g</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Close Find Bar</property>
+                <property name="accelerator">Escape</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsGroup">
             <property name="title" translatable="yes">Application</property>
             <child>
               <object class="GtkShortcutsShortcut">
@@ -247,8 +276,8 @@ Licensed under the MIT License. See LICENSE in the project root for details.
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title" translatable="yes">Focus Search</property>
-                <property name="accelerator">&lt;Ctrl&gt;f</property>
+                <property name="title" translatable="yes">Search Articles</property>
+                <property name="accelerator">&lt;Ctrl&gt;&lt;Alt&gt;f</property>
               </object>
             </child>
             <child>

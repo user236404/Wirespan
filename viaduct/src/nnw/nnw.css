@@ -461,6 +461,69 @@ windowcontrols.nnw-round > button:active { background-color: var(--nnw-window-bu
 .nnw-toolbar entry.nnw-search > image:first-child { margin-right: 6px; }
 .nnw-toolbar entry.nnw-search > text > placeholder { color: var(--nnw-search-placeholder); }
 
+/* ---- Find in Article (article_pane_view.rs) -------------------------- */
+
+/* Safari's find bar, as a panel of the menus' glass floating under the
+ * article strip at its trailing edge: a search pill, the match count,
+ * previous/next chevrons in a capsule and Done. */
+.nnw-article .viaduct-find-bar {
+  margin: 61px 12px 0 0;
+  padding: 6px 6px 6px 8px;
+  border: 1px solid var(--nnw-menu-rim);
+  border-radius: 12px;
+  background-color: var(--nnw-menu-bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.3);
+  color: var(--nnw-menu-label);
+}
+.nnw-article .viaduct-find-bar entry {
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--nnw-glass-border);
+  background-color: var(--nnw-search-bg);
+  box-shadow: none;
+  outline: none;
+  font-size: 13px;
+  color: var(--nnw-label);
+}
+.nnw-article .viaduct-find-bar entry:focus-within {
+  border-color: var(--nnw-accent);
+  box-shadow: 0 0 0 2px var(--nnw-focus-ring);
+}
+.nnw-article .viaduct-find-bar entry > image {
+  -gtk-icon-size: 13px;
+  color: var(--nnw-search-placeholder);
+}
+.nnw-article .viaduct-find-bar entry > text > placeholder { color: var(--nnw-search-placeholder); }
+.nnw-article .viaduct-find-count {
+  font-size: 12px;
+  font-feature-settings: "tnum";
+  color: var(--nnw-label-secondary);
+}
+.nnw-article .viaduct-find-count.error { color: var(--nnw-today); }
+.nnw-article .viaduct-find-arrows {
+  border-radius: 999px;
+  border: 1px solid var(--nnw-glass-border);
+  background-color: var(--nnw-capsule-glass);
+}
+.nnw-article .viaduct-find-bar button {
+  min-height: 26px;
+  min-width: 28px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+  color: var(--nnw-label);
+}
+.nnw-article .viaduct-find-bar button image { -gtk-icon-size: 14px; }
+.nnw-article .viaduct-find-bar button.viaduct-find-done {
+  padding: 0 10px;
+  font-size: 13px;
+}
+.nnw-article .viaduct-find-bar button:hover { background-color: var(--nnw-glass-hover); }
+.nnw-article .viaduct-find-bar button:active { background-color: var(--nnw-glass-pressed); }
+
 /* ---- Status bar (MainWindowStatusBarView) ---------------------------- */
 
 /* 32pt including the 1pt top line; 15pt leading and 20pt trailing

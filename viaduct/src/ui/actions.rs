@@ -55,6 +55,10 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     // App chrome
     register(window, "refresh", |w| w.act_refresh());
     register(window, "focus-search", |w| w.act_focus_search());
+    // Edit › Find (NetNewsWire's Command-F / Command-G / Shift-Command-G).
+    register(window, "find", |w| w.act_find());
+    register(window, "find-next", |w| w.act_find_step(true));
+    register(window, "find-previous", |w| w.act_find_step(false));
     register(window, "focus-article", |w| w.act_focus_article());
     register(window, "toggle-sidebar", |w| w.act_toggle_sidebar());
     register(window, "shortcuts", |w| w.act_shortcuts());
@@ -223,7 +227,13 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     app.set_accels_for_action("win.print-article", &["<Ctrl>p"]);
     app.set_accels_for_action("win.add-feed", &["<Ctrl>n"]);
     app.set_accels_for_action("win.refresh", &["<Ctrl>r"]);
-    app.set_accels_for_action("win.focus-search", &["<Ctrl>f"]);
+    // Ctrl+F is NetNewsWire's Find (in the article, or the timeline
+    // search when no article is showing); the timeline search itself is
+    // NetNewsWire's Article Search, Option-Command-F.
+    app.set_accels_for_action("win.find", &["<Ctrl>f"]);
+    app.set_accels_for_action("win.find-next", &["<Ctrl>g"]);
+    app.set_accels_for_action("win.find-previous", &["<Ctrl><Shift>g"]);
+    app.set_accels_for_action("win.focus-search", &["<Ctrl><Alt>f"]);
     // F6 is the desktop convention for moving focus between panes, and is
     // free here. Escape (win.close-article) is the way back out.
     app.set_accels_for_action("win.focus-article", &["F6"]);

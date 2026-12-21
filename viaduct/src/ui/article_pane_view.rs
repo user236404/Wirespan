@@ -89,6 +89,26 @@ fn embed_url_for_iframe(url: &str) -> String {
     out
 }
 
+/// The most matches Find in Article counts; past it the bar says
+/// "1000+ matches" (WebKit reports `G_MAXUINT` then).
+const MAX_FIND_MATCHES: u32 = 1000;
+
+/// Find in Article's search: ignore case and wrap past the end, as
+/// NSTextFinder's default "Contains" search does.
+fn find_options() -> u32 {
+    (webkit6::FindOptions::CASE_INSENSITIVE | webkit6::FindOptions::WRAP_AROUND).bits()
+}
+
+/// The find bar's match count, worded as Safari's find bar words it.
+fn find_count_text(matches: u32) -> String {
+    match matches {
+        0 => "Not found".to_string(),
+        1 => "1 match".to_string(),
+        n if n > MAX_FIND_MATCHES => format!("{MAX_FIND_MATCHES}+ matches"),
+        n => format!("{n} matches"),
+    }
+}
+
 /// All the metadata `render_article_body` needs to drive the NNW theme
 /// macros. The article body is whichever of `content_html` / `content_text`
 /// / `summary` was non-empty (or a synthesized stub for sparse feeds).
@@ -153,6 +173,18 @@ mod imp {
         pub play_video_btn: TemplateChild<gtk::Button>,
         #[template_child]
         pub article_empty_status: TemplateChild<crate::ui::status_page::StatusPage>,
+        #[template_child]
+        pub find_revealer: TemplateChild<gtk::Revealer>,
+        #[template_child]
+        pub find_entry: TemplateChild<gtk::SearchEntry>,
+        #[template_child]
+        pub find_count: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub find_prev: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub find_next: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub find_done: TemplateChild<gtk::Button>,
 
         pub display: RefCell<ArticleDisplayState>,
         pub current_video: RefCell<Option<VideoSource>>,
@@ -233,6 +265,8 @@ impl ArticlePaneView {
                     view.refresh_render();
                 }
             });
+
+        self.wire_find_bar();
 
         // Reader-button toggle → re-render with extracted or raw body.
         let weak_for_reader = self.downgrade();
@@ -391,6 +425,7 @@ impl ArticlePaneView {
     /// the active article via `Esc` or when the timeline selection drops.
     pub fn clear(&self) {
         let imp = self.imp();
+        self.hide_find_bar();
         imp.article_stack.set_visible_child_name("empty");
         imp.display.replace(ArticleDisplayState::default());
         *imp.current_video.borrow_mut() = None;
@@ -438,6 +473,235 @@ impl ArticlePaneView {
     /// is meaningful.
     pub fn reader_active(&self) -> bool {
         self.imp().reader_btn.is_active()
+    }
+
+    /// Whether an article is on display (rather than the "No article
+    /// selected" page). `win.find` uses it to choose between Find in
+    /// Article and the timeline search.
+    pub fn has_article(&self) -> bool {
+        self.imp().article_stack.visible_child_name().as_deref() == Some("content")
+    }
+
+    // ---------------------------------------------------------------
+    // Find in Article (NetNewsWire Edit › Find › Find…, Find Next, Find
+    // Previous: Command-F, Command-G, Shift-Command-G).
+    //
+    // NetNewsWire's detail view is a `WKWebView` with
+    // `isFindBarVisible`-style `NSTextFinder` support: the menu items go
+    // to `performFindPanelAction(_:)` and AppKit draws Safari's find bar
+    // across the top of the page, with a search field, a previous/next
+    // segmented control, a match count and Done. Here the same bar is a
+    // `GtkRevealer` over the article, and WebKitGTK's `FindController`
+    // on the one article WebView does the searching and highlighting;
+    // it is part of WebCore, so it works with the page's JavaScript off.
+    // ---------------------------------------------------------------
+
+    fn find_controller(&self) -> Option<webkit6::FindController> {
+        use webkit6::prelude::WebViewExt;
+        self.web_view().and_then(|view| view.find_controller())
+    }
+
+    fn wire_find_bar(&self) {
+        use webkit6::prelude::WebViewExt;
+        let imp = self.imp();
+        let Some(controller) = self.find_controller() else {
+            tracing::warn!("article pane: no find controller");
+            return;
+        };
+
+        // The count comes from `count_matches` (run beside each new
+        // search): `found-text` after Find Next / Previous reports only
+        // the one match it moved to.
+        let count = imp.find_count.get();
+        let weak_count = count.downgrade();
+        controller.connect_counted_matches(move |_, matches| {
+            if let Some(label) = weak_count.upgrade() {
+                label.set_css_classes(if matches == 0 {
+                    &["viaduct-find-count", "error"]
+                } else {
+                    &["viaduct-find-count"]
+                });
+                label.set_text(&find_count_text(matches));
+            }
+        });
+        let weak_count = count.downgrade();
+        controller.connect_failed_to_find_text(move |_| {
+            if let Some(label) = weak_count.upgrade() {
+                label.add_css_class("error");
+                label.set_text(&find_count_text(0));
+            }
+        });
+
+        let entry = imp.find_entry.get();
+        // The field searches as you type (GtkSearchEntry's own short
+        // delay), Return finds the next match, Shift-Return the previous
+        // one, and Escape (`stop-search`) is Done, as in Safari's bar.
+        entry.connect_search_changed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.run_find()
+        ));
+        entry.connect_activate(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.find_step(true)
+        ));
+        entry.connect_next_match(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.find_step(true)
+        ));
+        entry.connect_previous_match(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.find_step(false)
+        ));
+        entry.connect_stop_search(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.close_find_bar()
+        ));
+        let shift_return = gtk::ShortcutController::new();
+        shift_return.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Shift>Return"),
+            Some(gtk::CallbackAction::new(glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, _| {
+                    view.find_step(false);
+                    glib::Propagation::Stop
+                }
+            ))),
+        ));
+        entry.add_controller(shift_return);
+
+        imp.find_prev.connect_clicked(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.find_step(false)
+        ));
+        imp.find_next.connect_clicked(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.find_step(true)
+        ));
+        imp.find_done.connect_clicked(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| view.close_find_bar()
+        ));
+
+        // Moving to another article while the bar is open searches the
+        // new one for the same text once it has loaded, as Safari keeps
+        // its find bar across pages.
+        if let Some(web_view) = self.web_view() {
+            web_view.connect_load_changed(glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |_, event| {
+                    if event == webkit6::LoadEvent::Finished
+                        && view.find_bar_visible()
+                        && !view.imp().find_entry.text().is_empty()
+                    {
+                        view.run_find();
+                    }
+                }
+            ));
+        }
+    }
+
+    /// Whether the find bar is showing.
+    pub fn find_bar_visible(&self) -> bool {
+        self.imp().find_revealer.reveals_child()
+    }
+
+    /// Edit › Find › Find… (`win.find`, Ctrl+F): show the bar and put
+    /// the focus in its field, with what it holds selected so typing
+    /// replaces it.
+    pub fn show_find_bar(&self) {
+        let imp = self.imp();
+        let was_visible = self.find_bar_visible();
+        imp.find_revealer.set_reveal_child(true);
+        let entry = imp.find_entry.get();
+        entry.grab_focus();
+        entry.select_region(0, -1);
+        if !was_visible && !entry.text().is_empty() {
+            self.run_find();
+        }
+    }
+
+    /// Find Next / Find Previous (`win.find-next` / `win.find-previous`,
+    /// Ctrl+G / Shift+Ctrl+G, Return / Shift+Return in the field). With
+    /// nothing to look for yet, opens the bar instead.
+    pub fn find_step(&self, forward: bool) {
+        let imp = self.imp();
+        if imp.find_entry.text().is_empty() {
+            self.show_find_bar();
+            return;
+        }
+        if !self.find_bar_visible() {
+            imp.find_revealer.set_reveal_child(true);
+        }
+        let Some(controller) = self.find_controller() else {
+            return;
+        };
+        // A closed bar ended the last search (`search_finish`): start a
+        // new one rather than stepping through nothing.
+        if controller.search_text().is_none_or(|t| t.is_empty()) {
+            self.run_find();
+        } else if forward {
+            controller.search_next();
+        } else {
+            controller.search_previous();
+        }
+    }
+
+    /// Done (or Escape): hide the bar, take the highlights off the page
+    /// and give the article the focus back if the bar had it. The text
+    /// stays, for the next Find or Find Next.
+    pub fn close_find_bar(&self) {
+        let revealer = self.imp().find_revealer.get();
+        let had_focus = self
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| focus.is_ancestor(&revealer));
+        self.hide_find_bar();
+        if had_focus {
+            self.focus_article();
+        }
+    }
+
+    fn hide_find_bar(&self) {
+        let imp = self.imp();
+        if !imp.find_revealer.reveals_child() {
+            return;
+        }
+        imp.find_revealer.set_reveal_child(false);
+        imp.find_count.set_text("");
+        imp.find_count.remove_css_class("error");
+        if let Some(controller) = self.find_controller() {
+            controller.search_finish();
+        }
+    }
+
+    /// Search the page for what the field holds, from the top, wrapping
+    /// and ignoring case (NSTextFinder's default "Contains" search).
+    fn run_find(&self) {
+        let imp = self.imp();
+        let Some(controller) = self.find_controller() else {
+            return;
+        };
+        let text = imp.find_entry.text();
+        if text.is_empty() {
+            controller.search_finish();
+            imp.find_count.set_text("");
+            imp.find_count.remove_css_class("error");
+            return;
+        }
+        controller.count_matches(&text, find_options(), MAX_FIND_MATCHES);
+        controller.search(&text, find_options(), MAX_FIND_MATCHES);
     }
 
     pub fn refresh_video_button_visibility(&self) {
@@ -719,6 +983,23 @@ impl ArticlePaneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_count_words_the_match_count() {
+        assert_eq!(find_count_text(0), "Not found");
+        assert_eq!(find_count_text(1), "1 match");
+        assert_eq!(find_count_text(7), "7 matches");
+        assert_eq!(find_count_text(MAX_FIND_MATCHES), "1000 matches");
+        assert_eq!(find_count_text(u32::MAX), "1000+ matches");
+    }
+
+    #[test]
+    fn find_ignores_case_and_wraps() {
+        let options = webkit6::FindOptions::from_bits_truncate(find_options());
+        assert!(options.contains(webkit6::FindOptions::CASE_INSENSITIVE));
+        assert!(options.contains(webkit6::FindOptions::WRAP_AROUND));
+        assert!(!options.contains(webkit6::FindOptions::BACKWARDS));
+    }
 
     #[test]
     fn player_page_identifies_the_app_to_youtube() {

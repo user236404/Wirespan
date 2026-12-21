@@ -1509,6 +1509,12 @@ impl ViaductWindow {
     /// the back / close buttons — that's what this is fixing.
     pub(crate) fn act_close_article(&self) {
         let imp = self.imp();
+        // With the find bar open, Escape is its Done first, as in
+        // Safari's find bar; the next Escape closes the article.
+        if imp.article_pane.get().find_bar_visible() {
+            imp.article_pane.get().close_find_bar();
+            return;
+        }
         // Phase 20c: the `GtkPaned` shell has no back stack to pop; Escape
         // just clears the article selection so the empty status page shows.
         imp.timeline_view
@@ -2267,6 +2273,29 @@ impl ViaductWindow {
             return;
         }
         crate::ui::open_uri::open(self, &att.url, "Couldn't open the enclosure");
+    }
+
+    /// Edit › Find › Find… (Ctrl+F). NetNewsWire's Command-F finds in the
+    /// article on display (`performFindPanelAction(_:)` on the detail web
+    /// view); with no article showing there is nothing to find in, so it
+    /// falls back to the timeline search, NetNewsWire's Article Search
+    /// (Option-Command-F, `win.focus-search` here as Ctrl+Alt+F).
+    pub(crate) fn act_find(&self) {
+        let pane = self.imp().article_pane.get();
+        if pane.has_article() {
+            pane.show_find_bar();
+        } else {
+            self.act_focus_search();
+        }
+    }
+
+    /// Edit › Find › Find Next / Find Previous (Ctrl+G / Shift+Ctrl+G),
+    /// in the article on display.
+    pub(crate) fn act_find_step(&self, forward: bool) {
+        let pane = self.imp().article_pane.get();
+        if pane.has_article() {
+            pane.find_step(forward);
+        }
     }
 
     pub(crate) fn act_focus_search(&self) {

@@ -168,7 +168,9 @@ Standard desktop accelerators, prioritizing spatial navigation without forcing a
 | Star/Save Article | s |
 | Open in Browser | Enter |
 | Fetch/Sync Now | Ctrl+R |
-| Focus Search | Ctrl+F |
+| Find in Article (Search Articles when no article is open) | Ctrl+F |
+| Find Next / Find Previous | Ctrl+G / Ctrl+Shift+G |
+| Search Articles | Ctrl+Alt+F |
 | Toggle Sidebar | F9 |
 | Toggle Read/Unread | r |
 | Mark Unread & Advance | Shift+M |
