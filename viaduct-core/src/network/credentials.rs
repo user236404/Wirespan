@@ -66,6 +66,37 @@ pub async fn delete_credentials(account_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The account ids Viaduct has a login stored under, from one search of
+/// the keyring. Each `fetch_credentials` opens its own Secret Service
+/// session; checking six possible logins that way at launch meant six
+/// sessions, one after another, before the window could appear.
+pub async fn stored_account_ids() -> Result<std::collections::HashSet<String>> {
+    let service = Service::new()
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to connect to Secret Service: {}", e))?;
+    let collection = service
+        .default_collection()
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to open default collection: {}", e))?;
+    let mut attributes = std::collections::HashMap::new();
+    attributes.insert("application", "viaduct");
+    let items = collection
+        .search_items(&attributes)
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to search secrets: {}", e))?;
+    let mut ids = std::collections::HashSet::new();
+    for item in items {
+        let attributes = item
+            .attributes()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to read secret attributes: {}", e))?;
+        if let Some(id) = attributes.get("account-id") {
+            ids.insert(id.clone());
+        }
+    }
+    Ok(ids)
+}
+
 pub async fn fetch_credentials(account_id: &str) -> Result<Option<Credentials>> {
     let service = Service::new()
         .await

@@ -84,32 +84,21 @@ pub enum RemoteLogin {
 /// container, CI), which took the whole app down at startup rather than
 /// degrading to the local account it would have used anyway.
 pub async fn stored_remote_login() -> Option<RemoteLogin> {
-    use crate::network::credentials::{fetch_credentials, fetch_endpoint};
-    use crate::network::inoreader::ReaderAPIVariant;
+    use crate::network::credentials::{fetch_endpoint, stored_account_ids};
 
-    async fn has_login(id: &str) -> bool {
-        match fetch_credentials(id).await {
-            Ok(creds) => creds.is_some(),
-            Err(e) => {
-                tracing::warn!(?e, id, "Secret Service unavailable; skipping this login");
-                false
-            }
+    // One keyring search for every login, rather than a Secret Service
+    // session per possible login.
+    let stored = match stored_account_ids().await {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!(?e, "Secret Service unavailable; using a local account");
+            return None;
         }
-    }
-
-    if has_login(ReaderAPIVariant::Inoreader.keyring_id()).await {
-        return Some(RemoteLogin::ReaderAPI {
-            variant: ReaderAPIVariant::Inoreader,
-            endpoint: None,
-        });
-    }
-    if has_login("miniflux").await || has_login("miniflux-basic").await {
-        return Some(RemoteLogin::Miniflux);
-    }
-    for variant in ReaderAPIVariant::ALL {
-        if variant == ReaderAPIVariant::Inoreader || !has_login(variant.keyring_id()).await {
-            continue;
-        }
+    };
+    for candidate in remote_login_candidates(&stored) {
+        let RemoteLogin::ReaderAPI { variant, .. } = candidate else {
+            return Some(candidate);
+        };
         let endpoint = if variant.needs_endpoint() {
             match fetch_endpoint(variant.keyring_id()).await {
                 Ok(Some(url)) => Some(url),
@@ -127,6 +116,32 @@ pub async fn stored_remote_login() -> Option<RemoteLogin> {
         return Some(RemoteLogin::ReaderAPI { variant, endpoint });
     }
     None
+}
+
+/// The remote logins `stored` holds, in the order `stored_remote_login`
+/// prefers them (FreshRSS's server address is looked up afterwards).
+fn remote_login_candidates(stored: &std::collections::HashSet<String>) -> Vec<RemoteLogin> {
+    use crate::network::inoreader::ReaderAPIVariant;
+    let has = |id: &str| stored.contains(id);
+    let mut out = Vec::new();
+    if has(ReaderAPIVariant::Inoreader.keyring_id()) {
+        out.push(RemoteLogin::ReaderAPI {
+            variant: ReaderAPIVariant::Inoreader,
+            endpoint: None,
+        });
+    }
+    if has("miniflux") || has("miniflux-basic") {
+        out.push(RemoteLogin::Miniflux);
+    }
+    for variant in ReaderAPIVariant::ALL {
+        if variant != ReaderAPIVariant::Inoreader && has(variant.keyring_id()) {
+            out.push(RemoteLogin::ReaderAPI {
+                variant,
+                endpoint: None,
+            });
+        }
+    }
+    out
 }
 
 impl Account {
@@ -1903,6 +1918,39 @@ fn status_flag_rows(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn remote_logins_keep_their_order() {
+        use crate::network::inoreader::ReaderAPIVariant;
+        let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
+        assert!(remote_login_candidates(&ids(&[])).is_empty());
+        assert!(remote_login_candidates(&ids(&["freshrss-endpoint"])).is_empty());
+        let all = remote_login_candidates(&ids(&[
+            "theoldreader",
+            "freshrss",
+            "miniflux-basic",
+            "inoreader",
+        ]));
+        let order: Vec<String> = all
+            .iter()
+            .map(|login| match login {
+                RemoteLogin::ReaderAPI { variant, .. } => variant.keyring_id().to_string(),
+                RemoteLogin::Miniflux => "miniflux".to_string(),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["inoreader", "miniflux", "freshrss", "theoldreader"].map(String::from)
+        );
+        assert_eq!(
+            remote_login_candidates(&ids(&["bazqux"])),
+            vec![RemoteLogin::ReaderAPI {
+                variant: ReaderAPIVariant::BazQux,
+                endpoint: None
+            }]
+        );
+    }
+
     use super::*;
 
     /// A feed that is also top level or in another folder survives the
