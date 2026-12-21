@@ -689,6 +689,18 @@ impl Account {
             .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
+    /// Each feed's newest article date (NNW `Account.fetchLastUpdateDates`,
+    /// for Dinosaurs). Feeds with no articles are absent.
+    pub async fn latest_article_dates_by_feed(
+        &self,
+    ) -> Result<HashMap<String, chrono::DateTime<chrono::Utc>>> {
+        let (tx, rx) = oneshot::channel();
+        self.dispatch_read(ArticlesDbOp::LatestArticleDatesByFeed(tx))
+            .await?;
+        rx.await
+            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+    }
+
     /// Counts for the three Smart Feed sidebar rows.
     pub async fn smart_feed_counts(&self) -> Result<SmartFeedCounts> {
         let (tx, rx) = oneshot::channel();

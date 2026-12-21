@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use md5::{Digest, Md5};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
@@ -251,6 +251,10 @@ pub enum ArticlesDbOp {
     /// Per-feed unread totals for sidebar badges. Returns a map keyed by
     /// `feed_id`; feeds with zero unread are absent from the map.
     UnreadCountsByFeed(oneshot::Sender<Result<HashMap<String, i64>>>),
+    /// Each feed's newest article date, keyed by `feed_id` (NNW
+    /// `ArticlesTable.fetchLastUpdateDates`, for Dinosaurs); feeds with no
+    /// articles are absent.
+    LatestArticleDatesByFeed(oneshot::Sender<Result<HashMap<String, DateTime<Utc>>>>),
     /// Counts for the three Smart Feed rows. Today / All Unread match the
     /// timeline-fetch queries; Starred narrows to starred-and-unread (NNW
     /// `BuiltinSmartFeed.unreadCount`).
@@ -669,6 +673,10 @@ pub(crate) fn handle_op(conn: &mut Connection, op: ArticlesDbOp) {
         }
         ArticlesDbOp::UnreadCountsByFeed(tx) => {
             let res = unread_counts_by_feed(conn);
+            let _ = tx.send(res);
+        }
+        ArticlesDbOp::LatestArticleDatesByFeed(tx) => {
+            let res = latest_article_dates_by_feed(conn);
             let _ = tx.send(res);
         }
         ArticlesDbOp::SmartFeedCounts(tx) => {
@@ -1563,6 +1571,30 @@ fn unread_counts_by_feed(conn: &mut Connection) -> Result<HashMap<String, i64>> 
     Ok(out)
 }
 
+/// Port of NNW `ArticlesTable.fetchLastUpdateDates`: each feed's newest
+/// article by `MAX(COALESCE(datePublished, dateModified, dateArrived))`.
+fn latest_article_dates_by_feed(conn: &mut Connection) -> Result<HashMap<String, DateTime<Utc>>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.feed_id, MAX(COALESCE(a.date_published, a.date_modified, s.date_arrived))
+         FROM articles a
+         LEFT JOIN statuses s ON a.article_id = s.article_id
+         GROUP BY a.feed_id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let feed_id: String = row.get(0)?;
+        let latest: Option<i64> = row.get(1)?;
+        Ok((feed_id, latest))
+    })?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (feed_id, latest) = row?;
+        if let Some(date) = latest.and_then(|t| Utc.timestamp_opt(t, 0).single()) {
+            out.insert(feed_id, date);
+        }
+    }
+    Ok(out)
+}
+
 /// Counts for the three Smart Feed rows. Today and All Unread mirror the
 /// existing `fetch_today` / `fetch_unread` queries; Starred narrows to
 /// starred AND unread to match NNW's `BuiltinSmartFeed.unreadCount`.
@@ -2022,6 +2054,31 @@ mod tests {
     /// included them, so "Mark All as Read" left the All Unread badge
     /// stuck at 1 because the orphan was unmarkable from the visible
     /// timeline.
+    #[test]
+    fn latest_article_dates_take_each_feeds_newest() {
+        let mut conn = in_memory();
+        let insert = |conn: &Connection, id: &str, feed: &str, published: Option<i64>| {
+            conn.execute(
+                "INSERT INTO articles (article_id, feed_id, date_published) VALUES (?, ?, ?)",
+                params![id, feed, published],
+            )
+            .expect("insert article");
+            conn.execute(
+                "INSERT INTO statuses (article_id, read, starred, date_arrived) VALUES (?, 0, 0, ?)",
+                params![id, 500],
+            )
+            .expect("insert status");
+        };
+        insert(&conn, "a1", "feed-a", Some(100));
+        insert(&conn, "a2", "feed-a", Some(300));
+        insert(&conn, "b1", "feed-b", None);
+        let dates = latest_article_dates_by_feed(&mut conn).expect("query");
+        assert_eq!(dates["feed-a"].timestamp(), 300);
+        // No published or modified date: falls back to the arrival date.
+        assert_eq!(dates["feed-b"].timestamp(), 500);
+        assert!(!dates.contains_key("feed-c"));
+    }
+
     #[test]
     fn smart_feed_counts_excludes_orphan_statuses() {
         let mut conn = in_memory();

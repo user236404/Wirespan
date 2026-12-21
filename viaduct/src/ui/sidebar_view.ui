@@ -62,6 +62,10 @@
         <attribute name="action">win.error-log</attribute>
       </item>
       <item>
+        <attribute name="label" translatable="yes">Dinosaurs…</attribute>
+        <attribute name="action">win.dinosaurs</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">Preferences</attribute>
         <attribute name="action">win.preferences</attribute>
       </item>

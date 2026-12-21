@@ -252,6 +252,16 @@
       </description>
     </key>
 
+    <key name="dinosaurs-month-threshold" type="i">
+      <default>6</default>
+      <range min="1" max="350"/>
+      <summary>Dinosaurs: months without a new article</summary>
+      <description>
+        Window › Dinosaurs lists feeds whose newest article is older than
+        this many months (NNW DinosaurMonthThreshold: default 6, 1–350).
+      </description>
+    </key>
+
     <key name="sidebar-hide-read-feeds" type="b">
       <default>false</default>
       <summary>Hide feeds with no unread articles from the sidebar</summary>

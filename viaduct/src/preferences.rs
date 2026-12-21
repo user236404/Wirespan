@@ -37,6 +37,7 @@ pub mod keys {
     pub const TIMELINE_SORT_ORDER: &str = "timeline-sort-order";
     pub const TIMELINE_SHOW_READ: &str = "timeline-show-read";
     pub const SIDEBAR_HIDE_READ_FEEDS: &str = "sidebar-hide-read-feeds";
+    pub const DINOSAURS_MONTH_THRESHOLD: &str = "dinosaurs-month-threshold";
     pub const UNREAD_COUNT_DISPLAY: &str = "unread-count-display";
     pub const WELCOME_SHOWN: &str = "welcome-shown";
 }

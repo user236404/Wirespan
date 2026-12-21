@@ -90,6 +90,7 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     });
     register(window, "activity-log", |w| w.act_activity_log());
     register(window, "error-log", |w| w.act_error_log());
+    register(window, "dinosaurs", |w| w.act_dinosaurs());
 
     // v2.6.25 share / send-to surface.
     register(window, "copy-title-and-url", |w| w.act_copy_title_and_url());
@@ -262,6 +263,7 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     app.set_accels_for_action("win.export-opml", &["<Ctrl><Alt>e"]);
     app.set_accels_for_action("win.activity-log", &["<Ctrl>8"]);
     app.set_accels_for_action("win.error-log", &["<Ctrl>9"]);
+    app.set_accels_for_action("win.dinosaurs", &["<Ctrl>6"]);
     app.set_accels_for_action("win.close-window", &["<Ctrl>w"]);
 
     // While a text field has the focus (the search field, a rename), the

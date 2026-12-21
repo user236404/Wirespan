@@ -68,7 +68,7 @@ pub fn present(parent: &ViaductWindow) {
     scroller.set_child(Some(&inner));
 
     let empty = status_page(
-        "emblem-ok-symbolic",
+        "object-select-symbolic",
         "No errors",
         "Feeds that fail to refresh are listed here: HTTP, network, parse and database errors.",
     );

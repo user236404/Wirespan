@@ -1721,23 +1721,47 @@ impl ViaductWindow {
         let Some(feed) = self.imp().sidebar_view.get().take_right_clicked_feed() else {
             return;
         };
-        let display_name = display_name_for_feed(&feed);
+        self.confirm_delete_feeds(vec![feed], self, || {});
+    }
 
-        let alert = Alert::new(
-            Some(&format!("Remove “{display_name}”?")),
-            Some(
-                "Articles already saved from this feed will be cleaned up the next time \
-                 viaduct starts. Starred articles in this feed will be deleted too. This \
-                 cannot be undone.",
-            ),
-        );
+    /// Ask, then remove `feeds` (`Account::remove_feed` each) and reload
+    /// the sidebar once. One feed keeps the sidebar's own wording; several
+    /// ask as NNW's Dinosaurs window does ("Are you sure you want to delete
+    /// %d feeds?"). `parent` carries the alert; `on_done` runs after the
+    /// removals, whatever came of them.
+    pub(crate) fn confirm_delete_feeds(
+        &self,
+        feeds: Vec<crate::models::Feed>,
+        parent: &impl IsA<gtk::Widget>,
+        on_done: impl Fn() + 'static,
+    ) {
+        let Some(first) = feeds.first() else {
+            return;
+        };
+        let display_name = display_name_for_feed(first);
+        let heading = if feeds.len() == 1 {
+            format!("Remove “{display_name}”?")
+        } else {
+            format!("Remove {} feeds?", feeds.len())
+        };
+        let body = if feeds.len() == 1 {
+            "Articles already saved from this feed will be cleaned up the next time \
+             viaduct starts. Starred articles in this feed will be deleted too. This \
+             cannot be undone."
+        } else {
+            "Articles already saved from these feeds will be cleaned up the next time \
+             viaduct starts. Starred articles in them will be deleted too. This \
+             cannot be undone."
+        };
+        let alert = Alert::new(Some(&heading), Some(body));
         alert.add_response("cancel", "Cancel");
         alert.add_response("delete", "Delete");
         alert.set_response_appearance("delete", Appearance::Destructive);
         alert.set_default_response(Some("cancel"));
 
         let window_weak = self.downgrade();
-        let feed_url = feed.url.clone();
+        let urls: Vec<String> = feeds.iter().map(|f| f.url.clone()).collect();
+        let on_done = std::rc::Rc::new(on_done);
         alert.connect_response(move |response| {
             if response != "delete" {
                 return;
@@ -1746,41 +1770,52 @@ impl ViaductWindow {
                 return;
             };
             let account = window.account();
-            let url = feed_url.clone();
+            let urls = urls.clone();
+            let count = urls.len();
             let display_name = display_name.clone();
             let window_for_done = window.downgrade();
+            let on_done = on_done.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
             crate::spawn_on_runtime(async move {
-                let _ = tx.send(account.remove_feed(&url).await);
+                let mut results = Vec::with_capacity(urls.len());
+                for url in &urls {
+                    results.push(account.remove_feed(url).await);
+                }
+                let _ = tx.send(results);
             });
             glib::spawn_future_local(async move {
-                match rx.await {
-                    Ok(Ok(true)) => {
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.show_toast(&format!("Removed “{display_name}”."));
-                            window.reload_sidebar_after_opml_change();
-                        }
-                    }
-                    Ok(Ok(false)) => {
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.show_toast("Feed wasn't in the subscription list.");
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(?e, "remove_feed failed");
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.show_toast("Couldn't remove the feed. See the log.");
-                        }
-                    }
-                    Err(_) => {
-                        if let Some(window) = window_for_done.upgrade() {
-                            window.show_toast("Removal task crashed.");
-                        }
-                    }
+                let results = rx.await;
+                on_done();
+                let Some(window) = window_for_done.upgrade() else {
+                    return;
+                };
+                let Ok(results) = results else {
+                    window.show_toast("Removal task crashed.");
+                    return;
+                };
+                let removed = results.iter().filter(|r| matches!(r, Ok(true))).count();
+                for e in results.iter().filter_map(|r| r.as_ref().err()) {
+                    tracing::warn!(?e, "remove_feed failed");
+                }
+                if removed > 0 {
+                    window.reload_sidebar_after_opml_change();
+                }
+                if results.iter().any(|r| r.is_err()) {
+                    window.show_toast(if count == 1 {
+                        "Couldn't remove the feed. See the log."
+                    } else {
+                        "Couldn't remove every feed. See the log."
+                    });
+                } else if removed == 0 {
+                    window.show_toast("Feed wasn't in the subscription list.");
+                } else if count == 1 {
+                    window.show_toast(&format!("Removed “{display_name}”."));
+                } else {
+                    window.show_toast(&format!("Removed {removed} feeds."));
                 }
             });
         });
-        alert.present(Some(self));
+        alert.present(Some(parent));
     }
 
     /// v2.1.0: rename a feed via the right-click menu. Shows an
@@ -2501,6 +2536,12 @@ impl ViaductWindow {
     /// session's refresh failures, newest first.
     pub(crate) fn act_error_log(&self) {
         crate::ui::error_log_dialog::present(self);
+    }
+
+    /// Window › Dinosaurs (NNW 7 `showDinosaurs:`, Command-6): feeds with
+    /// no new article in months.
+    pub(crate) fn act_dinosaurs(&self) {
+        crate::ui::dinosaurs_dialog::present(self);
     }
 
     /// Open the Add Feed dialog. Port of NNW's `Add Feed` window:

@@ -167,6 +167,7 @@ fn articles_op_label(op: &crate::database::articles::ArticlesDbOp) -> &'static s
         SearchWithSnippets(..) => "SearchWithSnippets",
         FetchStatusesByIds(..) => "FetchStatusesByIds",
         UnreadCountsByFeed(..) => "UnreadCountsByFeed",
+        LatestArticleDatesByFeed(..) => "LatestArticleDatesByFeed",
         SmartFeedCounts(..) => "SmartFeedCounts",
         UpdateFeed { .. } => "UpdateFeed",
         DeleteArticlesNotInFeeds(..) => "DeleteArticlesNotInFeeds",
