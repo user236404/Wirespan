@@ -52,6 +52,21 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     register(window, "close-article", |w| w.act_close_article());
     // v2.2.0
     register(window, "print-article", |w| w.act_print_article());
+    // Article text size, as View › Bigger / Smaller in NetNewsWire.
+    // Written to the same setting the theme menu's Text Size stepper
+    // uses, so the stepper follows.
+    for (name, steps) in [("text-bigger", 1), ("text-smaller", -1)] {
+        register(window, name, move |_| {
+            if let Some(settings) = crate::preferences::settings() {
+                crate::preferences::step_article_font_scale(&settings, steps);
+            }
+        });
+    }
+    register(window, "text-actual-size", |_| {
+        if let Some(settings) = crate::preferences::settings() {
+            settings.reset(crate::preferences::keys::ARTICLE_FONT_SCALE);
+        }
+    });
 
     // App chrome
     register(window, "refresh", |w| w.act_refresh());
@@ -229,6 +244,12 @@ pub fn install(window: &ViaductWindow, app: &gtk::Application) {
     app.set_accels_for_action("win.copy-url", &["<Ctrl><Shift>c"]);
     app.set_accels_for_action("win.toggle-reader", &["<Ctrl><Shift>r"]);
     app.set_accels_for_action("win.print-article", &["<Ctrl>p"]);
+    app.set_accels_for_action(
+        "win.text-bigger",
+        &["<Ctrl>equal", "<Ctrl>plus", "<Ctrl>KP_Add"],
+    );
+    app.set_accels_for_action("win.text-smaller", &["<Ctrl>minus", "<Ctrl>KP_Subtract"]);
+    app.set_accels_for_action("win.text-actual-size", &["<Ctrl>0", "<Ctrl>KP_0"]);
     app.set_accels_for_action("win.add-feed", &["<Ctrl>n"]);
     app.set_accels_for_action("win.refresh", &["<Ctrl>r"]);
     // Ctrl+F is NetNewsWire's Find (in the article, or the timeline

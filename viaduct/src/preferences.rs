@@ -268,6 +268,30 @@ pub fn article_font_scale(settings: &gio::Settings) -> f32 {
     settings.int(keys::ARTICLE_FONT_SCALE).clamp(75, 200) as f32 / 100.0
 }
 
+/// The article text size's range and step, in percent, shared by the
+/// theme menu's stepper and the Ctrl+= / Ctrl+- shortcuts.
+pub const ARTICLE_FONT_SCALE_MIN: i32 = 75;
+pub const ARTICLE_FONT_SCALE_MAX: i32 = 200;
+pub const ARTICLE_FONT_SCALE_STEP: i32 = 5;
+
+/// The text size one step bigger (`steps` > 0) or smaller from
+/// `current`, snapped to the step and kept in range.
+pub fn next_article_font_scale(current: i32, steps: i32) -> i32 {
+    let step = ARTICLE_FONT_SCALE_STEP;
+    ((current + steps * step) / step * step).clamp(ARTICLE_FONT_SCALE_MIN, ARTICLE_FONT_SCALE_MAX)
+}
+
+/// Make the article text one step bigger or smaller (Ctrl+= / Ctrl+-).
+pub fn step_article_font_scale(settings: &gio::Settings, steps: i32) {
+    let current = settings.int(keys::ARTICLE_FONT_SCALE);
+    let next = next_article_font_scale(current, steps);
+    if next != current
+        && let Err(error) = settings.set_int(keys::ARTICLE_FONT_SCALE, next)
+    {
+        tracing::warn!("{} {next}: {error}", keys::ARTICLE_FONT_SCALE);
+    }
+}
+
 /// v2.3.0: article body unitless `line-height`. Stored as centi-units in
 /// GSettings (100–250 = 1.0–2.5; default 150 = 1.5x); converted to a
 /// float here.
@@ -381,6 +405,16 @@ pub fn resolve_article_theme(settings: &gio::Settings) -> crate::ui::article_ren
 #[cfg(test)]
 mod tests {
     use super::keys;
+
+    #[test]
+    fn text_size_steps_snap_and_stay_in_range() {
+        use super::next_article_font_scale as next;
+        assert_eq!(next(100, 1), 105);
+        assert_eq!(next(100, -1), 95);
+        assert_eq!(next(103, 1), 105, "an odd value lands on the step");
+        assert_eq!(next(200, 1), 200);
+        assert_eq!(next(75, -1), 75);
+    }
     use gtk::gio;
     use gtk::prelude::SettingsExt;
     use viaduct_core::database::articles::SortOrder;

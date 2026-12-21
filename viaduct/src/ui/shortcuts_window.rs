@@ -96,6 +96,9 @@ const RIGHT: &[Group] = &[
             e("Copy Article URL", &["<Ctrl><Shift>c"]),
             e("Toggle Reader View", &["<Ctrl><Shift>r"]),
             e("Print", &["<Ctrl>p"]),
+            e("Bigger Text", &["<Ctrl>equal", "<Ctrl>plus"]),
+            e("Smaller Text", &["<Ctrl>minus"]),
+            e("Actual Text Size", &["<Ctrl>0"]),
             e("Close Article", &["Escape"]),
         ],
     },
@@ -395,6 +398,7 @@ fn key_name(name: &str) -> Option<String> {
         "Left" => "←",
         "Right" => "→",
         "plus" => "+",
+        "equal" => "=",
         "minus" => "-",
         "slash" => "/",
         "question" => "?",
@@ -450,5 +454,6 @@ mod tests {
         assert_eq!(key_caps("Down"), ["↓"]);
         assert_eq!(key_caps("F9"), ["F9"]);
         assert_eq!(key_caps("<Shift>space"), ["Shift", "Space"]);
+        assert_eq!(key_caps("<Ctrl>equal"), ["Ctrl", "="]);
     }
 }

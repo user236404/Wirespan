@@ -577,9 +577,9 @@ fn text_controls(actions: &gio::SimpleActionGroup) -> gtk::Box {
         TextStepper {
             name: "Text Size",
             key: ARTICLE_FONT_SCALE,
-            min: 75,
-            max: 200,
-            step: 5,
+            min: crate::preferences::ARTICLE_FONT_SCALE_MIN,
+            max: crate::preferences::ARTICLE_FONT_SCALE_MAX,
+            step: crate::preferences::ARTICLE_FONT_SCALE_STEP,
             show: |v| format!("{v}%"),
         },
         TextStepper {
