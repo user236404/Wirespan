@@ -421,20 +421,20 @@ impl ArticlePaneView {
         }
     }
 
-    /// Play `uri` in the video window when it is this article's video
-    /// file (a click on its picture in the article). False otherwise, so
-    /// the link opens in the browser as any other.
+    /// Play `uri` in the video window when it links straight to a video
+    /// file (a click on a video's picture in the article). False
+    /// otherwise, so the link opens in the browser as any other.
     pub fn play_video_link(&self, uri: &str) -> bool {
-        let same = match &*self.imp().current_video.borrow() {
-            Some(VideoSource::File { url }) => {
-                url == uri || url::Url::parse(url).ok() == url::Url::parse(uri).ok()
-            }
-            _ => false,
+        let Some(source @ VideoSource::File { .. }) = VideoSource::from_url(uri) else {
+            return false;
         };
-        if same {
-            self.play_video();
+        match current_video_playback_mode() {
+            VideoPlaybackMode::InPane => self.present_video_dialog(&source),
+            VideoPlaybackMode::External | VideoPlaybackMode::Disabled => {
+                crate::ui::open_uri::open(self, &source.watch_url(), "Couldn't open the video");
+            }
         }
-        same
+        true
     }
 
     /// Clear the pane (no article selected). Called when the user closes
