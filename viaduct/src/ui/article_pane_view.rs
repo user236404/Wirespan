@@ -421,6 +421,22 @@ impl ArticlePaneView {
         }
     }
 
+    /// Play `uri` in the video window when it is this article's video
+    /// file (a click on its picture in the article). False otherwise, so
+    /// the link opens in the browser as any other.
+    pub fn play_video_link(&self, uri: &str) -> bool {
+        let same = match &*self.imp().current_video.borrow() {
+            Some(VideoSource::File { url }) => {
+                url == uri || url::Url::parse(url).ok() == url::Url::parse(uri).ok()
+            }
+            _ => false,
+        };
+        if same {
+            self.play_video();
+        }
+        same
+    }
+
     /// Clear the pane (no article selected). Called when the user closes
     /// the active article via `Esc` or when the timeline selection drops.
     pub fn clear(&self) {
@@ -923,6 +939,20 @@ impl ArticlePaneView {
         }
 
         let embed_url_attr = embed_url_for_iframe(&source.embed_url());
+        // A video file plays in WebKit's own <video> (GStreamer decodes
+        // it); YouTube and Vimeo play in their embed page.
+        let player = if matches!(source, VideoSource::File { .. }) {
+            format!(
+                "<video src=\"{embed_url_attr}\" controls autoplay playsinline \
+                 referrerpolicy=\"no-referrer\"></video>"
+            )
+        } else {
+            format!(
+                "<iframe src=\"{embed_url_attr}\" allow=\"autoplay; fullscreen; encrypted-media; \
+                 picture-in-picture\" allowfullscreen \
+                 referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>"
+            )
+        };
         let html = format!(
             "<!DOCTYPE html>\n\
              <html>\n\
@@ -931,14 +961,14 @@ impl ArticlePaneView {
              <style>\n\
              * {{ box-sizing: border-box; margin: 0; padding: 0; }}\n\
              html, body {{ width: 100%; height: 100%; background: #000; }}\n\
-             iframe {{ width: 100%; height: 100%; border: 0; display: block; }}\n\
+             iframe, video {{ width: 100%; height: 100%; border: 0; display: block; }}\n\
+             video {{ object-fit: contain; }}\n\
              </style>\n\
              </head>\n\
              <body>\n\
-             <iframe src=\"{}\" allow=\"autoplay; fullscreen; encrypted-media; picture-in-picture\" allowfullscreen referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>\n\
+             {player}\n\
              </body>\n\
              </html>",
-            embed_url_attr,
         );
         view.load_html(&html, Some(&player_page_origin()));
         view.set_vexpand(true);

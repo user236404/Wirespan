@@ -30,8 +30,18 @@ use crate::models::Article;
 /// Identified video source. Carries enough state to resolve a thumbnail URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoSource {
-    YouTube { id: String },
-    Vimeo { id: String },
+    YouTube {
+        id: String,
+    },
+    Vimeo {
+        id: String,
+    },
+    /// A video file the feed links or embeds directly (`<video src>`, a
+    /// video enclosure): an `.mp4` on a CDN, as RSSHub's X feeds carry.
+    /// Played as is, in a plain `<video>` element.
+    File {
+        url: String,
+    },
 }
 
 impl VideoSource {
@@ -43,6 +53,11 @@ impl VideoSource {
         }
         if let Some(id) = parse_vimeo_id(url) {
             return Some(VideoSource::Vimeo { id });
+        }
+        if is_video_file_url(url) {
+            return Some(VideoSource::File {
+                url: url.replace("&amp;", "&"),
+            });
         }
         None
     }
@@ -59,6 +74,7 @@ impl VideoSource {
             VideoSource::Vimeo { id } => {
                 format!("https://player.vimeo.com/video/{id}?autoplay=1")
             }
+            VideoSource::File { url } => url.clone(),
         }
     }
 
@@ -69,6 +85,7 @@ impl VideoSource {
         match self {
             VideoSource::YouTube { id } => format!("https://www.youtube.com/watch?v={id}"),
             VideoSource::Vimeo { id } => format!("https://vimeo.com/{id}"),
+            VideoSource::File { url } => url.clone(),
         }
     }
 }
@@ -99,7 +116,33 @@ pub fn detect_video(article: &Article) -> Option<VideoSource> {
             return Some(src);
         }
     }
-    None
+    // A video enclosure.
+    article
+        .attachments
+        .iter()
+        .find(|a| {
+            a.mime_type
+                .as_deref()
+                .is_some_and(|m| m.to_ascii_lowercase().starts_with("video/"))
+                || is_video_file_url(&a.url)
+        })
+        .map(|a| VideoSource::File { url: a.url.clone() })
+}
+
+/// File extensions of videos WebKit's `<video>` can be asked to play.
+const VIDEO_FILE_EXTENSIONS: &[&str] = &[".mp4", ".m4v", ".webm", ".mov", ".ogv"];
+
+/// Whether `url` is an http(s) link straight to a video file, by its
+/// path's extension (the query, such as `?tag=29`, doesn't count).
+fn is_video_file_url(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(&url.replace("&amp;", "&")) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    VIDEO_FILE_EXTENSIONS.iter().any(|ext| path.ends_with(ext))
 }
 
 /// Deterministic YouTube thumbnail URL. Uses `hqdefault.jpg` (480×360) which
@@ -115,6 +158,8 @@ pub async fn thumbnail_url(client: &reqwest::Client, source: &VideoSource) -> Op
     match source {
         VideoSource::YouTube { id } => Some(youtube_thumbnail_url(id)),
         VideoSource::Vimeo { id } => fetch_vimeo_thumbnail_url(client, id).await,
+        // The feed's own poster or image stands in; nothing to look up.
+        VideoSource::File { .. } => None,
     }
 }
 
@@ -448,6 +493,65 @@ mod tests {
             scan_html_for_video(&html),
             Some(VideoSource::YouTube {
                 id: "dQw4w9WgXcQ".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn a_direct_video_file_is_a_source() {
+        let url = "https://video.twimg.com/amplify_video/1/vid/avc1/3840x2160/x.mp4?tag=29";
+        assert_eq!(
+            VideoSource::from_url(url),
+            Some(VideoSource::File { url: url.into() })
+        );
+        assert_eq!(
+            VideoSource::from_url("https://example.com/clip.WEBM"),
+            Some(VideoSource::File {
+                url: "https://example.com/clip.WEBM".into()
+            })
+        );
+        assert_eq!(VideoSource::from_url("https://example.com/page.html"), None);
+        assert_eq!(VideoSource::from_url("https://example.com/mp4"), None);
+        assert_eq!(VideoSource::from_url("file:///tmp/x.mp4"), None);
+    }
+
+    #[test]
+    fn a_video_tag_in_the_body_is_found() {
+        let html = r#"<p>Look</p><video controls="controls" poster="https://pbs.twimg.com/p.jpg" src="https://video.twimg.com/v/x.mp4?tag=29&amp;a=1"></video>"#;
+        let source = scan_html_for_video(html).unwrap();
+        assert_eq!(
+            source.embed_url(),
+            "https://video.twimg.com/v/x.mp4?tag=29&a=1"
+        );
+    }
+
+    #[test]
+    fn a_video_enclosure_is_found() {
+        let a = Article {
+            article_id: "x".into(),
+            feed_id: "f".into(),
+            title: None,
+            content_html: Some("<p>No embed here</p>".into()),
+            content_text: None,
+            url: Some("https://example.com/post".into()),
+            external_url: None,
+            summary: None,
+            image_url: None,
+            date_published: None,
+            date_modified: None,
+            authors: vec![],
+            attachments: vec![crate::models::Attachment {
+                url: "https://cdn.example.com/media/42".into(),
+                mime_type: Some("video/mp4".into()),
+                title: None,
+                size_in_bytes: None,
+                duration_in_seconds: None,
+            }],
+        };
+        assert_eq!(
+            detect_video(&a),
+            Some(VideoSource::File {
+                url: "https://cdn.example.com/media/42".into()
             })
         );
     }
