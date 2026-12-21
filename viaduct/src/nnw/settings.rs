@@ -232,6 +232,13 @@ fn general(settings: &gio::Settings, parent: &ViaductWindow) -> gtk::Widget {
 
     pane.group();
     pane.row(
+        "Keep articles for:",
+        &days_field(settings, keys::RETENTION_DAYS),
+    );
+    pane.help("Older articles are removed from the database. Starred articles are kept.");
+
+    pane.group();
+    pane.row(
         "Notifications:",
         &check(
             settings,
@@ -436,7 +443,10 @@ impl Pane {
         } else {
             control.set_halign(gtk::Align::Start);
         }
-        if control.is::<gtk::Box>() {
+        if control
+            .downcast_ref::<gtk::Box>()
+            .is_some_and(|b| b.orientation() == gtk::Orientation::Vertical)
+        {
             // A column of radio buttons: the label sits on the first.
             control.set_valign(gtk::Align::Start);
             text.set_valign(gtk::Align::Start);
@@ -671,6 +681,39 @@ fn refresh_popup(settings: &gio::Settings) -> gtk::DropDown {
     popup
 }
 
+/// A number of days, 1–365, over an integer key (`retention-days`), with
+/// "days" after it. Not an NNW setting: NetNewsWire keeps articles by its
+/// own fixed rules, Viaduct lets the user choose.
+fn days_field(settings: &gio::Settings, key: &'static str) -> gtk::Box {
+    let spin = gtk::SpinButton::with_range(1.0, 365.0, 1.0);
+    spin.set_value(f64::from(settings.int(key).clamp(1, 365)));
+    spin.set_valign(gtk::Align::Baseline);
+    let writing = settings.clone();
+    spin.connect_value_changed(move |spin| {
+        let days = spin.value_as_int();
+        if writing.int(key) != days
+            && let Err(e) = writing.set_int(key, days)
+        {
+            tracing::warn!(?e, "failed to write {key}");
+        }
+    });
+    let spin_weak = spin.downgrade();
+    follow(settings, key, &spin, move |s| {
+        if let Some(spin) = spin_weak.upgrade() {
+            let days = f64::from(s.int(key).clamp(1, 365));
+            if spin.value() != days {
+                spin.set_value(days);
+            }
+        }
+    });
+    let field = gtk::Box::new(gtk::Orientation::Horizontal, LABEL_GAP);
+    field.append(&spin);
+    let unit = gtk::Label::new(Some("days"));
+    unit.set_valign(gtk::Align::Baseline);
+    field.append(&unit);
+    field
+}
+
 /// A text field for a font family, bound to its key; empty is the default.
 fn font_field(settings: &gio::Settings, key: &str) -> gtk::Entry {
     let entry = gtk::Entry::builder()
@@ -764,6 +807,23 @@ mod tests {
             dialog::REFRESH_INTERVAL_OPTIONS[refresh.selected() as usize].0,
             60
         );
+    }
+
+    #[gtk::test]
+    fn days_field_writes_and_follows_the_setting() {
+        let Some(settings) = test_settings() else {
+            return;
+        };
+        let field = days_field(&settings, keys::RETENTION_DAYS);
+        let spin = field
+            .first_child()
+            .and_downcast::<gtk::SpinButton>()
+            .expect("spin button");
+        assert_eq!(spin.value_as_int(), 30);
+        spin.set_value(90.0);
+        assert_eq!(settings.int(keys::RETENTION_DAYS), 90);
+        settings.set_int(keys::RETENTION_DAYS, 7).unwrap();
+        assert_eq!(spin.value_as_int(), 7);
     }
 
     #[gtk::test]
