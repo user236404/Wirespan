@@ -2,11 +2,9 @@
 //! in NetNewsWire) on a local account.
 
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use viaduct_core::database::accounts::Account;
-use viaduct_core::database::delegate::{AccountDelegate, LocalAccountDelegate};
+use viaduct_core::database::delegate::LocalAccountDelegate;
 use viaduct_core::database::opml::{OpmlFile, parse_opml};
-use viaduct_core::database::worker::{spawn_db_worker, spawn_sync_worker};
 
 fn redirect_xdg_to_tempdir() {
     let ts = std::time::SystemTime::now()
@@ -24,7 +22,10 @@ fn redirect_xdg_to_tempdir() {
 }
 
 fn on_disk() -> OpmlFile {
-    let xml = std::fs::read_to_string(viaduct_core::paths::opml_path().unwrap()).unwrap();
+    let xml = std::fs::read_to_string(
+        viaduct_core::paths::account_opml_path(viaduct_core::paths::AccountKind::Local).unwrap(),
+    )
+    .unwrap();
     parse_opml(&xml).unwrap()
 }
 
@@ -38,19 +39,10 @@ fn folder_urls(opml: &OpmlFile, name: &str) -> Option<Vec<String>> {
 #[tokio::test]
 async fn folders_are_renamed_and_deleted_with_their_feeds() {
     redirect_xdg_to_tempdir();
-    let (db_tx, db_rx) = mpsc::channel(256);
-    spawn_db_worker(db_rx).expect("db worker");
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    spawn_sync_worker(sync_rx).expect("sync worker");
     let account = Arc::new(
-        Account::new_with_delegate(
-            db_tx,
-            None,
-            sync_tx,
-            Arc::new(LocalAccountDelegate) as Arc<dyn AccountDelegate>,
-        )
-        .await
-        .expect("account"),
+        Account::open(Arc::new(LocalAccountDelegate))
+            .await
+            .expect("account"),
     );
 
     let a = "https://a.example/feed".to_string();

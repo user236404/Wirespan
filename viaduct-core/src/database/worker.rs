@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 
 use crate::database::articles::ArticlesDbOp;
 use crate::error::Result;
-use crate::paths::{articles_db_path, feed_settings_db_path, sync_db_path};
+use crate::paths::{AccountKind, articles_db_path, feed_settings_db_path, sync_db_path};
 
 /// Number of read-only connections in the pool (v2.8.0). A single-user GUI
 /// rarely issues more than one or two concurrent reads — a foreground
@@ -24,15 +24,18 @@ use crate::paths::{articles_db_path, feed_settings_db_path, sync_db_path};
 const READ_POOL_SIZE: usize = 3;
 
 /// Operations that can be performed by the database worker.
-pub enum DbOp {
+pub(crate) enum DbOp {
     /// Operations related to the Articles database.
     Articles(crate::database::articles::ArticlesDbOp),
     /// Operations related to the Feed Settings database.
     Settings(Box<crate::database::settings::SettingsDbOp>),
 }
 
-pub fn spawn_sync_worker(mut rx: mpsc::Receiver<crate::database::sync::SyncDbOp>) -> Result<()> {
-    let sync_path = sync_db_path()?;
+pub(crate) fn spawn_sync_worker(
+    kind: AccountKind,
+    mut rx: mpsc::Receiver<crate::database::sync::SyncDbOp>,
+) -> Result<()> {
+    let sync_path = sync_db_path(kind)?;
 
     std::thread::spawn(move || {
         loop {
@@ -75,9 +78,9 @@ pub fn spawn_sync_worker(mut rx: mpsc::Receiver<crate::database::sync::SyncDbOp>
 /// This worker manages both the `ArticlesDatabase` and `FeedSettingsDatabase` connections.
 /// It listens for `DbOp` messages on the provided receiver and executes them sequentially,
 /// ensuring thread-safe access to the underlying SQLite files in WAL mode.
-pub fn spawn_db_worker(mut rx: mpsc::Receiver<DbOp>) -> Result<()> {
-    let articles_path = articles_db_path()?;
-    let settings_path = feed_settings_db_path()?;
+pub(crate) fn spawn_db_worker(kind: AccountKind, mut rx: mpsc::Receiver<DbOp>) -> Result<()> {
+    let articles_path = articles_db_path(kind)?;
+    let settings_path = feed_settings_db_path(kind)?;
 
     std::thread::spawn(move || {
         loop {
@@ -199,7 +202,7 @@ fn init_articles_db(path: &Path) -> Result<Connection> {
 /// `Sender` is handed to `Account`; the `Receiver` to `spawn_read_workers`.
 /// Unbounded because read ops are tiny and the GTK side already serializes
 /// its own issuance, so a backlog can't realistically accumulate.
-pub fn read_channel() -> (cbc::Sender<ArticlesDbOp>, cbc::Receiver<ArticlesDbOp>) {
+pub(crate) fn read_channel() -> (cbc::Sender<ArticlesDbOp>, cbc::Receiver<ArticlesDbOp>) {
     cbc::unbounded()
 }
 
@@ -210,12 +213,15 @@ pub fn read_channel() -> (cbc::Sender<ArticlesDbOp>, cbc::Receiver<ArticlesDbOp>
 /// longer queue behind a long write on the writer connection.
 ///
 /// MUST be called after the writer has initialized the articles DB (i.e.
-/// after `Account::new` has returned), so the read-only open finds an
+/// after it has answered an op), so the read-only open finds an
 /// existing, WAL-configured file. The pool only ever receives read ops
 /// (Account routes writes to the single writer); a stray write would simply
 /// fail against the read-only connection and reply with an error.
-pub fn spawn_read_workers(read_rx: cbc::Receiver<ArticlesDbOp>) -> Result<()> {
-    let articles_path = articles_db_path()?;
+pub(crate) fn spawn_read_workers(
+    kind: AccountKind,
+    read_rx: cbc::Receiver<ArticlesDbOp>,
+) -> Result<()> {
+    let articles_path = articles_db_path(kind)?;
 
     for _ in 0..READ_POOL_SIZE {
         let rx = read_rx.clone();

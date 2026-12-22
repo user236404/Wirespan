@@ -42,9 +42,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
 use viaduct::database::accounts::Account;
-use viaduct::database::{self};
+use viaduct::database::delegate::LocalAccountDelegate;
 use viaduct::models::{Author, ParsedItem};
 use viaduct::network::cache::ImageCache;
 
@@ -80,15 +79,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     redirect_xdg(&tmp);
     viaduct::paths::ensure_dirs()?;
 
-    let (db_tx, db_rx) = mpsc::channel(256);
-    database::spawn_db_worker(db_rx)?;
-
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    database::spawn_sync_worker(sync_rx)?;
-
-    // No read pool here: the harness is write-heavy and reads fall back to
-    // the writer (the pre-pool path), which is all this benchmark needs.
-    let account = Arc::new(Account::new(db_tx, None, sync_tx).await?);
+    let account = Account::open(Arc::new(LocalAccountDelegate)).await?;
 
     let baseline = read_vm_hwm_mb().unwrap_or(0);
     println!(

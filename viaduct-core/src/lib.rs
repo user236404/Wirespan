@@ -15,6 +15,7 @@
 
 pub mod database;
 pub mod error;
+mod files;
 pub mod models;
 pub mod network;
 pub mod parser;
@@ -171,6 +172,20 @@ where
         .get()
         .expect("viaduct: tokio runtime not initialized")
         .spawn(future)
+}
+
+/// Run blocking work on the current tokio runtime, or on the library-wide
+/// one when called from the GTK main loop, which has none.
+pub(crate) fn spawn_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.spawn_blocking(work),
+        Err(_) => RUNTIME
+            .get()
+            .expect("viaduct: tokio runtime not initialized")
+            .spawn_blocking(work),
+    }
 }
 
 /// Block-run a future on the library-wide tokio runtime. Use only from

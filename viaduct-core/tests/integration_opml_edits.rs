@@ -6,11 +6,9 @@
 //! calls reported success.
 
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use viaduct_core::database::accounts::Account;
-use viaduct_core::database::delegate::{AccountDelegate, LocalAccountDelegate};
+use viaduct_core::database::delegate::LocalAccountDelegate;
 use viaduct_core::database::opml::parse_opml;
-use viaduct_core::database::worker::{spawn_db_worker, spawn_sync_worker};
 
 fn redirect_xdg_to_tempdir() {
     let ts = std::time::SystemTime::now()
@@ -28,7 +26,10 @@ fn redirect_xdg_to_tempdir() {
 }
 
 fn urls_on_disk() -> Vec<String> {
-    let xml = std::fs::read_to_string(viaduct_core::paths::opml_path().unwrap()).unwrap();
+    let xml = std::fs::read_to_string(
+        viaduct_core::paths::account_opml_path(viaduct_core::paths::AccountKind::Local).unwrap(),
+    )
+    .unwrap();
     let opml = parse_opml(&xml).unwrap();
     let mut urls: Vec<String> = opml
         .standalone_feeds
@@ -43,19 +44,10 @@ fn urls_on_disk() -> Vec<String> {
 #[tokio::test]
 async fn quick_consecutive_feed_edits_are_all_saved() {
     redirect_xdg_to_tempdir();
-    let (db_tx, db_rx) = mpsc::channel(256);
-    spawn_db_worker(db_rx).expect("db worker");
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    spawn_sync_worker(sync_rx).expect("sync worker");
     let account = Arc::new(
-        Account::new_with_delegate(
-            db_tx,
-            None,
-            sync_tx,
-            Arc::new(LocalAccountDelegate) as Arc<dyn AccountDelegate>,
-        )
-        .await
-        .expect("account"),
+        Account::open(Arc::new(LocalAccountDelegate))
+            .await
+            .expect("account"),
     );
 
     // Two adds at once (the welcome dialog's suggested feeds) and a third

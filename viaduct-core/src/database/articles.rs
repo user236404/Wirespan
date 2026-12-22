@@ -1937,7 +1937,7 @@ fn last_vacuum_date(conn: &Connection) -> Result<Option<i64>> {
 }
 
 /// Read a generic `db_info` value. `None` when the row is absent.
-fn db_info_get(conn: &Connection, key: &str) -> Result<Option<String>> {
+pub(crate) fn db_info_get(conn: &Connection, key: &str) -> Result<Option<String>> {
     let value: Option<String> = conn
         .query_row(
             "SELECT value FROM db_info WHERE key = ?1",
@@ -1949,7 +1949,7 @@ fn db_info_get(conn: &Connection, key: &str) -> Result<Option<String>> {
 }
 
 /// Upsert a generic `db_info` value.
-fn db_info_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
+pub(crate) fn db_info_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO db_info (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",

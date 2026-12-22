@@ -3,10 +3,6 @@
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::sleep;
 
 use crate::error::{Result, ViaductError};
 use crate::models::{Feed, Folder};
@@ -873,112 +869,6 @@ pub fn serialize_opml(opml_file: &OpmlFile) -> Result<String> {
         .map_err(|e| ViaductError::Parse(crate::error::ParseError::XmlSe(e.to_string())))?;
 
     Ok(buf)
-}
-
-pub struct OpmlWriter {
-    sender: mpsc::Sender<OpmlWriterMsg>,
-}
-
-enum OpmlWriterMsg {
-    Save(OpmlFile, oneshot::Sender<Result<()>>),
-}
-
-impl OpmlWriter {
-    pub fn spawn(path: impl AsRef<Path> + Send + 'static) -> Self {
-        let (tx, mut rx) = mpsc::channel::<OpmlWriterMsg>(10);
-        let path = path.as_ref().to_path_buf();
-
-        tokio::spawn(async move {
-            let mut pending_save: Option<OpmlFile> = None;
-            let mut save_txs: Vec<oneshot::Sender<Result<()>>> = Vec::new();
-
-            loop {
-                tokio::select! {
-                    msg = rx.recv() => {
-                        match msg {
-                            Some(OpmlWriterMsg::Save(file, reply_tx)) => {
-                                pending_save = Some(file);
-                                save_txs.push(reply_tx);
-                            }
-                            None => break, // Channel closed
-                        }
-                    }
-                    _ = sleep(Duration::from_millis(500)), if pending_save.is_some() => {
-                        if let Some(file) = pending_save.take() {
-                            let res = Self::write_to_disk(&path, &file).await;
-                            // Coalesced save: every queued caller gets the
-                            // same flush result. The borrowing dance through
-                            // io::Error::other lets us hand each oneshot a
-                            // Result<()> without cloning ViaductError (which
-                            // wraps non-Clone source errors).
-                            for reply_tx in save_txs.drain(..) {
-                                let send_res = res.as_ref().map(|_| ()).map_err(|e| {
-                                    crate::error::ViaductError::Io(std::io::Error::other(
-                                        e.to_string(),
-                                    ))
-                                });
-                                let _ = reply_tx.send(send_res);
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Self { sender: tx }
-    }
-
-    pub async fn save(&self, file: OpmlFile) -> Result<()> {
-        let pending = self.queue(file).await?;
-        Self::wait(pending).await
-    }
-
-    /// Hand `file` to the writer and return the receiver for its flush
-    /// result. Saves are written in the order they were queued, so a caller
-    /// that queues while holding its own edit lock gets ordered writes
-    /// without holding the lock through the debounce.
-    pub async fn queue(&self, file: OpmlFile) -> Result<oneshot::Receiver<Result<()>>> {
-        let (tx, rx) = oneshot::channel();
-        self.sender
-            .send(OpmlWriterMsg::Save(file, tx))
-            .await
-            .map_err(|_| ViaductError::Database(crate::error::DatabaseError::WriterGone))?;
-        Ok(rx)
-    }
-
-    /// Await the flush result of a [`OpmlWriter::queue`]d save.
-    pub async fn wait(pending: oneshot::Receiver<Result<()>>) -> Result<()> {
-        pending.await.unwrap_or_else(|_| {
-            Err(ViaductError::Database(
-                crate::error::DatabaseError::WriterGone,
-            ))
-        })
-    }
-
-    /// Write to a temp file, fsync it, then rename over the real file, so a
-    /// crash or power cut leaves either the old list or the new one, never
-    /// an empty or truncated file (the rename alone isn't durable).
-    async fn write_to_disk(path: &Path, file: &OpmlFile) -> std::io::Result<()> {
-        let xml = serialize_opml(file).map_err(|e| std::io::Error::other(e.to_string()))?;
-        let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let temp_path = path.with_extension("opml.tmp");
-            let mut temp = std::fs::File::create(&temp_path)?;
-            temp.write_all(xml.as_bytes())?;
-            temp.sync_all()?;
-            drop(temp);
-            std::fs::rename(&temp_path, &path)?;
-            if let Some(dir) = path.parent()
-                && let Ok(dir) = std::fs::File::open(dir)
-            {
-                let _ = dir.sync_all();
-            }
-            Ok(())
-        })
-        .await
-        .map_err(std::io::Error::other)?
-    }
 }
 
 #[cfg(test)]

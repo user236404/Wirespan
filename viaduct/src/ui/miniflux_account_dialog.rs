@@ -14,6 +14,8 @@
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::database::delegate::MINIFLUX_ENDPOINT_KEY;
+use crate::paths::AccountKind;
 use crate::ui::rows;
 use crate::ui::window::ViaductWindow;
 
@@ -103,7 +105,7 @@ pub fn present(parent: &ViaductWindow) {
                 .flatten()
         };
         let endpoint = account
-            .db_info_get("miniflux-endpoint")
+            .db_info_get_for(AccountKind::Miniflux, MINIFLUX_ENDPOINT_KEY)
             .await
             .ok()
             .flatten();
@@ -291,18 +293,27 @@ pub fn present(parent: &ViaductWindow) {
                     let endpoint_string = endpoint.as_str().trim_end_matches('/').to_string();
                     // A different server: its entry ids and fetch history
                     // aren't the old server's, so start over with it.
-                    let previous = account.db_info_get("miniflux-endpoint").await.ok().flatten();
+                    // The account may not be the running one yet.
+                    let previous = account
+                        .db_info_get_for(AccountKind::Miniflux, MINIFLUX_ENDPOINT_KEY)
+                        .await
+                        .ok()
+                        .flatten();
                     let moved = previous
                         .as_deref()
                         .is_some_and(|p| !p.is_empty() && p != endpoint_string);
                     let mut store_result = Ok(());
                     if moved {
                         store_result =
-                            crate::database::delegate::forget_miniflux_server_state(&account).await;
+                            account.forget_server_state(AccountKind::Miniflux).await;
                     }
                     if store_result.is_ok() {
                         store_result = account
-                            .db_info_set("miniflux-endpoint", &endpoint_string)
+                            .db_info_set_for(
+                                AccountKind::Miniflux,
+                                MINIFLUX_ENDPOINT_KEY,
+                                &endpoint_string,
+                            )
                             .await;
                     }
                     let _ = case;

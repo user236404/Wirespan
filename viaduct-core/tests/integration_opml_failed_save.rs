@@ -4,10 +4,8 @@
 //! failed save the next successful one wrote the failed edit out too.
 
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use viaduct_core::database::accounts::Account;
-use viaduct_core::database::delegate::{AccountDelegate, LocalAccountDelegate};
-use viaduct_core::database::worker::{spawn_db_worker, spawn_sync_worker};
+use viaduct_core::database::delegate::LocalAccountDelegate;
 
 fn redirect_xdg_to_tempdir() {
     let ts = std::time::SystemTime::now()
@@ -28,22 +26,14 @@ fn redirect_xdg_to_tempdir() {
 #[tokio::test]
 async fn failed_add_is_not_saved_by_the_next_edit() {
     redirect_xdg_to_tempdir();
-    let (db_tx, db_rx) = mpsc::channel(256);
-    spawn_db_worker(db_rx).expect("db worker");
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    spawn_sync_worker(sync_rx).expect("sync worker");
     let account = Arc::new(
-        Account::new_with_delegate(
-            db_tx,
-            None,
-            sync_tx,
-            Arc::new(LocalAccountDelegate) as Arc<dyn AccountDelegate>,
-        )
-        .await
-        .expect("account"),
+        Account::open(Arc::new(LocalAccountDelegate))
+            .await
+            .expect("account"),
     );
     // A directory where the writer's temp file goes makes the save fail.
-    let file = viaduct_core::paths::opml_path().unwrap();
+    let file =
+        viaduct_core::paths::account_opml_path(viaduct_core::paths::AccountKind::Local).unwrap();
     let temp = file.with_extension("opml.tmp");
     std::fs::create_dir(&temp).unwrap();
     let failed = "https://failed.example/rss";

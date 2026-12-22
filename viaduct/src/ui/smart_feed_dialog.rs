@@ -353,15 +353,16 @@ pub fn present(parent: &ViaductWindow) {
         let weak_window_inner = window.downgrade();
         let (tx, rx) = tokio::sync::oneshot::channel();
         crate::spawn_on_runtime(async move {
-            let _ = tx.send(account.add_smart_feed(feed).await);
+            let name = feed.name.clone();
+            let _ = tx.send(account.add_smart_feed(feed).await.map(|()| name));
         });
         glib::spawn_future_local(async move {
             let Some(window) = weak_window_inner.upgrade() else {
                 return;
             };
             match rx.await {
-                Ok(Ok(saved)) => {
-                    window.show_toast_public(&format!("Smart Feed “{}” added.", saved.name));
+                Ok(Ok(name)) => {
+                    window.show_toast_public(&format!("Smart Feed “{name}” added."));
                     window.reload_custom_smart_feeds();
                 }
                 Ok(Err(e)) => {

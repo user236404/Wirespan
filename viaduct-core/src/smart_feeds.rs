@@ -89,31 +89,28 @@ pub fn load(path: &Path) -> Result<SmartFeedsFile> {
     }
 }
 
-/// Atomic write: serialize to a sibling temp file, fsync, rename.
-/// Same approach the OPML writer uses.
-pub fn save(path: &Path, file: &SmartFeedsFile) -> Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        ViaductError::Parse(crate::error::ParseError::Malformed(
-            "smart-feeds.json has no parent dir".to_string(),
-        ))
-    })?;
-    let tmp_path = parent.join(format!(".smart-feeds.json.tmp.{}", std::process::id()));
+/// Change the stored list as one step: load it, let `edit` change the
+/// feeds, and save if it says it did. The lock keeps two edits made at the
+/// same time from each writing back a list without the other's change.
+/// Returns what `edit` returned.
+pub fn update(path: &Path, edit: impl FnOnce(&mut Vec<SmartFeed>) -> bool) -> Result<bool> {
+    static EDIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = EDIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut file = load(path)?;
+    let changed = edit(&mut file.feeds);
+    if changed {
+        save(path, &file)?;
+    }
+    Ok(changed)
+}
+
+fn save(path: &Path, file: &SmartFeedsFile) -> Result<()> {
     let json = serde_json::to_vec_pretty(file).map_err(|e| {
         ViaductError::Parse(crate::error::ParseError::Malformed(format!(
             "serialise smart-feeds.json: {e}"
         )))
     })?;
-    std::fs::write(&tmp_path, &json).map_err(|e| {
-        ViaductError::Parse(crate::error::ParseError::Malformed(format!(
-            "write smart-feeds.json tmp: {e}"
-        )))
-    })?;
-    std::fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        ViaductError::Parse(crate::error::ParseError::Malformed(format!(
-            "rename smart-feeds.json: {e}"
-        )))
-    })?;
+    crate::files::write_atomically(path, &json)?;
     Ok(())
 }
 

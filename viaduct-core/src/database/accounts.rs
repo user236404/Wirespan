@@ -8,15 +8,17 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::database::articles::{ArticlesDbOp, DEFAULT_RETENTION_DAYS, SmartFeedCounts};
 use crate::database::opml::{
-    OpmlFile, OpmlWriter, merge_opml, normalize_opml, parse_opml, serialize_account_opml,
+    OpmlFile, merge_opml, normalize_opml, parse_opml, serialize_account_opml, serialize_opml,
 };
 use crate::database::settings::SettingsDbOp;
-use crate::database::worker::DbOp;
+use crate::database::worker::{
+    DbOp, read_channel, spawn_db_worker, spawn_read_workers, spawn_sync_worker,
+};
 use crate::error::{DatabaseError, Result, ViaductError};
 use crate::models::{
     Article, ArticleChanges, ArticleStatus, Feed, FeedSettings, Folder, ParsedItem,
 };
-use crate::paths::{AccountKind, account_opml_path, opml_path};
+use crate::paths::{AccountKind, account_opml_path};
 
 use crate::database::delegate::{AccountDelegate, LocalAccountDelegate};
 use crate::database::sync::SyncDbOp;
@@ -31,20 +33,20 @@ use std::sync::Arc;
 /// alone, never more.
 const VACUUM_INTERVAL_DAYS: i64 = 13;
 
+/// The reply channel an op carries to its worker.
+type Reply<T> = oneshot::Sender<Result<T>>;
+
 pub struct Account {
     db_tx: mpsc::Sender<DbOp>,
-    /// v2.8.0: read-only connection pool channel. When `Some`, articles READ
-    /// ops route here so they run concurrently with the writer instead of
-    /// queuing behind writes. `None` (tests, headless harness) falls back to
-    /// the single writer, preserving the pre-pool behavior.
-    read_tx: Option<cbc::Sender<ArticlesDbOp>>,
+    /// Read-only connection pool: article reads go here, so they run
+    /// alongside the writer instead of queuing behind it.
+    read_tx: cbc::Sender<ArticlesDbOp>,
     sync_tx: mpsc::Sender<SyncDbOp>,
-    opml_writer: OpmlWriter,
-    /// In-memory copy of the subscription list and the lock every edit
-    /// holds from read to queued save. Edits used to read `local.opml`
-    /// from disk while the previous edit's save was still waiting out the
-    /// writer's 500 ms debounce, so of two quick changes only the later
-    /// one reached the file (both reported success).
+    /// In-memory copy of the subscription list, and the lock every edit
+    /// holds from reading the list until its save is on disk. Edits used
+    /// to read `local.opml` while the previous edit's save was still
+    /// pending, so of two quick changes only the later one reached the
+    /// file (both reported success).
     opml: tokio::sync::Mutex<Option<OpmlFile>>,
     /// This account's subscription file (see `paths::account_opml_path`).
     opml_path: std::path::PathBuf,
@@ -56,6 +58,9 @@ pub struct Account {
     /// writing the new ones, so a read change and a star change made at
     /// the same time can't each write back the other's old flag.
     status_flag_lock: tokio::sync::Mutex<()>,
+    /// Rows `prune_databases` removed when the account opened;
+    /// `maintain_storage` compacts the files only when there were some.
+    pruned_rows: std::sync::atomic::AtomicUsize,
     delegate: Arc<dyn AccountDelegate>,
 }
 
@@ -70,7 +75,7 @@ pub enum RemoteLogin {
     Miniflux,
 }
 
-/// The remote login [`Account::new`] activates: Viaduct shows one account
+/// The remote login [`Account::open_signed_in`] activates: Viaduct shows one account
 /// at a time, and the active backend is whichever login is stored, in
 /// this order (each was added after the one before it): Inoreader,
 /// Miniflux (an API token under "miniflux" or a username/password pair
@@ -79,7 +84,7 @@ pub enum RemoteLogin {
 ///
 /// A Secret Service that cannot be reached at all is not a fatal
 /// condition, it just means there are no stored logins to find.
-/// Propagating the error here made `Account::new` fail on any system
+/// Propagating the error here made opening the account fail on any system
 /// without a running keyring daemon (a bare Wayland session, a
 /// container, CI), which took the whole app down at startup rather than
 /// degrading to the local account it would have used anyway.
@@ -145,11 +150,9 @@ fn remote_login_candidates(stored: &std::collections::HashSet<String>) -> Vec<Re
 }
 
 impl Account {
-    pub async fn new(
-        db_tx: mpsc::Sender<DbOp>,
-        read_tx: Option<cbc::Sender<ArticlesDbOp>>,
-        sync_tx: mpsc::Sender<SyncDbOp>,
-    ) -> Result<Self> {
+    /// Open the account whose login is stored in the keyring, or the
+    /// local account when there is none.
+    pub async fn open_signed_in() -> Result<Self> {
         let delegate: Arc<dyn AccountDelegate> = match stored_remote_login().await {
             Some(RemoteLogin::ReaderAPI { variant, endpoint }) => Arc::new(
                 crate::database::delegate::ReaderAPIAccountDelegate::for_variant(
@@ -162,61 +165,85 @@ impl Account {
             }
             None => Arc::new(LocalAccountDelegate),
         };
-
-        Self::new_with_delegate(db_tx, read_tx, sync_tx, delegate).await
+        Self::open(delegate).await
     }
 
-    /// `Account::new` with the backend pinned by the caller instead of
-    /// derived from the session keyring. Tests use this to stay
-    /// hermetic: on a machine that has stored viaduct Inoreader
-    /// credentials, the keyring-derived choice flips every
-    /// `Account::new`-built account onto the Inoreader delegate
-    /// mid-test, and a sync assertion then makes a real network call
-    /// (surfaced by issue #1 verification; CI's keyring-less container
-    /// never saw it).
-    pub async fn new_with_delegate(
-        db_tx: mpsc::Sender<DbOp>,
-        read_tx: Option<cbc::Sender<ArticlesDbOp>>,
-        sync_tx: mpsc::Sender<SyncDbOp>,
-        delegate: Arc<dyn AccountDelegate>,
-    ) -> Result<Self> {
-        let kind = if delegate.is_local() {
-            AccountKind::Local
-        } else if delegate.is_miniflux() {
-            AccountKind::Miniflux
-        } else {
-            delegate
-                .reader_api_variant()
-                .map_or(AccountKind::Inoreader, AccountKind::for_reader_api)
-        };
-        let opml_file_path = account_opml_path(kind)?;
-        let opml_writer = OpmlWriter::spawn(opml_file_path.clone());
+    /// Open the account behind `delegate`: start the workers on its own
+    /// databases and drop what belongs to feeds it no longer subscribes
+    /// to. Tests pass the delegate themselves, so that a login stored on
+    /// the machine they run on can't switch them to a real service.
+    pub async fn open(delegate: Arc<dyn AccountDelegate>) -> Result<Self> {
+        let kind = delegate.kind();
+        blocking(move || crate::database::storage::prepare_account_dir(kind)).await?;
+
+        let (db_tx, db_rx) = mpsc::channel(256);
+        spawn_db_worker(kind, db_rx)?;
+        let (sync_tx, sync_rx) = mpsc::channel(256);
+        spawn_sync_worker(kind, sync_rx)?;
+        let (read_tx, read_rx) = read_channel();
 
         let account = Self {
             db_tx,
             read_tx,
             sync_tx,
-            opml_writer,
             opml: tokio::sync::Mutex::new(None),
-            opml_path: opml_file_path,
+            opml_path: account_opml_path(kind)?,
             synced_new_counts: std::sync::Mutex::new(HashMap::new()),
             status_flag_lock: tokio::sync::Mutex::new(()),
+            pruned_rows: std::sync::atomic::AtomicUsize::new(0),
             delegate,
         };
-        account.adopt_shared_opml(kind).await;
-
-        // Port of NNW `Account.init` startup cleanup chain
-        // (`Account.swift:335-340`): prune settings for unsubscribed feeds,
-        // drop articles for those same feeds, sweep stale status orphans,
-        // then vacuum both databases. Runs on the worker thread so the GTK
-        // main loop never blocks. Errors are logged but non-fatal —
-        // cleanup is best-effort.
-        if let Err(e) = account.cleanup_at_startup(DEFAULT_RETENTION_DAYS).await {
-            tracing::warn!(?e, "startup cleanup failed");
+        // Best effort: an unreadable subscription list or a failed delete
+        // is no reason not to open.
+        match account.prune_databases(DEFAULT_RETENTION_DAYS).await {
+            Ok(removed) => account
+                .pruned_rows
+                .store(removed, std::sync::atomic::Ordering::Relaxed),
+            Err(e) => tracing::warn!(?e, "startup clean-up failed"),
         }
-
+        // The writer has answered, so the database exists and is in WAL
+        // mode: read-only connections can open it now.
+        spawn_read_workers(kind, read_rx)?;
         Ok(account)
     }
+
+    // --- Sending ops to the workers and waiting for their answers ---
+
+    /// Run an articles op on the writer.
+    async fn write<T>(&self, op: impl FnOnce(Reply<T>) -> ArticlesDbOp) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        self.db_tx
+            .send(DbOp::Articles(op(tx)))
+            .await
+            .map_err(|_| worker_gone())?;
+        answer(rx).await
+    }
+
+    /// Run a read-only articles op on the read pool.
+    async fn read<T>(&self, op: impl FnOnce(Reply<T>) -> ArticlesDbOp) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        self.read_tx.send(op(tx)).map_err(|_| worker_gone())?;
+        answer(rx).await
+    }
+
+    /// Run a feed-settings op on the writer.
+    async fn settings<T>(&self, op: impl FnOnce(Reply<T>) -> SettingsDbOp) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        self.db_tx
+            .send(DbOp::Settings(Box::new(op(tx))))
+            .await
+            .map_err(|_| worker_gone())?;
+        answer(rx).await
+    }
+
+    /// Run an op on the queue of status changes.
+    async fn sync<T>(&self, op: impl FnOnce(Reply<T>) -> SyncDbOp) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        self.sync_tx.send(op(tx)).await.map_err(|_| worker_gone())?;
+        answer(rx).await
+    }
+
+    // --- Subscription list ---
 
     /// The current subscription list: the latest edit, even while its save
     /// is still pending.
@@ -225,61 +252,6 @@ impl Account {
         Ok(Self::cached_opml(&mut cached, &self.opml_path)
             .await?
             .clone())
-    }
-
-    /// One-time move to per-account subscription files. Before them every
-    /// account shared `local.opml`; a sync account that has already synced
-    /// with that file starts from a copy of it, so its folders, edited
-    /// names and conditional-GET markers stay consistent. A sync account
-    /// that never synced starts empty and fills from the server, leaving
-    /// the local account's `local.opml` untouched.
-    async fn adopt_shared_opml(&self, kind: AccountKind) {
-        if kind == AccountKind::Local || self.opml_path.exists() {
-            return;
-        }
-        let Ok(shared) = opml_path() else {
-            return;
-        };
-        if !shared.exists() {
-            return;
-        }
-        let synced_before = match kind {
-            AccountKind::Miniflux => {
-                matches!(
-                    self.db_info_get("miniflux-last-article-fetch").await,
-                    Ok(Some(v)) if !v.is_empty()
-                )
-            }
-            AccountKind::Inoreader => {
-                let mut any = false;
-                for key in [
-                    "sync-cget-subscriptions-etag",
-                    "sync-cget-subscriptions-last-modified",
-                ] {
-                    any |= matches!(self.db_info_get(key).await, Ok(Some(v)) if !v.is_empty());
-                }
-                any
-            }
-            // These came after per-account files, so they never shared
-            // `local.opml`.
-            AccountKind::Local
-            | AccountKind::FreshRSS
-            | AccountKind::BazQux
-            | AccountKind::TheOldReader => false,
-        };
-        if synced_before && let Err(e) = tokio::fs::copy(&shared, &self.opml_path).await {
-            tracing::warn!(?e, "could not copy local.opml for the sync account");
-        }
-    }
-
-    /// Replace the whole subscription list. Prefer [`Account::update_opml`]
-    /// for edits, which can't lose a concurrent change.
-    pub async fn save_opml(&self, file: OpmlFile) -> Result<()> {
-        let mut cached = self.opml.lock().await;
-        let pending = self.opml_writer.queue(file.clone()).await?;
-        OpmlWriter::wait(pending).await?;
-        *cached = Some(file);
-        Ok(())
     }
 
     /// Read-modify-write the subscription list as one step: `edit` runs on
@@ -299,8 +271,9 @@ impl Account {
         // The edit reaches the cache only once it is on disk. A failed save
         // used to leave it in memory, and the next successful save wrote it
         // out after all, though the caller had been told it failed.
-        let pending = self.opml_writer.queue(draft.clone()).await?;
-        OpmlWriter::wait(pending).await?;
+        let xml = serialize_opml(&draft)?;
+        let path = self.opml_path.clone();
+        blocking(move || Ok(crate::files::write_atomically(&path, xml.as_bytes())?)).await?;
         *cached = Some(draft);
         Ok(value)
     }
@@ -325,16 +298,6 @@ impl Account {
     }
 
     // --- ArticlesDatabase API ---
-
-    pub async fn batch_insert_articles(&self, articles: Vec<Article>) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::BatchInsert(articles, tx)))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
-    }
 
     /// The one funnel for user-initiated status writes (timeline
     /// toggles, auto-mark-read, mark-feed/folder-read). Applies the
@@ -373,13 +336,8 @@ impl Account {
             self.insert_sync_statuses(intent).await?;
         }
 
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::UpsertStatuses(statuses, tx)))
+        self.write(|reply| ArticlesDbOp::UpsertStatuses(statuses, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// Set the read flag on `ids` without touching their stars, and return
@@ -423,24 +381,6 @@ impl Account {
         Ok(changed)
     }
 
-    /// v2.8.0: route an articles READ op. When the read pool is wired
-    /// (production), the op goes to a read-only connection so it runs
-    /// concurrently with the writer; otherwise it falls back to the single
-    /// writer, preserving the pre-pool behavior for tests / headless use.
-    /// Caller awaits the op's own oneshot for the result.
-    async fn dispatch_read(&self, op: ArticlesDbOp) -> Result<()> {
-        if let Some(read_tx) = &self.read_tx {
-            read_tx
-                .send(op)
-                .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))
-        } else {
-            self.db_tx
-                .send(DbOp::Articles(op))
-                .await
-                .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))
-        }
-    }
-
     /// `limit` caps the result rows (see `TIMELINE_FETCH_LIMIT`);
     /// `0` fetches everything (the mark-read callers need every article).
     pub async fn fetch_articles_by_feed(
@@ -449,11 +389,8 @@ impl Account {
         sort: crate::database::articles::SortOrder,
         limit: i64,
     ) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchByFeed(feed_id, sort, limit, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchByFeed(feed_id, sort, limit, reply))
+            .await
     }
 
     /// Timeline variant of [`Self::fetch_articles_by_feed`] for the
@@ -468,17 +405,10 @@ impl Account {
         limit: i64,
         include_read: bool,
     ) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchByFeedFiltered(
-            feed_id,
-            sort,
-            limit,
-            include_read,
-            tx,
-        ))
-        .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| {
+            ArticlesDbOp::FetchByFeedFiltered(feed_id, sort, limit, include_read, reply)
+        })
+        .await
     }
 
     /// Bulk fetch articles for many feeds at once. One SQL query (with
@@ -493,11 +423,8 @@ impl Account {
         sort: crate::database::articles::SortOrder,
         limit: i64,
     ) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchByFeeds(feed_ids, sort, limit, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchByFeeds(feed_ids, sort, limit, reply))
+            .await
     }
 
     /// Read-filtered bulk variant; see
@@ -509,17 +436,10 @@ impl Account {
         limit: i64,
         include_read: bool,
     ) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchByFeedsFiltered(
-            feed_ids,
-            sort,
-            limit,
-            include_read,
-            tx,
-        ))
-        .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| {
+            ArticlesDbOp::FetchByFeedsFiltered(feed_ids, sort, limit, include_read, reply)
+        })
+        .await
     }
 
     pub async fn fetch_unread_articles(
@@ -527,11 +447,8 @@ impl Account {
         sort: crate::database::articles::SortOrder,
         limit: i64,
     ) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchUnread(sort, limit, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchUnread(sort, limit, reply))
+            .await
     }
 
     pub async fn fetch_starred_articles(
@@ -539,59 +456,33 @@ impl Account {
         sort: crate::database::articles::SortOrder,
         limit: i64,
     ) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchStarred(sort, limit, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchStarred(sort, limit, reply))
+            .await
     }
 
     pub async fn fetch_unread_article_ids(&self) -> Result<HashSet<String>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchUnreadArticleIds(tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchUnreadArticleIds(reply))
+            .await
     }
 
     pub async fn fetch_starred_article_ids(&self) -> Result<HashSet<String>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchStarredArticleIds(tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchStarredArticleIds(reply))
+            .await
     }
 
     pub async fn update_statuses_read(&self, ids: Vec<String>, read: bool) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::UpdateStatusesRead(
-                ids, read, tx,
-            )))
+        self.write(|reply| ArticlesDbOp::UpdateStatusesRead(ids, read, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     pub async fn update_statuses_starred(&self, ids: Vec<String>, starred: bool) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::UpdateStatusesStarred(
-                ids, starred, tx,
-            )))
+        self.write(|reply| ArticlesDbOp::UpdateStatusesStarred(ids, starred, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     pub async fn fetch_missing_article_ids(&self) -> Result<Vec<String>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchMissingArticleIds(tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchMissingArticleIds(reply))
+            .await
     }
 
     pub async fn fetch_today_articles(
@@ -599,11 +490,8 @@ impl Account {
         sort: crate::database::articles::SortOrder,
         limit: i64,
     ) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchToday(sort, limit, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchToday(sort, limit, reply))
+            .await
     }
 
     /// v2.7.0 — run a Smart Feed's rules against the article store.
@@ -612,11 +500,8 @@ impl Account {
         rules: crate::smart_feeds::SmartFeedRules,
         sort: crate::database::articles::SortOrder,
     ) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchSmartFeed(rules, sort, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchSmartFeed(rules, sort, reply))
+            .await
     }
 
     /// Unread articles matching a user-defined Smart Feed, for its badge.
@@ -624,84 +509,54 @@ impl Account {
         &self,
         rules: crate::smart_feeds::SmartFeedRules,
     ) -> Result<i64> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::CountSmartFeedUnread(rules, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
-    }
-
-    /// v2.7.0 — list all user-defined Smart Feeds. Reads
-    /// `$XDG_DATA_HOME/viaduct/smart-feeds.json` on the tokio
-    /// blocking pool. Missing file → empty list.
-    pub async fn list_smart_feeds(&self) -> Result<Vec<crate::smart_feeds::SmartFeed>> {
-        let path = crate::paths::smart_feeds_path()?;
-        tokio::task::spawn_blocking(move || crate::smart_feeds::load(&path).map(|f| f.feeds))
+        self.read(|reply| ArticlesDbOp::CountSmartFeedUnread(rules, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?
     }
 
-    /// v2.7.0 — append a Smart Feed and persist. ID-collision is the
-    /// caller's problem (UI uses `uuid v4`). Returns the persisted feed.
-    pub async fn add_smart_feed(
-        &self,
-        feed: crate::smart_feeds::SmartFeed,
-    ) -> Result<crate::smart_feeds::SmartFeed> {
-        let path = crate::paths::smart_feeds_path()?;
-        tokio::task::spawn_blocking(move || -> Result<crate::smart_feeds::SmartFeed> {
-            let mut file = crate::smart_feeds::load(&path)?;
-            file.feeds.push(feed.clone());
-            crate::smart_feeds::save(&path, &file)?;
-            Ok(feed)
+    /// All user-defined Smart Feeds, from
+    /// `$XDG_DATA_HOME/viaduct/smart-feeds.json` (none without a file).
+    pub async fn list_smart_feeds(&self) -> Result<Vec<crate::smart_feeds::SmartFeed>> {
+        blocking(|| Ok(crate::smart_feeds::load(&crate::paths::smart_feeds_path()?)?.feeds)).await
+    }
+
+    /// Append a Smart Feed and save. The caller gives it a unique id (the
+    /// UI uses a v4 UUID).
+    pub async fn add_smart_feed(&self, feed: crate::smart_feeds::SmartFeed) -> Result<()> {
+        blocking(move || {
+            crate::smart_feeds::update(&crate::paths::smart_feeds_path()?, |feeds| {
+                feeds.push(feed);
+                true
+            })
         })
-        .await
-        .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?
+        .await?;
+        Ok(())
     }
 
-    /// v2.7.0 — drop a Smart Feed by id. No-op if id isn't present.
-    /// Returns `true` if a feed was actually removed.
+    /// Delete a Smart Feed. Returns whether there was one with this id.
     pub async fn delete_smart_feed(&self, id: String) -> Result<bool> {
-        let path = crate::paths::smart_feeds_path()?;
-        tokio::task::spawn_blocking(move || -> Result<bool> {
-            let mut file = crate::smart_feeds::load(&path)?;
-            let len_before = file.feeds.len();
-            file.feeds.retain(|f| f.id != id);
-            let removed = file.feeds.len() != len_before;
-            if removed {
-                crate::smart_feeds::save(&path, &file)?;
-            }
-            Ok(removed)
+        blocking(move || {
+            crate::smart_feeds::update(&crate::paths::smart_feeds_path()?, |feeds| {
+                let before = feeds.len();
+                feeds.retain(|f| f.id != id);
+                feeds.len() != before
+            })
         })
         .await
-        .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?
-    }
-
-    pub async fn search_articles(&self, query: String) -> Result<Vec<Article>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::Search(query, tx)).await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     pub async fn fetch_statuses_by_ids(
         &self,
         ids: Vec<String>,
     ) -> Result<HashMap<String, (bool, bool)>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::FetchStatusesByIds(ids, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::FetchStatusesByIds(ids, reply))
+            .await
     }
 
     /// Per-feed unread totals for sidebar badges. Feeds with zero unread
     /// articles are absent from the result map.
     pub async fn unread_counts_by_feed(&self) -> Result<HashMap<String, i64>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::UnreadCountsByFeed(tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::UnreadCountsByFeed(reply))
+            .await
     }
 
     /// Unread counts for `feed_ids` only (a feed with none is absent).
@@ -709,11 +564,8 @@ impl Account {
         &self,
         feed_ids: Vec<String>,
     ) -> Result<HashMap<String, i64>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::UnreadCountsForFeeds(feed_ids, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::UnreadCountsForFeeds(feed_ids, reply))
+            .await
     }
 
     /// Each feed's newest article date (NNW `Account.fetchLastUpdateDates`,
@@ -721,20 +573,14 @@ impl Account {
     pub async fn latest_article_dates_by_feed(
         &self,
     ) -> Result<HashMap<String, chrono::DateTime<chrono::Utc>>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::LatestArticleDatesByFeed(tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::LatestArticleDatesByFeed(reply))
+            .await
     }
 
     /// Counts for the three Smart Feed sidebar rows.
     pub async fn smart_feed_counts(&self) -> Result<SmartFeedCounts> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::SmartFeedCounts(tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::SmartFeedCounts(reply))
+            .await
     }
 
     /// Search that returns a FTS5 `snippet()` fragment alongside each match.
@@ -745,11 +591,8 @@ impl Account {
         query: String,
         feed_filter: Option<String>,
     ) -> Result<Vec<(Article, String)>> {
-        let (tx, rx) = oneshot::channel();
-        self.dispatch_read(ArticlesDbOp::SearchWithSnippets(query, feed_filter, tx))
-            .await?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.read(|reply| ArticlesDbOp::SearchWithSnippets(query, feed_filter, reply))
+            .await
     }
 
     /// Update a feed with freshly parsed items. Diffs against DB state and returns
@@ -763,31 +606,21 @@ impl Account {
         delete_older: bool,
         retention_days: i64,
     ) -> Result<ArticleChanges> {
-        let (reply, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::UpdateFeed {
-                feed_id,
-                items,
-                delete_older,
-                retention_days,
-                reply,
-            }))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.write(|reply| ArticlesDbOp::UpdateFeed {
+            feed_id,
+            items,
+            delete_older,
+            retention_days,
+            reply,
+        })
+        .await
     }
 
     // --- FeedSettingsDatabase API ---
 
     pub async fn fetch_feed_settings(&self, feed_id: String) -> Result<Option<FeedSettings>> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Settings(Box::new(SettingsDbOp::Fetch(feed_id, tx))))
+        self.settings(|reply| SettingsDbOp::Fetch(feed_id, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// The newest `last_check_date` across all feeds (Unix seconds), or
@@ -795,13 +628,8 @@ impl Account {
     /// "Last refreshed" line at startup; the running value after each
     /// cycle is simply the wall clock at completion.
     pub async fn last_check_date(&self) -> Result<Option<i64>> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Settings(Box::new(SettingsDbOp::LastCheckDate(tx))))
+        self.settings(|reply| SettingsDbOp::LastCheckDate(reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// Bulk `fetch_feed_settings`: one worker round-trip for N ids.
@@ -810,28 +638,13 @@ impl Account {
         &self,
         feed_ids: Vec<String>,
     ) -> Result<HashMap<String, FeedSettings>> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Settings(Box::new(SettingsDbOp::FetchMany(
-                feed_ids, tx,
-            ))))
+        self.settings(|reply| SettingsDbOp::FetchMany(feed_ids, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     pub async fn upsert_feed_settings(&self, settings: FeedSettings) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Settings(Box::new(SettingsDbOp::Upsert(
-                Box::new(settings),
-                tx,
-            ))))
+        self.settings(|reply| SettingsDbOp::Upsert(Box::new(settings), reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// Import an OPML file from disk, merging into the current `local.opml`.
@@ -842,7 +655,7 @@ impl Account {
     ///    by xmlUrl) — `OPMLNormalizer.normalize`.
     /// 3. Merge into the existing `OpmlFile`: union by xmlUrl, fold matching
     ///    folder names, never overwrite existing feeds.
-    /// 4. Persist the merged file via the debounced `OpmlWriter`.
+    /// 4. Save the merged list.
     /// 5. Return the list of newly-added feeds so the UI can kick a refresh
     ///    against just those.
     pub async fn import_opml(
@@ -919,25 +732,14 @@ impl Account {
     /// curated, not auto-pruned). Saves the OPML. Returns true if a
     /// feed was actually removed.
     ///
-    /// Article rows for the removed feed are pruned by the next
-    /// `cleanup_at_startup` cycle via `delete_articles_not_in_feeds`,
-    /// or immediately if the caller fires that op manually.
+    /// Article rows for the removed feed are pruned the next time the
+    /// account opens (`prune_databases`).
     pub async fn remove_feed(self: &std::sync::Arc<Self>, feed_url: &str) -> Result<bool> {
         let opml = self.load_opml().await?;
         // Unsubscribe server-side first: the reconcile is
         // server-authoritative for existence, so a local-only removal
         // would be resurrected at the next sync.
-        let feed = opml
-            .standalone_feeds
-            .iter()
-            .find(|f| f.url == feed_url)
-            .or_else(|| {
-                opml.folders
-                    .iter()
-                    .flat_map(|folder| folder.feeds.iter())
-                    .find(|f| f.url == feed_url)
-            });
-        let Some(feed) = feed else {
+        let Some(feed) = opml_feeds(&opml).find(|f| f.url == feed_url) else {
             return Ok(false);
         };
         let feed_id = feed.id.clone();
@@ -1082,7 +884,7 @@ impl Account {
     /// Delete the folder `name` and the feeds in it, as NetNewsWire's
     /// Delete does. A feed that also sits outside the folder (top level
     /// or in another folder) stays there. Their articles are pruned by
-    /// the next `cleanup_at_startup`, as for `remove_feed`. Returns true
+    /// the next time the account opens, as for `remove_feed`. Returns true
     /// when a folder was removed.
     pub async fn remove_folder(self: &std::sync::Arc<Self>, name: &str) -> Result<bool> {
         let opml = self.load_opml().await?;
@@ -1180,141 +982,90 @@ impl Account {
         .await
     }
 
-    pub async fn cleanup_orphaned_settings(&self) -> Result<()> {
+    /// Drop what the databases hold for feeds the account no longer
+    /// subscribes to (NNW `ArticlesDatabase.cleanupDatabaseAtStartup`).
+    /// Runs while the account opens, before anything can add a feed or
+    /// show an article, so it only does indexed deletes; the slow part is
+    /// `maintain_storage`. Each step logs its own failure and the rest
+    /// still run. Returns the rows removed.
+    async fn prune_databases(&self, retention_days: i64) -> Result<usize> {
         let opml = self.load_opml().await?;
-        let valid_urls: Vec<String> = opml_feed_urls(&opml);
+        let mut removed = 0;
+        let mut note = |what: &str, result: Result<usize>| match result {
+            Ok(0) => {}
+            Ok(n) => {
+                tracing::info!("Cleaned up {n} {what}");
+                removed += n;
+            }
+            Err(e) => tracing::warn!(?e, "cleaning up {what} failed"),
+        };
 
-        let removed = self.delete_settings_for_feeds_not_in(valid_urls).await?;
-        if removed > 0 {
-            tracing::info!("Cleaned up {} orphaned feed settings", removed);
+        let urls = opml_feed_urls(&opml);
+        note(
+            "orphaned feed settings",
+            self.settings(|reply| SettingsDbOp::DeleteSettingsForFeedsNotIn(urls, reply))
+                .await,
+        );
+        let ids = opml_feed_ids(&opml);
+        note(
+            "articles for unsubscribed feeds",
+            self.write(|reply| ArticlesDbOp::DeleteArticlesNotInFeeds(ids, reply))
+                .await,
+        );
+        note(
+            "orphan status rows",
+            self.write(|reply| ArticlesDbOp::DeleteOldStatuses {
+                retention_days,
+                reply,
+            })
+            .await,
+        );
+        note(
+            "orphan author rows",
+            self.write(ArticlesDbOp::DeleteOrphanedAuthors).await,
+        );
+        // A local account has no server to send status changes to: rows
+        // here are left over from before accounts had separate databases.
+        if self.is_local_account() {
+            note("orphan syncStatus rows", self.wipe_sync_statuses().await);
         }
-        Ok(())
+        Ok(removed)
     }
 
-    /// Phase 14 startup cleanup. Mirrors NNW
-    /// `ArticlesDatabase.cleanupDatabaseAtStartup` plus the
-    /// `FeedSettingsDatabase` vacuum: prune settings + articles for feeds
-    /// the user no longer subscribes to, sweep stale orphan statuses, then
-    /// VACUUM both databases. All four ops are independent and non-fatal —
-    /// each logs its own failure rather than aborting the chain.
-    ///
-    /// **v2.6.5** extends the chain with disk-cache sweeps (favicons /
-    /// images / video-thumbs in `$XDG_CACHE_HOME/viaduct/`) and a
-    /// local-only `syncStatus` wipe. The disk-cache sweeps are the only
-    /// fix for the long-tail growth of `~/.cache/viaduct/` across many
-    /// months of use; favicons use a targeted sweep against the live
-    /// `feed_settings` URL set, images and video-thumbs use age-based
-    /// pruning since neither has a clean live-set definition.
-    pub async fn cleanup_at_startup(&self, retention_days: i64) -> Result<()> {
-        let opml = self.load_opml().await?;
-        let valid_urls = opml_feed_urls(&opml);
-        let valid_ids = opml_feed_ids(&opml);
-
-        let removed_settings = self
-            .delete_settings_for_feeds_not_in(valid_urls)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(?e, "delete_settings_for_feeds_not_in failed");
-                0
-            });
-        if removed_settings > 0 {
-            tracing::info!("Cleaned up {} orphaned feed settings", removed_settings);
+    /// The slow half of the start-up clean-up: sweep the disk caches,
+    /// empty the write-ahead logs, and compact the databases when opening
+    /// the account removed rows from them. The app runs it once its
+    /// window is up; it used to run before the window, which made every
+    /// launch wait for it.
+    pub async fn maintain_storage(&self) {
+        let removed = self.sweep_disk_caches(DEFAULT_RETENTION_DAYS).await;
+        if removed > 0 {
+            tracing::info!("Cleaned up {} orphan cache files", removed);
         }
 
-        let removed_articles = self
-            .delete_articles_not_in_feeds(valid_ids)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(?e, "delete_articles_not_in_feeds failed");
-                0
-            });
-        if removed_articles > 0 {
-            tracing::info!(
-                "Cleaned up {} articles for unsubscribed feeds",
-                removed_articles
-            );
-        }
-
-        let removed_statuses = self
-            .delete_old_statuses(retention_days)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(?e, "delete_old_statuses failed");
-                0
-            });
-        if removed_statuses > 0 {
-            tracing::info!("Cleaned up {} orphan status rows", removed_statuses);
-        }
-
-        let removed_authors = self.delete_orphaned_authors().await.unwrap_or_else(|e| {
-            tracing::warn!(?e, "delete_orphaned_authors failed");
-            0
-        });
-        if removed_authors > 0 {
-            tracing::info!("Cleaned up {} orphan author rows", removed_authors);
-        }
-
-        // v2.6.5: disk-cache sweep. Targeted for favicons (we have the
-        // live URL set in `feed_settings`); age-based for images +
-        // video-thumbs (no clean live-set definition; rely on article
-        // retention as a proxy — anything older than the retention
-        // window is for a pruned article).
-        let removed_caches = self.sweep_disk_caches(retention_days).await;
-        if removed_caches > 0 {
-            tracing::info!("Cleaned up {} orphan cache files", removed_caches);
-        }
-
-        // v2.6.5: when running in local-only mode (no Inoreader
-        // credentials), every row in `syncStatus` is leftover ghost
-        // from a previous remote session. Wipe wholesale. When
-        // Inoreader is active, the rows are live state — leave alone.
-        let mut sync_wiped = 0;
-        if self.is_local_account() {
-            match self.wipe_sync_statuses().await {
-                Ok(n) => {
-                    if n > 0 {
-                        tracing::info!("Cleaned up {} orphan syncStatus rows", n);
-                    }
-                    sync_wiped = n;
-                }
-                Err(e) => tracing::warn!(?e, "wipe_sync_statuses failed"),
-            }
-        }
-
-        // Always truncate the WAL (cheap, bounds it even when nothing was
-        // pruned, and reclaims any oversized WAL a pre-v2.6.11 build left).
+        // Cheap, and bounds the logs even when nothing was pruned.
         if let Err(e) = self.checkpoint_databases().await {
             tracing::warn!(?e, "checkpoint_databases failed");
         }
 
-        // v2.8.0: only run the expensive full VACUUM when this startup
-        // actually removed rows from the databases. VACUUM rewrites the whole
-        // file, and it runs synchronously during `Account::new` before the
-        // window opens, so paying it on every launch made cold start scale
-        // with library size for no benefit on a steady-state DB. Disk-cache
-        // file removals don't create DB free pages, so they don't count here.
-        //
-        // v2.8.x (NNW 4c85c907f port): additionally throttle to at most one
-        // VACUUM per `VACUUM_INTERVAL_DAYS`, so a user who prunes a few rows
-        // every launch doesn't rewrite the whole file each time. Free pages
-        // from skipped vacuums are reused by SQLite in the meantime.
-        let db_rows_pruned =
-            removed_settings + removed_articles + removed_statuses + removed_authors + sync_wiped;
-        if db_rows_pruned > 0 {
-            let due = match self.last_vacuum_date().await {
-                Ok(Some(last)) => Utc::now().timestamp() - last >= VACUUM_INTERVAL_DAYS * 86_400,
-                Ok(None) => true, // never vacuumed (or pre-db_info DB)
-                Err(e) => {
-                    tracing::warn!(?e, "last_vacuum_date failed; vacuuming");
-                    true
-                }
-            };
-            if due && let Err(e) = self.vacuum_databases().await {
-                tracing::warn!(?e, "vacuum_databases failed");
-            }
+        // VACUUM rewrites the whole file, so it runs only when rows were
+        // removed, and at most once per `VACUUM_INTERVAL_DAYS` (NNW
+        // `4c85c907f`): SQLite reuses the free pages in the meantime.
+        // Deleted cache files leave no free pages, so they don't count.
+        if self.pruned_rows.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return;
         }
-
-        Ok(())
+        let due = match self.last_vacuum_date().await {
+            Ok(Some(last)) => Utc::now().timestamp() - last >= VACUUM_INTERVAL_DAYS * 86_400,
+            Ok(None) => true,
+            Err(e) => {
+                tracing::warn!(?e, "last_vacuum_date failed; vacuuming");
+                true
+            }
+        };
+        if due && let Err(e) = self.vacuum_databases().await {
+            tracing::warn!(?e, "vacuum_databases failed");
+        }
     }
 
     /// v2.6.5: walk the three `~/.cache/viaduct/` subdirs and prune
@@ -1382,85 +1133,21 @@ impl Account {
         })
     }
 
-    async fn delete_settings_for_feeds_not_in(&self, feed_urls: Vec<String>) -> Result<usize> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Settings(Box::new(
-                SettingsDbOp::DeleteSettingsForFeedsNotIn(feed_urls, tx),
-            )))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
-    }
-
-    async fn delete_articles_not_in_feeds(&self, feed_ids: Vec<String>) -> Result<usize> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::DeleteArticlesNotInFeeds(
-                feed_ids, tx,
-            )))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
-    }
-
-    async fn delete_old_statuses(&self, retention_days: i64) -> Result<usize> {
-        let (reply, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::DeleteOldStatuses {
-                retention_days,
-                reply,
-            }))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
-    }
-
-    async fn delete_orphaned_authors(&self) -> Result<usize> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::DeleteOrphanedAuthors(tx)))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
-    }
-
     /// VACUUM both SQLite files. The two ops fire serially through the same
     /// worker channel, so they don't contend with each other or with any
     /// other write.
-    pub async fn vacuum_databases(&self) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::Vacuum(tx)))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))?;
+    async fn vacuum_databases(&self) -> Result<()> {
+        self.write(|reply| ArticlesDbOp::Vacuum(reply)).await?;
 
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Settings(Box::new(SettingsDbOp::Vacuum(tx))))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.settings(|reply| SettingsDbOp::Vacuum(reply)).await
     }
 
     /// Read the articles DB's `last_vacuum_date` (unix seconds), `None` if
     /// never vacuumed. The articles DB is the costly one to VACUUM and both
     /// files are vacuumed together, so its stamp gates the whole pair.
-    pub async fn last_vacuum_date(&self) -> Result<Option<i64>> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::LastVacuumDate(tx)))
+    async fn last_vacuum_date(&self) -> Result<Option<i64>> {
+        self.write(|reply| ArticlesDbOp::LastVacuumDate(reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// Drive the account delegate's sync: the Phase 15 Inoreader engine
@@ -1476,54 +1163,68 @@ impl Account {
     /// bookkeeping with no per-feed home; currently the Inoreader sync
     /// conditional-GET markers stored under `sync-cget-*` keys.
     pub async fn db_info_get(&self, key: &str) -> Result<Option<String>> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::GetDbInfo {
-                key: key.to_string(),
-                reply: tx,
-            }))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.write(|reply| ArticlesDbOp::GetDbInfo {
+            key: key.to_string(),
+            reply,
+        })
+        .await
     }
 
     /// Upsert a generic `db_info` value in the articles DB. An empty
     /// string is the "absent" encoding for the sync conditional-GET
     /// markers.
     pub async fn db_info_set(&self, key: &str, value: &str) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::SetDbInfo {
-                key: key.to_string(),
-                value: value.to_string(),
-                reply: tx,
-            }))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.write(|reply| ArticlesDbOp::SetDbInfo {
+            key: key.to_string(),
+            value: value.to_string(),
+            reply,
+        })
+        .await
+    }
+
+    /// Read a `db_info` value of the `kind` account, which needn't be the
+    /// running one: a sign-in window sets up the account that takes over
+    /// at the next start.
+    pub async fn db_info_get_for(&self, kind: AccountKind, key: &str) -> Result<Option<String>> {
+        if kind == self.kind() {
+            return self.db_info_get(key).await;
+        }
+        let key = key.to_string();
+        blocking(move || crate::database::storage::get_db_info(kind, &key)).await
+    }
+
+    /// Write a `db_info` value of the `kind` account; see
+    /// [`Self::db_info_get_for`].
+    pub async fn db_info_set_for(&self, kind: AccountKind, key: &str, value: &str) -> Result<()> {
+        if kind == self.kind() {
+            return self.db_info_set(key, value).await;
+        }
+        let (key, value) = (key.to_string(), value.to_string());
+        blocking(move || crate::database::storage::set_db_info(kind, &[(&key, &value)])).await
+    }
+
+    /// Forget what the `kind` account learned from its previous server,
+    /// for when its address changes: the sync markers, so the next sync is
+    /// a first sync, and the queued status changes, whose ids would mean
+    /// other articles on the new server.
+    pub async fn forget_server_state(&self, kind: AccountKind) -> Result<()> {
+        if kind != self.kind() {
+            return blocking(move || crate::database::storage::forget_server_state(kind)).await;
+        }
+        for key in crate::database::delegate::server_state_keys(kind) {
+            self.db_info_set(&key, "").await?;
+        }
+        self.wipe_sync_statuses().await?;
+        Ok(())
     }
 
     /// `PRAGMA wal_checkpoint(TRUNCATE)` on both SQLite files. Cheap relative
     /// to `vacuum_databases` (no file rewrite); run every startup so the WAL
     /// stays bounded even when nothing was pruned.
-    pub async fn checkpoint_databases(&self) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::Checkpoint(tx)))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))?;
+    async fn checkpoint_databases(&self) -> Result<()> {
+        self.write(|reply| ArticlesDbOp::Checkpoint(reply)).await?;
 
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Settings(Box::new(SettingsDbOp::Checkpoint(tx))))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+        self.settings(|reply| SettingsDbOp::Checkpoint(reply)).await
     }
 
     // --- SyncDatabase API ---
@@ -1532,26 +1233,16 @@ impl Account {
         &self,
         statuses: Vec<crate::database::sync::SyncStatus>,
     ) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.sync_tx
-            .send(SyncDbOp::InsertStatuses(statuses, tx))
+        self.sync(|reply| SyncDbOp::InsertStatuses(statuses, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     pub async fn select_sync_statuses_for_processing(
         &self,
         limit: Option<usize>,
     ) -> Result<Vec<crate::database::sync::SyncStatus>> {
-        let (tx, rx) = oneshot::channel();
-        self.sync_tx
-            .send(SyncDbOp::SelectForProcessing(limit, tx))
+        self.sync(|reply| SyncDbOp::SelectForProcessing(limit, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// Key-scoped delete of landed status rows (NNW `e5171cbb0`): the
@@ -1562,60 +1253,36 @@ impl Account {
         &self,
         pairs: Vec<(String, String)>,
     ) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.sync_tx
-            .send(SyncDbOp::DeleteSelectedForProcessing(pairs, tx))
+        self.sync(|reply| SyncDbOp::DeleteSelectedForProcessing(pairs, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     pub async fn reset_all_sync_statuses_selected_for_processing(&self) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.sync_tx
-            .send(SyncDbOp::ResetAllSelectedForProcessing(tx))
+        self.sync(|reply| SyncDbOp::ResetAllSelectedForProcessing(reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
-    /// v2.6.5: returns true when the active delegate is the
-    /// local-only one (no Inoreader credentials at construction time).
-    /// Used by `cleanup_at_startup` to gate the syncStatus wipe.
+    /// Which backend the account syncs with.
+    pub fn kind(&self) -> AccountKind {
+        self.delegate.kind()
+    }
+
     pub fn is_local_account(&self) -> bool {
-        self.delegate.is_local()
+        self.kind() == AccountKind::Local
     }
 
     /// v2.6.5 favicon-sweep helper: returns every non-blank
     /// `favicon_url` + `icon_url` value from `feed_settings` so the
     /// cache sweep can compute the live md5 set.
-    pub async fn collect_favicon_urls(&self) -> Result<Vec<String>> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Settings(Box::new(SettingsDbOp::CollectFaviconUrls(
-                tx,
-            ))))
+    async fn collect_favicon_urls(&self) -> Result<Vec<String>> {
+        self.settings(|reply| SettingsDbOp::CollectFaviconUrls(reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
-    /// v2.6.5 sync-sweep helper: drop every row from `syncStatus`.
-    /// Only safe to call from `cleanup_at_startup` when the active
-    /// delegate is the local-only one; otherwise the rows are
-    /// in-flight remote-sync state that the Inoreader delegate
-    /// expects to consume.
-    pub async fn wipe_sync_statuses(&self) -> Result<usize> {
-        let (tx, rx) = oneshot::channel();
-        self.sync_tx
-            .send(SyncDbOp::WipeAll(tx))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
+    /// Drop every queued status change. Only for a local account, or when
+    /// the server the changes were meant for is gone.
+    async fn wipe_sync_statuses(&self) -> Result<usize> {
+        self.sync(|reply| SyncDbOp::WipeAll(reply)).await
     }
 
     /// Remote-sync article upsert (NNW `updateAsync(feedIDsAndItems:
@@ -1627,18 +1294,13 @@ impl Account {
         articles: Vec<crate::models::Article>,
         default_read: bool,
     ) -> Result<std::collections::HashMap<String, usize>> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::UpsertSyncedArticles {
+        let per_feed_new = self
+            .write(|reply| ArticlesDbOp::UpsertSyncedArticles {
                 articles,
                 default_read,
-                reply: tx,
-            }))
-            .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        let per_feed_new = rx
-            .await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))?;
+                reply,
+            })
+            .await?;
         if let Ok(mut collected) = self.synced_new_counts.lock() {
             for (feed_id, count) in &per_feed_new {
                 *collected.entry(feed_id.clone()).or_insert(0) += count;
@@ -1665,28 +1327,13 @@ impl Account {
     /// See `ArticlesDbOp::DeleteNonDecimalArticles`: drops unstarred
     /// articles stored under hashed ids in `feed_ids` (and their statuses).
     pub async fn delete_non_decimal_articles(&self, feed_ids: Vec<String>) -> Result<usize> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::DeleteNonDecimalArticles(
-                feed_ids, tx,
-            )))
+        self.write(|reply| ArticlesDbOp::DeleteNonDecimalArticles(feed_ids, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     pub async fn delete_statuses(&self, article_ids: Vec<String>) -> Result<usize> {
-        let (tx, rx) = oneshot::channel();
-        self.db_tx
-            .send(DbOp::Articles(ArticlesDbOp::DeleteStatuses(
-                article_ids,
-                tx,
-            )))
+        self.write(|reply| ArticlesDbOp::DeleteStatuses(article_ids, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// Key-scoped rollback of a failed status batch (NNW
@@ -1697,13 +1344,8 @@ impl Account {
         &self,
         pairs: Vec<(String, String)>,
     ) -> Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.sync_tx
-            .send(SyncDbOp::ResetSelectedForProcessing(pairs, tx))
+        self.sync(|reply| SyncDbOp::ResetSelectedForProcessing(pairs, reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// Pending (queued, unselected) `articleID`s for one key
@@ -1716,13 +1358,8 @@ impl Account {
         &self,
         key: &str,
     ) -> Result<std::collections::HashSet<String>> {
-        let (tx, rx) = oneshot::channel();
-        self.sync_tx
-            .send(SyncDbOp::SelectPendingIdsByKey(key.to_string(), tx))
+        self.sync(|reply| SyncDbOp::SelectPendingIdsByKey(key.to_string(), reply))
             .await
-            .map_err(|_| ViaductError::Database(DatabaseError::WriterGone))?;
-        rx.await
-            .unwrap_or_else(|_| Err(ViaductError::Database(DatabaseError::WriterGone)))
     }
 
     /// True when the active delegate is the Miniflux one. Its feeds
@@ -1731,15 +1368,32 @@ impl Account {
     /// identity schemes (the entry-id id the sync uses vs the RSS-guid
     /// id a refresher fetch computes) and split every article in two.
     pub fn is_miniflux_account(&self) -> bool {
-        self.delegate.is_miniflux()
+        self.kind() == AccountKind::Miniflux
     }
 
     /// The Reader API service the account syncs with (Inoreader,
     /// FreshRSS, BazQux, The Old Reader), or `None` for the local and
     /// Miniflux accounts.
     pub fn reader_api_variant(&self) -> Option<crate::network::inoreader::ReaderAPIVariant> {
-        self.delegate.reader_api_variant()
+        self.kind().reader_api_variant()
     }
+}
+
+fn worker_gone() -> ViaductError {
+    ViaductError::Database(DatabaseError::WriterGone)
+}
+
+async fn answer<T>(rx: oneshot::Receiver<Result<T>>) -> Result<T> {
+    rx.await.unwrap_or_else(|_| Err(worker_gone()))
+}
+
+/// Run blocking file or SQLite work off the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    crate::spawn_blocking(work)
+        .await
+        .map_err(|e| ViaductError::Io(std::io::Error::other(e)))?
 }
 
 /// Put `feed` into `folder` (created if missing) or the top level, unless
@@ -1775,8 +1429,6 @@ fn place_feed(opml: &mut OpmlFile, feed: Feed, folder: Option<String>) -> (bool,
     }
 }
 
-/// Drop every entry for `feed_url`, top level and folders. Empty folders
-/// stay (NNW: folders are user-curated). Returns whether one was removed.
 /// The ids of `folder`'s feeds that are also at the top level or in
 /// another folder, so deleting the folder leaves them subscribed.
 fn feeds_kept_elsewhere(opml: &OpmlFile, folder: &Folder) -> Vec<String> {
@@ -1799,6 +1451,8 @@ fn feeds_kept_elsewhere(opml: &OpmlFile, folder: &Folder) -> Vec<String> {
         .collect()
 }
 
+/// Drop every entry for `feed_url`, top level and folders. Empty folders
+/// stay (NNW: folders are user-curated). Returns whether one was removed.
 fn remove_feed_entries(opml: &mut OpmlFile, feed_url: &str) -> bool {
     let before =
         opml.standalone_feeds.len() + opml.folders.iter().map(|f| f.feeds.len()).sum::<usize>();
@@ -1811,30 +1465,19 @@ fn remove_feed_entries(opml: &mut OpmlFile, feed_url: &str) -> bool {
     after != before
 }
 
+/// Every feed in the list, top level first.
+fn opml_feeds(opml: &OpmlFile) -> impl Iterator<Item = &Feed> {
+    opml.standalone_feeds
+        .iter()
+        .chain(opml.folders.iter().flat_map(|folder| folder.feeds.iter()))
+}
+
 fn opml_feed_urls(opml: &OpmlFile) -> Vec<String> {
-    let mut out = Vec::new();
-    for feed in &opml.standalone_feeds {
-        out.push(feed.url.clone());
-    }
-    for folder in &opml.folders {
-        for feed in &folder.feeds {
-            out.push(feed.url.clone());
-        }
-    }
-    out
+    opml_feeds(opml).map(|feed| feed.url.clone()).collect()
 }
 
 pub(crate) fn opml_feed_ids(opml: &OpmlFile) -> Vec<String> {
-    let mut out = Vec::new();
-    for feed in &opml.standalone_feeds {
-        out.push(feed.id.clone());
-    }
-    for folder in &opml.folders {
-        for feed in &folder.feeds {
-            out.push(feed.id.clone());
-        }
-    }
-    out
+    opml_feeds(opml).map(|feed| feed.id.clone()).collect()
 }
 
 /// The `syncStatus` intent rows a user-initiated status upsert implies:

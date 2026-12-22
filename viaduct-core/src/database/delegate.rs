@@ -8,6 +8,7 @@ use crate::network::credentials::fetch_credentials;
 use crate::network::inoreader::{
     ConditionalGetHeaders, ItemIDType, ReaderAPICaller, ReaderAPIListResult, ReaderAPIVariant,
 };
+use crate::paths::AccountKind;
 use std::sync::Arc;
 
 /// Fraction of the reported Zone 1 daily limit at which status downloads
@@ -94,10 +95,8 @@ const SYNC_CGET_SUBSCRIPTIONS: &str = "sync-cget-subscriptions";
 const SYNC_CGET_TAGS: &str = "sync-cget-tags";
 
 /// The `db_info` key for one of a Reader API account's sync markers.
-/// The table is shared by every account Viaduct has had, so each service
-/// keeps its own: signing in to FreshRSS after Inoreader must not reuse
-/// Inoreader's last-fetch time or conditional-GET validators. Inoreader
-/// keeps the names it has always used, so existing installs carry on.
+/// The names date from when every account shared one table; they stay, so
+/// existing installs carry on.
 pub fn reader_api_key(variant: ReaderAPIVariant, marker: ReaderAPIMarker) -> String {
     let inoreader = variant == ReaderAPIVariant::Inoreader;
     match marker {
@@ -116,6 +115,34 @@ pub fn reader_api_key(variant: ReaderAPIVariant, marker: ReaderAPIMarker) -> Str
         }
         ReaderAPIMarker::DecimalIds => format!("{}-decimal-ids-v1", variant.keyring_id()),
     }
+}
+
+/// The `db_info` keys holding what an account learned from its server:
+/// conditional-GET markers, last-fetch times, the detected version.
+/// Clearing them makes the next sync a first sync.
+pub(crate) fn server_state_keys(kind: AccountKind) -> Vec<String> {
+    if kind == AccountKind::Miniflux {
+        return [
+            MINIFLUX_LAST_ARTICLE_FETCH_KEY,
+            MINIFLUX_FULL_STATUS_RECONCILED_KEY,
+            MINIFLUX_DETECTED_VERSION_KEY,
+        ]
+        .map(str::to_string)
+        .to_vec();
+    }
+    let Some(variant) = kind.reader_api_variant() else {
+        return Vec::new();
+    };
+    let mut keys = vec![reader_api_key(variant, ReaderAPIMarker::LastArticleFetch)];
+    for marker in [
+        ReaderAPIMarker::SubscriptionsCget,
+        ReaderAPIMarker::TagsCget,
+    ] {
+        let key = reader_api_key(variant, marker);
+        keys.push(format!("{key}-etag"));
+        keys.push(format!("{key}-last-modified"));
+    }
+    keys
 }
 
 /// The sync markers a Reader API account keeps in `db_info`.
@@ -138,13 +165,13 @@ pub enum ReaderAPIMarker {
 /// again. The first sync that knows its subscription list drops the
 /// unstarred hashed rows in those feeds (the reconcile and backfill bring
 /// the server's articles back under their real ids) and sets this flag.
+const INOREADER_DECIMAL_IDS_KEY: &str = "inoreader-decimal-ids-v1";
+
 /// `db_info` key: start of the last Inoreader all-items fetch (Unix
 /// seconds), the next one's `ot` (NNW `lastArticleFetchStartTime`).
 const INOREADER_LAST_ARTICLE_FETCH_KEY: &str = "inoreader-last-article-fetch";
 /// How far back the first all-items fetch reaches (NNW: three months).
 const ARTICLE_HISTORY_SECS: i64 = 90 * 24 * 60 * 60;
-
-const INOREADER_DECIMAL_IDS_KEY: &str = "inoreader-decimal-ids-v1";
 
 /// `db_info` flag: the Miniflux account's full unread/starred status
 /// reconcile has completed at least once.
@@ -188,45 +215,22 @@ async fn store_conditional_get(
         .await
 }
 
+/// What a delegate's async methods return (a trait object can't have
+/// `async fn`).
+pub type DelegateFuture<'a, T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send + 'a>>;
+
 pub trait AccountDelegate: Send + Sync {
-    fn refresh_all(
-        &self,
-        account: Arc<Account>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>>;
-    fn sync_article_status(
-        &self,
-        account: Arc<Account>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>>;
+    /// Which backend this is; picks the account's subscription file and
+    /// databases.
+    fn kind(&self) -> AccountKind;
+
+    fn refresh_all(&self, account: Arc<Account>) -> DelegateFuture<'_, ()>;
     fn import_opml(
         &self,
         account: Arc<Account>,
         path: &std::path::Path,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Vec<crate::models::Feed>>> + Send + '_>,
-    >;
-    /// Whether this delegate is the local-only one. Used by v2.6.5
-    /// `cleanup_at_startup` to decide if `syncStatus` rows are by
-    /// definition ghost (yes for local — the table is only used by
-    /// remote-sync delegates, so any row here is leftover from a
-    /// previous Inoreader session).
-    fn is_local(&self) -> bool {
-        false
-    }
-
-    /// True when this delegate is the Miniflux one. Its feeds are
-    /// fetched server-side, so the per-feed HTTP refresher must skip
-    /// them entirely (`Account::is_miniflux_account` gates the
-    /// refresher; see that method for the identity-collision reason).
-    fn is_miniflux(&self) -> bool {
-        false
-    }
-
-    /// The Reader API service this delegate syncs with, or `None` for
-    /// the local and Miniflux delegates.
-    fn reader_api_variant(&self) -> Option<ReaderAPIVariant> {
-        None
-    }
-
+    ) -> DelegateFuture<'_, Vec<crate::models::Feed>>;
     // --- Server halves of the sidebar CRUD ops. The Account performs
     // the local OPML mutation only after the server half succeeds, so
     // the server-authoritative reconcile can never drop or resurrect a
@@ -245,16 +249,11 @@ pub trait AccountDelegate: Send + Sync {
         _account: Arc<Account>,
         _url: &str,
         _folder: Option<&str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + Send + '_>>
-    {
+    ) -> DelegateFuture<'_, Option<String>> {
         Box::pin(async move { Ok(None) })
     }
 
-    fn server_delete_feed(
-        &self,
-        _account: Arc<Account>,
-        _feed_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    fn server_delete_feed(&self, _account: Arc<Account>, _feed_id: &str) -> DelegateFuture<'_, ()> {
         Box::pin(async move { Ok(()) })
     }
 
@@ -263,7 +262,7 @@ pub trait AccountDelegate: Send + Sync {
         _account: Arc<Account>,
         _feed_id: &str,
         _new_name: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         Box::pin(async move { Ok(()) })
     }
 
@@ -278,7 +277,7 @@ pub trait AccountDelegate: Send + Sync {
         _feed_id: &str,
         _source_folder: Option<&str>,
         _dest_folder: Option<&str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         Box::pin(async move { Ok(()) })
     }
 
@@ -292,8 +291,7 @@ pub trait AccountDelegate: Send + Sync {
         &self,
         _account: Arc<Account>,
         _name: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + Send + '_>>
-    {
+    ) -> DelegateFuture<'_, Option<String>> {
         Box::pin(async move { Ok(None) })
     }
 
@@ -305,7 +303,7 @@ pub trait AccountDelegate: Send + Sync {
         _account: Arc<Account>,
         _folder: &crate::models::Folder,
         _new_name: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         Box::pin(async move { Ok(()) })
     }
 
@@ -317,7 +315,7 @@ pub trait AccountDelegate: Send + Sync {
         _account: Arc<Account>,
         _folder: &crate::models::Folder,
         _kept: &[String],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         Box::pin(async move { Ok(()) })
     }
 }
@@ -325,17 +323,7 @@ pub trait AccountDelegate: Send + Sync {
 pub struct LocalAccountDelegate;
 
 impl AccountDelegate for LocalAccountDelegate {
-    fn refresh_all(
-        &self,
-        _account: Arc<Account>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
-        Box::pin(async move { Ok(()) })
-    }
-
-    fn sync_article_status(
-        &self,
-        _account: Arc<Account>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    fn refresh_all(&self, _account: Arc<Account>) -> DelegateFuture<'_, ()> {
         Box::pin(async move { Ok(()) })
     }
 
@@ -343,15 +331,13 @@ impl AccountDelegate for LocalAccountDelegate {
         &self,
         account: Arc<Account>,
         path: &std::path::Path,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Vec<crate::models::Feed>>> + Send + '_>,
-    > {
+    ) -> DelegateFuture<'_, Vec<crate::models::Feed>> {
         let path = path.to_path_buf();
         Box::pin(async move { account.import_opml_internal(&path).await })
     }
 
-    fn is_local(&self) -> bool {
-        true
+    fn kind(&self) -> AccountKind {
+        AccountKind::Local
     }
 }
 
@@ -363,21 +349,7 @@ pub struct ReaderAPIAccountDelegate {
     rate_limiter: SyncRateLimiter,
 }
 
-/// The name this delegate had while Inoreader was its only service.
-pub type InoreaderAccountDelegate = ReaderAPIAccountDelegate;
-
-impl Default for ReaderAPIAccountDelegate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ReaderAPIAccountDelegate {
-    /// An Inoreader delegate.
-    pub fn new() -> Self {
-        Self::for_variant(ReaderAPIVariant::Inoreader, None)
-    }
-
     /// A delegate for `variant`. `endpoint` is the server address a
     /// FreshRSS account was set up with; it is read again from the
     /// keyring before each sync, so a changed address applies without a
@@ -822,10 +794,7 @@ impl ReaderAPIAccountDelegate {
 }
 
 impl AccountDelegate for ReaderAPIAccountDelegate {
-    fn refresh_all(
-        &self,
-        account: Arc<Account>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    fn refresh_all(&self, account: Arc<Account>) -> DelegateFuture<'_, ()> {
         Box::pin(async move {
             if self.rate_limiter.should_skip().await {
                 // NNW `52e78b29c` logs this skip to its Activity Log;
@@ -866,20 +835,12 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
         })
     }
 
-    fn sync_article_status(
-        &self,
-        account: Arc<Account>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
-        self.refresh_all(account)
-    }
-
     fn server_add_feed(
         &self,
         _account: Arc<Account>,
         url: &str,
         folder: Option<&str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + Send + '_>>
-    {
+    ) -> DelegateFuture<'_, Option<String>> {
         let url = url.to_string();
         let folder = folder.map(str::to_string);
         Box::pin(async move {
@@ -894,11 +855,7 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
         })
     }
 
-    fn server_delete_feed(
-        &self,
-        _account: Arc<Account>,
-        feed_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    fn server_delete_feed(&self, _account: Arc<Account>, feed_id: &str) -> DelegateFuture<'_, ()> {
         let feed_id = feed_id.to_string();
         Box::pin(async move {
             let token = self.get_auth_token().await?;
@@ -911,7 +868,7 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
         _account: Arc<Account>,
         feed_id: &str,
         new_name: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         let feed_id = feed_id.to_string();
         let new_name = new_name.to_string();
         Box::pin(async move {
@@ -928,7 +885,7 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
         feed_id: &str,
         source_folder: Option<&str>,
         dest_folder: Option<&str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         let feed_id = feed_id.to_string();
         let source = source_folder.map(str::to_string);
         let dest = dest_folder.map(str::to_string);
@@ -955,7 +912,7 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
         _account: Arc<Account>,
         folder: &crate::models::Folder,
         new_name: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         let old_name = folder.name.clone();
         let tagged = !folder.feeds.is_empty();
         let new_name = new_name.to_string();
@@ -976,7 +933,7 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
         _account: Arc<Account>,
         folder: &crate::models::Folder,
         kept: &[String],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         let name = folder.name.clone();
         let feed_ids: Vec<String> = folder.feeds.iter().map(|f| f.id.clone()).collect();
         let kept = kept.to_vec();
@@ -1003,17 +960,15 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
         })
     }
 
-    fn reader_api_variant(&self) -> Option<ReaderAPIVariant> {
-        Some(self.variant())
+    fn kind(&self) -> AccountKind {
+        AccountKind::for_reader_api(self.variant())
     }
 
     fn import_opml(
         &self,
         account: Arc<Account>,
         path: &std::path::Path,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Vec<crate::models::Feed>>> + Send + '_>,
-    > {
+    ) -> DelegateFuture<'_, Vec<crate::models::Feed>> {
         let path = path.to_path_buf();
         Box::pin(async move {
             // Import locally first, upload best-effort: being offline
@@ -1061,7 +1016,11 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
 // per-feed HTTP refresher never runs for a Miniflux account
 // (`Account::is_miniflux_account`).
 
-const MINIFLUX_ENDPOINT_KEY: &str = "miniflux-endpoint";
+/// `db_info` key of the server address the sign-in window stores.
+pub const MINIFLUX_ENDPOINT_KEY: &str = "miniflux-endpoint";
+/// `db_info` key: start of the last complete entries fetch (Unix
+/// seconds), the next one's `changed_after`.
+pub(crate) const MINIFLUX_LAST_ARTICLE_FETCH_KEY: &str = "miniflux-last-article-fetch";
 const MINIFLUX_DETECTED_VERSION_KEY: &str = "miniflux-detected-version";
 /// `changed_after` is compared against the server's clock, so back it
 /// up to cover a device clock that runs ahead (upstream
@@ -1077,24 +1036,6 @@ const MISSING_ARTICLES_FETCH_LIMIT: usize = 250;
 /// Fetched entries are saved, and deleted statuses removed, after each
 /// chunk of this many (upstream `missingArticlesChunkSize`).
 const MISSING_ARTICLES_CHUNK_SIZE: usize = 50;
-
-/// Forget what the account learned from its previous Miniflux server,
-/// for when the server address changes: the last-fetch stamp, the
-/// completed-reconcile flag and the detected version, so the next sync
-/// starts as a first sync against the new server, and the queued status
-/// changes, whose entry ids belong to the old server and would toggle
-/// unrelated entries on the new one. Called from the account dialog.
-pub async fn forget_miniflux_server_state(account: &Account) -> Result<()> {
-    for key in [
-        "miniflux-last-article-fetch",
-        MINIFLUX_FULL_STATUS_RECONCILED_KEY,
-        MINIFLUX_DETECTED_VERSION_KEY,
-    ] {
-        account.db_info_set(key, "").await?;
-    }
-    account.wipe_sync_statuses().await?;
-    Ok(())
-}
 
 pub struct MinifluxAccountDelegate {
     caller: crate::network::miniflux::MinifluxAPICaller,
@@ -1446,7 +1387,7 @@ impl MinifluxAccountDelegate {
 
         let fetch_start = chrono::Utc::now().timestamp();
         let last_fetch = account
-            .db_info_get("miniflux-last-article-fetch")
+            .db_info_get(MINIFLUX_LAST_ARTICLE_FETCH_KEY)
             .await?
             .and_then(|v| v.parse::<i64>().ok());
         let changed_after = last_fetch.map(|ts| ts - CHANGED_AFTER_CLOCK_SKEW_MARGIN_SECS);
@@ -1478,7 +1419,7 @@ impl MinifluxAccountDelegate {
         }
 
         account
-            .db_info_set("miniflux-last-article-fetch", &fetch_start.to_string())
+            .db_info_set(MINIFLUX_LAST_ARTICLE_FETCH_KEY, &fetch_start.to_string())
             .await?;
         Ok(changed)
     }
@@ -1652,7 +1593,7 @@ impl MinifluxAccountDelegate {
         // last-fetch stamp alone (which step 3 commits before step 4 runs)
         // meant a first sync that failed in step 4 never retried it.
         let is_initial_sync = account
-            .db_info_get("miniflux-last-article-fetch")
+            .db_info_get(MINIFLUX_LAST_ARTICLE_FETCH_KEY)
             .await?
             .is_none_or(|v| v.is_empty())
             || account
@@ -1690,10 +1631,7 @@ impl MinifluxAccountDelegate {
 }
 
 impl AccountDelegate for MinifluxAccountDelegate {
-    fn refresh_all(
-        &self,
-        account: Arc<Account>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    fn refresh_all(&self, account: Arc<Account>) -> DelegateFuture<'_, ()> {
         Box::pin(async move {
             if self.rate_limiter.should_skip().await {
                 tracing::info!("miniflux: skipping sync; rate-limit pause still in force");
@@ -1726,22 +1664,11 @@ impl AccountDelegate for MinifluxAccountDelegate {
         })
     }
 
-    /// Statuses ride the changed_after entries fetch, so the status
-    /// half is the same sync (upstream `refreshArticleStatus`).
-    fn sync_article_status(
-        &self,
-        account: Arc<Account>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
-        self.refresh_all(account)
-    }
-
     fn import_opml(
         &self,
         account: Arc<Account>,
         path: &std::path::Path,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Vec<crate::models::Feed>>> + Send + '_>,
-    > {
+    ) -> DelegateFuture<'_, Vec<crate::models::Feed>> {
         let path = path.to_path_buf();
         Box::pin(async move {
             // Import locally first, upload best-effort (the Inoreader
@@ -1780,8 +1707,7 @@ impl AccountDelegate for MinifluxAccountDelegate {
         account: Arc<Account>,
         url: &str,
         folder: Option<&str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + Send + '_>>
-    {
+    ) -> DelegateFuture<'_, Option<String>> {
         let url = url.to_string();
         let folder = folder.map(str::to_string);
         Box::pin(async move {
@@ -1855,11 +1781,7 @@ impl AccountDelegate for MinifluxAccountDelegate {
         })
     }
 
-    fn server_delete_feed(
-        &self,
-        account: Arc<Account>,
-        feed_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    fn server_delete_feed(&self, account: Arc<Account>, feed_id: &str) -> DelegateFuture<'_, ()> {
         let account = account.clone();
         let feed_id = feed_id.to_string();
         Box::pin(async move {
@@ -1881,7 +1803,7 @@ impl AccountDelegate for MinifluxAccountDelegate {
         account: Arc<Account>,
         feed_id: &str,
         new_name: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         let account = account.clone();
         let feed_id = feed_id.to_string();
         let new_name = new_name.to_string();
@@ -1905,7 +1827,7 @@ impl AccountDelegate for MinifluxAccountDelegate {
         feed_id: &str,
         _source_folder: Option<&str>,
         dest_folder: Option<&str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         let account = account.clone();
         let feed_id = feed_id.to_string();
         let dest = dest_folder.map(str::to_string);
@@ -1958,8 +1880,7 @@ impl AccountDelegate for MinifluxAccountDelegate {
         &self,
         account: Arc<Account>,
         name: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>>> + Send + '_>>
-    {
+    ) -> DelegateFuture<'_, Option<String>> {
         let account = account.clone();
         let name = name.to_string();
         Box::pin(async move {
@@ -1981,7 +1902,7 @@ impl AccountDelegate for MinifluxAccountDelegate {
         account: Arc<Account>,
         folder: &crate::models::Folder,
         new_name: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         let category_id = miniflux_category_id(folder);
         let new_name = new_name.to_string();
         Box::pin(async move {
@@ -2004,7 +1925,7 @@ impl AccountDelegate for MinifluxAccountDelegate {
         account: Arc<Account>,
         folder: &crate::models::Folder,
         _kept: &[String],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
+    ) -> DelegateFuture<'_, ()> {
         let category_id = miniflux_category_id(folder);
         let feed_ids: Vec<String> = folder.feeds.iter().map(|f| f.id.clone()).collect();
         Box::pin(async move {
@@ -2033,8 +1954,8 @@ impl AccountDelegate for MinifluxAccountDelegate {
         })
     }
 
-    fn is_miniflux(&self) -> bool {
-        true
+    fn kind(&self) -> AccountKind {
+        AccountKind::Miniflux
     }
 }
 

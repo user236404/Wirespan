@@ -3,7 +3,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use viaduct_core::database::accounts::Account;
-use viaduct_core::database::worker::{spawn_db_worker, spawn_sync_worker};
+use viaduct_core::database::delegate::LocalAccountDelegate;
 use viaduct_core::models::{Feed, FeedSettings};
 use viaduct_core::network::activity::{ActivityKind, ActivityLog};
 use viaduct_core::network::fetcher::AccountRefresher;
@@ -114,12 +114,8 @@ fn feed_for(url: &str) -> Feed {
 async fn http_error_events_carry_the_collapsed_body_excerpt() {
     redirect_xdg_to_tempdir();
 
-    let (db_tx, db_rx) = mpsc::channel(256);
-    spawn_db_worker(db_rx).expect("Failed to spawn db worker");
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    spawn_sync_worker(sync_rx).expect("Failed to spawn sync worker");
     let account = std::sync::Arc::new(
-        Account::new(db_tx, None, sync_tx)
+        Account::open(std::sync::Arc::new(LocalAccountDelegate))
             .await
             .expect("Failed to create account"),
     );
