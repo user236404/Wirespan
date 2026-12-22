@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::database::articles::{ArticlesDbOp, DEFAULT_RETENTION_DAYS, SmartFeedCounts};
 use crate::database::opml::{
-    OpmlFile, merge_opml, normalize_opml, parse_opml, serialize_account_opml, serialize_opml,
+    OpmlFile, merge_opml, parse_imported_opml, serialize_account_opml, serialize_opml,
 };
 use crate::database::settings::SettingsDbOp;
 use crate::database::worker::{
@@ -663,13 +663,12 @@ impl Account {
     /// Import an OPML file from disk, merging into the current `local.opml`.
     /// Port of NNW `AccountDelegate.importOPML` + `Account.addOPMLItems`:
     ///
-    /// 1. Read and parse the user-supplied file.
-    /// 2. Normalize (strip nameless wrappers, flatten nested folders, dedup
-    ///    by xmlUrl) — `OPMLNormalizer.normalize`.
-    /// 3. Merge into the existing `OpmlFile`: union by xmlUrl, fold matching
+    /// 1. Read, parse and normalize the user-supplied file
+    ///    ([`parse_imported_opml`]).
+    /// 2. Merge into the existing `OpmlFile`: union by xmlUrl, fold matching
     ///    folder names, never overwrite existing feeds.
-    /// 4. Save the merged list.
-    /// 5. Return the list of newly-added feeds so the UI can kick a refresh
+    /// 3. Save the merged list.
+    /// 4. Return the list of newly-added feeds so the UI can kick a refresh
     ///    against just those.
     pub async fn import_opml(
         self: &std::sync::Arc<Self>,
@@ -682,11 +681,9 @@ impl Account {
     }
 
     pub async fn import_opml_internal(&self, path: impl AsRef<Path>) -> Result<Vec<Feed>> {
-        let xml = tokio::fs::read_to_string(path.as_ref()).await?;
-        let parsed = parse_opml(&xml)?;
-        let normalized = normalize_opml(parsed);
+        let imported = parse_imported_opml(&tokio::fs::read(path.as_ref()).await?)?;
         self.update_opml(|opml| {
-            let (merged, added) = merge_opml(opml, normalized);
+            let (merged, added) = merge_opml(opml, imported);
             *opml = merged;
             (!added.is_empty(), added)
         })

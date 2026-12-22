@@ -802,7 +802,8 @@ fn sniff_image_mime(bytes: &[u8]) -> &'static str {
 /// out before it and put back after as their picture with a play button
 /// (`article_video.rs`), in markup of Viaduct's own.
 pub fn sanitize_and_rewrite_image_srcs(html: &str) -> String {
-    let (html, videos) = article_video::take_out(html);
+    let html = limit_nesting(html);
+    let (html, videos) = article_video::take_out(&html);
     let mut builder = ammonia::Builder::default();
     builder.add_url_schemes(&[VIADUCT_IMG_SCHEME]);
     builder.attribute_filter(|element, attribute, value| {
@@ -1334,6 +1335,85 @@ pub fn remove_instapaper_ignore_elements(html: &str) -> String {
     }
     out.push_str(&html[seg_start..]);
     out
+}
+
+/// How deep elements may nest, the same as WebKit's own limit for a page.
+const MAX_NESTING: usize = 512;
+
+/// `html` without the tags that open elements more than [`MAX_NESTING`]
+/// deep; their text and everything around them stays. No real page is
+/// that deep, but the parsers behind Reader View and the sanitizer walk
+/// the page recursively: 2,000 nested `<div>`s ran out of stack, which ends
+/// the whole app, and 100,000 kept the window frozen for minutes.
+///
+/// Counts opened minus closed tags for each name, so a stray close tag of
+/// another name can't hide the depth. Tags HTML lets authors leave open
+/// (`<p>`, `<li>`, `<td>`) don't nest by themselves; the lists and tables
+/// that hold them count for them.
+pub fn limit_nesting(html: &str) -> Cow<'_, str> {
+    /// Levels one element of this name adds.
+    fn levels(name: &str) -> usize {
+        match name {
+            "p" | "li" | "dt" | "dd" | "option" | "optgroup" | "tr" | "td" | "th" | "thead"
+            | "tbody" | "tfoot" | "caption" | "colgroup" | "rt" | "rp" => 0,
+            "table" => 4,
+            "ul" | "ol" | "dl" => 2,
+            _ => 1,
+        }
+    }
+
+    let mut out = String::new();
+    let mut kept = 0;
+    let mut depth = 0;
+    // Per name: how many are open, and how many more were left out.
+    let mut open: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut scanner = TagScanner::new(html);
+    while let Some(tag) = scanner.next_tag() {
+        let (start, end, drop) = match tag {
+            ParsedTag::Start(tag) => {
+                let name = html[tag.name_start..tag.name_end].to_ascii_lowercase();
+                let levels = levels(&name);
+                if levels == 0 || is_void_name(&name) || raw_text_close_pattern(&name).is_some() {
+                    continue;
+                }
+                let entry = open.entry(name).or_default();
+                let drop = depth + levels > MAX_NESTING;
+                if drop {
+                    entry.1 += 1;
+                } else {
+                    entry.0 += 1;
+                    depth += levels;
+                }
+                (tag.lt, tag.end, drop)
+            }
+            ParsedTag::Close { name, end } => {
+                let start = name.0 - "</".len();
+                let name = html[name.0..name.1].to_ascii_lowercase();
+                let levels = levels(&name);
+                match open.get_mut(&name) {
+                    Some((_, dropped)) if *dropped > 0 => {
+                        *dropped -= 1;
+                        (start, end, true)
+                    }
+                    Some((opened, _)) if *opened > 0 => {
+                        *opened -= 1;
+                        depth -= levels;
+                        (start, end, false)
+                    }
+                    _ => continue,
+                }
+            }
+        };
+        if drop {
+            out.push_str(&html[kept..start]);
+            kept = end;
+        }
+    }
+    if kept == 0 {
+        return Cow::Borrowed(html);
+    }
+    out.push_str(&html[kept..]);
+    Cow::Owned(out)
 }
 
 /// The class token upstream queries with (`.instapaper_ignore`).
@@ -2293,6 +2373,53 @@ mod tests {
             remove_instapaper_ignore_elements(html),
             "<p>a</p><p>b</p><p>c</p>"
         );
+    }
+
+    #[test]
+    fn nesting_is_limited_and_ordinary_pages_are_not_touched() {
+        for html in [
+            "<div><p>One<p>Two<br></div>",
+            "<ul><li>a<li>b<ul><li>c</ul></ul>",
+            "<style></div></style><!-- <div> --><div title=\"</div>\">x</div>",
+        ] {
+            assert!(matches!(limit_nesting(html), Cow::Borrowed(_)), "{html}");
+        }
+        // Side by side isn't nested, however much of it there is.
+        let long = "<div><b>x</b></div>".repeat(5000);
+        assert!(matches!(limit_nesting(&long), Cow::Borrowed(_)));
+
+        let deep = format!(
+            "{}text{}<p>after</p>",
+            "<div>".repeat(1000),
+            "</div>".repeat(1000)
+        );
+        assert_eq!(
+            limit_nesting(&deep),
+            format!(
+                "{}text{}<p>after</p>",
+                "<div>".repeat(MAX_NESTING),
+                "</div>".repeat(MAX_NESTING)
+            )
+        );
+        // Another name's close tags don't hide the depth.
+        assert_eq!(
+            limit_nesting(&"<div></b>".repeat(1000))
+                .matches("<div>")
+                .count(),
+            MAX_NESTING
+        );
+    }
+
+    #[test]
+    fn a_very_deeply_nested_body_is_cleaned_at_once() {
+        let html = format!(
+            "{}<p>x</p>{}",
+            "<div>".repeat(100_000),
+            "</div>".repeat(100_000)
+        );
+        let started = std::time::Instant::now();
+        assert!(sanitize_and_rewrite_image_srcs(&html).contains("<p>x</p>"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

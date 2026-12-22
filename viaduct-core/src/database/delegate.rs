@@ -173,6 +173,9 @@ const INOREADER_LAST_ARTICLE_FETCH_KEY: &str = "inoreader-last-article-fetch";
 /// How far back the first all-items fetch reaches (NNW: three months).
 const ARTICLE_HISTORY_SECS: i64 = 90 * 24 * 60 * 60;
 
+/// How many read or starred marks go to a Reader API server at once.
+const READER_STATUS_CHUNK_SIZE: usize = 1000;
+
 /// `db_info` flag: the Miniflux account's full unread/starred status
 /// reconcile has completed at least once.
 const MINIFLUX_FULL_STATUS_RECONCILED_KEY: &str = "miniflux-full-status-reconciled";
@@ -559,45 +562,46 @@ impl ReaderAPIAccountDelegate {
                     false,
                 ),
             ];
-            for (ids, key, state, flag) in batches {
-                if ids.is_empty() {
-                    continue;
-                }
-                match self
-                    .caller
-                    .update_state_to_entries(auth_token, ids, state, flag)
-                    .await
-                {
-                    Ok(()) => {
-                        let pairs: Vec<(String, String)> =
-                            ids.iter().map(|id| (id.clone(), key.to_string())).collect();
-                        if let Err(e) = account
-                            .delete_sync_statuses_selected_for_processing(pairs)
-                            .await
-                        {
+            'send: for (ids, key, state, flag) in batches {
+                // As many at a time as the item id lists hold: "Mark all as
+                // read" can queue far more than a server takes in one form.
+                for ids in ids.chunks(READER_STATUS_CHUNK_SIZE) {
+                    match self
+                        .caller
+                        .update_state_to_entries(auth_token, ids, state, flag)
+                        .await
+                    {
+                        Ok(()) => {
+                            let pairs: Vec<(String, String)> =
+                                ids.iter().map(|id| (id.clone(), key.to_string())).collect();
+                            if let Err(e) = account
+                                .delete_sync_statuses_selected_for_processing(pairs)
+                                .await
+                            {
+                                tracing::warn!(
+                                    ?e,
+                                    key,
+                                    "landed status rows could not be cleared; reset-all will re-arm them"
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(retry_after_secs) = SyncRateLimiter::retry_after_of(&e) {
+                                // The shared per-application quota is
+                                // burning: arm the pause and stop sending
+                                // further batches this cycle (NNW
+                                // `fe285e217` pauses on the first 429).
+                                self.rate_limiter.note_rate_limited(retry_after_secs).await;
+                                break 'send;
+                            }
                             tracing::warn!(
                                 ?e,
-                                key,
-                                "landed status rows could not be cleared; reset-all will re-arm them"
+                                state,
+                                flag,
+                                count = ids.len(),
+                                "status send failed; rows stay queued for the next cycle"
                             );
                         }
-                    }
-                    Err(e) => {
-                        if let Some(retry_after_secs) = SyncRateLimiter::retry_after_of(&e) {
-                            // The shared per-application quota is
-                            // burning: arm the pause and stop sending
-                            // further batches this cycle (NNW
-                            // `fe285e217` pauses on the first 429).
-                            self.rate_limiter.note_rate_limited(retry_after_secs).await;
-                            break;
-                        }
-                        tracing::warn!(
-                            ?e,
-                            state,
-                            flag,
-                            count = ids.len(),
-                            "status send failed; rows stay queued for the next cycle"
-                        );
                     }
                 }
             }
@@ -627,7 +631,7 @@ impl ReaderAPIAccountDelegate {
                 .unwrap_or(fetch_start - ARTICLE_HISTORY_SECS);
             let all_ids = self
                 .caller
-                .retrieve_item_ids_since(auth_token, ItemIDType::AllForAccount, None, Some(since))
+                .retrieve_item_ids(auth_token, ItemIDType::AllSince(since))
                 .await?;
             if !all_ids.is_empty() {
                 account.update_statuses_read(all_ids, true).await?;
@@ -635,13 +639,13 @@ impl ReaderAPIAccountDelegate {
 
             let remote_unread_ids: std::collections::HashSet<String> = self
                 .caller
-                .retrieve_item_ids(auth_token, ItemIDType::Unread, None)
+                .retrieve_item_ids(auth_token, ItemIDType::Unread)
                 .await?
                 .into_iter()
                 .collect();
             let remote_starred_ids: std::collections::HashSet<String> = self
                 .caller
-                .retrieve_item_ids(auth_token, ItemIDType::Starred, None)
+                .retrieve_item_ids(auth_token, ItemIDType::Starred)
                 .await?
                 .into_iter()
                 .collect();

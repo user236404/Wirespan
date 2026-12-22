@@ -19,7 +19,7 @@
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use crate::network::ImageCache;
@@ -70,6 +70,9 @@ fn find_count_text(matches: u32) -> String {
         n => format!("{n} matches"),
     }
 }
+
+/// How often an article is drawn again after its web process ended.
+const MAX_CRASHES: u32 = 2;
 
 /// All the metadata `render_article_body` needs to drive the NNW theme
 /// macros. The article body is whichever of `content_html` / `content_text`
@@ -157,6 +160,8 @@ mod imp {
 
         pub display: RefCell<ArticleDisplayState>,
         pub current_video: RefCell<Option<VideoSource>>,
+        /// Times the web process ended while this article was on display.
+        pub crashes: Cell<u32>,
         /// The video in a window of its own.
         pub video_window: RefCell<Option<VideoWindow>>,
     }
@@ -215,25 +220,33 @@ impl ArticlePaneView {
     pub fn bootstrap(&self, image_cache: Arc<ImageCache>) {
         let imp = self.imp();
 
-        // The `ViaductStatusPage` starts blank where the old `AdwStatusPage`
-        // carried its copy in the .ui.
-        let empty = imp.article_empty_status.get();
-        empty.set_icon_name(Some("view-paged-symbolic"));
-        empty.set_title("No article selected");
-        empty.set_description(Some("Pick an article from the timeline to start reading."));
+        self.show_no_article();
 
         imp.article_renderer.get().bootstrap(image_cache);
 
         // Web process crash recovery: WebKitGTK respawns the process on
         // the next load, so re-render whatever is on display instead of
-        // leaving a blank pane (NNW `e99f23d07`/`71194c02a`).
+        // leaving a blank pane (NNW `e99f23d07`/`71194c02a`). An article
+        // that crashes it every time would do so forever, starting a new
+        // process each time around, so that one gets a message instead.
         let weak_for_crash = self.downgrade();
         imp.article_renderer
             .get()
             .connect_web_process_terminated(move |_, status| {
-                tracing::warn!(?status, "article web process terminated; re-rendering");
-                if let Some(view) = weak_for_crash.upgrade() {
+                tracing::warn!(?status, "article web process terminated");
+                let Some(view) = weak_for_crash.upgrade() else {
+                    return;
+                };
+                let imp = view.imp();
+                imp.crashes.set(imp.crashes.get() + 1);
+                if imp.crashes.get() <= MAX_CRASHES {
                     view.refresh_render();
+                } else {
+                    view.show_message(
+                        "dialog-warning-symbolic",
+                        "This article can’t be shown",
+                        "It keeps crashing the reader. Try opening it in your browser.",
+                    );
                 }
             });
 
@@ -346,6 +359,7 @@ impl ArticlePaneView {
             state.date_published = ctx.date_published;
             state.lead_video = ctx.lead_video;
         }
+        imp.crashes.set(0);
         *imp.current_video.borrow_mut() = ctx.video;
         self.refresh_video_button_visibility();
         // The async auto_reader resolution below turns the reader on again
@@ -844,6 +858,24 @@ impl ArticlePaneView {
         self.render_article_body(Scroll::Keep);
     }
 
+    fn show_no_article(&self) {
+        self.show_message(
+            "view-paged-symbolic",
+            "No article selected",
+            "Pick an article from the timeline to start reading.",
+        );
+    }
+
+    /// Put a message where the article would be.
+    fn show_message(&self, icon: &str, title: &str, description: &str) {
+        let imp = self.imp();
+        let page = imp.article_empty_status.get();
+        page.set_icon_name(Some(icon));
+        page.set_title(title);
+        page.set_description(Some(description));
+        imp.article_stack.set_visible_child_name("empty");
+    }
+
     /// Re-render the article body from the current display state. Invoked
     /// on initial set, on reader-button toggle, and from the async
     /// readability extractor when its result lands.
@@ -851,21 +883,13 @@ impl ArticlePaneView {
         let imp = self.imp();
         let state = imp.display.borrow();
         let reader_mode = imp.reader_btn.is_active();
-        let raw = state.raw_html.clone();
-        let extracted = state.extracted_html.clone();
         let url = state.article_url.clone();
 
-        let (body_html, from_raw) = if reader_mode {
-            match extracted.clone() {
-                Some(extracted) => (Some(extracted), false),
-                None => (raw.clone(), true),
-            }
-        } else {
-            (raw.clone(), true)
-        };
-        let Some(body_html) = body_html else {
+        let extracted = state.extracted_html.as_ref().filter(|_| reader_mode);
+        let from_raw = extracted.is_none();
+        let Some(body_html) = extracted.or(state.raw_html.as_ref()) else {
             drop(state);
-            imp.article_stack.set_visible_child_name("empty");
+            self.show_no_article();
             return;
         };
         imp.article_stack.set_visible_child_name("content");
@@ -877,10 +901,10 @@ impl ArticlePaneView {
         // matches upstream: paragraph separation first, then the stray
         // `<br>` removal.
         let body_for_render = if !from_raw {
-            body_html
+            body_html.clone()
         } else {
             let para = article_renderer::insert_paragraph_tags_if_needed(
-                &body_html,
+                body_html,
                 state.feed_url.as_deref(),
                 state.feed_home_page_url.as_deref(),
             );

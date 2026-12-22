@@ -100,6 +100,10 @@ pub enum NetworkError {
     #[error("authentication failed: {0}")]
     Auth(String),
 
+    /// A sync server kept sending more pages of a list without an end.
+    #[error("the server's article list never ends")]
+    EndlessList,
+
     /// `feed_discovery::discover_feed` exhausted both passes (URL
     /// didn't parse as a feed, no `<link rel="alternate">` in the HTML).
     #[error("no feed found at the supplied URL")]

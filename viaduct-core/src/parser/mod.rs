@@ -13,7 +13,7 @@ use crate::error::{ParseError, Result};
 use crate::models::ParsedFeed;
 pub use html::{HtmlMetadata, HtmlTag, HtmlTagType, extract_metadata};
 pub use json::parse as parse_json;
-pub use xml::{OpmlDocument, OpmlItem, parse_feed as parse_xml, parse_opml};
+pub use xml::parse_feed as parse_xml;
 
 pub fn parse(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
     // Try JSON first, if it fails, try XML
@@ -26,8 +26,4 @@ pub fn parse(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
     }
 
     Err(ParseError::UnknownFormat.into())
-}
-
-pub fn init_parser() {
-    // Phase 3: Setup quick-xml and serde_json parsers
 }
