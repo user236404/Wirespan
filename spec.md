@@ -201,6 +201,8 @@ All state lives under `$XDG_DATA_HOME/viaduct/`:
 * `feed-settings.sqlite`: the per-feed cache (ETag, Last-Modified, Cache-Control, favicon URLs, edited names, authors JSON, folder-relationship JSON, last-check date, per-feed Reader View preference, the Inoreader list conditional-GET markers).
 * `sync.sqlite`: the `syncStatus` queue (remote accounts only; local accounts wipe it at startup).
 
+Each account has its own three databases. The local account's are in this folder, a sync account's in `accounts/<kind>/`. The clean-up, the unread and starred reconcile and the status queue all assume that everything in a database belongs to the active account, so accounts never share one. A sync account that dates from when they did takes the shared files over the first time it is opened.
+
 Image and favicon caches live under `$XDG_CACHE_HOME/viaduct/`.
 
 ### 6.1 SQLite Configuration
@@ -214,7 +216,7 @@ To enforce the memory and disk footprint, the database is regularly vacuumed.
 * Articles older than 30 days are automatically deleted.
 * Starred/Saved articles are excluded from pruning.
 * Unread status does not save an article from pruning; if it hasn't been read in a month, it is dropped.
-* `VACUUM` runs at startup only when the prune step actually removed rows AND at least `VACUUM_INTERVAL_DAYS` (13) have passed since the previous one, so a steady-state launch pays no full-file rewrite. A cheap `wal_checkpoint(TRUNCATE)` runs every startup regardless to keep the WAL bounded.
+* The prune runs as the account opens. The slow rest runs 10 seconds after the window is up, so that no launch waits for it: sweeping the image caches, a `wal_checkpoint(TRUNCATE)` to keep the WAL bounded, and `VACUUM`, but only when the prune removed rows AND at least `VACUUM_INTERVAL_DAYS` (13) have passed since the previous one.
 
 ---
 
