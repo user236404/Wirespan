@@ -62,7 +62,7 @@ impl VideoSource {
         None
     }
 
-    /// Embed URL suitable for the in-pane playback dialog. YouTube uses
+    /// Embed URL suitable for playback in the app. YouTube uses
     /// `youtube-nocookie.com` (privacy-respecting variant that still
     /// honors video-ID lookups). Vimeo uses `player.vimeo.com`. Both
     /// add `autoplay=1` so the user doesn't have to click play twice.
@@ -90,9 +90,21 @@ impl VideoSource {
     }
 }
 
+/// The video an article is about, rather than one its text mentions: its
+/// link leads to one, as in a YouTube channel's feed, or the feed encloses
+/// one.
+pub fn lead_video(article: &Article) -> Option<VideoSource> {
+    [article.external_url.as_deref(), article.url.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(VideoSource::from_url)
+        .or_else(|| enclosed_video(article))
+}
+
 /// Detect a primary video source for an article. Walks `external_url`, `url`,
 /// then scans `content_html` / `content_text` / `summary` for the first
-/// recognizable provider URL. Returns `None` when nothing matches.
+/// recognizable provider URL, then the enclosures. Returns `None` when
+/// nothing matches.
 pub fn detect_video(article: &Article) -> Option<VideoSource> {
     if let Some(url) = article.external_url.as_deref()
         && let Some(src) = VideoSource::from_url(url)
@@ -116,7 +128,10 @@ pub fn detect_video(article: &Article) -> Option<VideoSource> {
             return Some(src);
         }
     }
-    // A video enclosure.
+    enclosed_video(article)
+}
+
+fn enclosed_video(article: &Article) -> Option<VideoSource> {
     article
         .attachments
         .iter()
@@ -548,11 +563,24 @@ mod tests {
                 duration_in_seconds: None,
             }],
         };
-        assert_eq!(
-            detect_video(&a),
-            Some(VideoSource::File {
-                url: "https://cdn.example.com/media/42".into()
-            })
-        );
+        let file = Some(VideoSource::File {
+            url: "https://cdn.example.com/media/42".into(),
+        });
+        assert_eq!(detect_video(&a), file);
+        assert_eq!(lead_video(&a), file);
+
+        // One that only links to a video isn't that video.
+        let linking = Article {
+            content_html: Some("See https://youtu.be/dQw4w9WgXcQ".into()),
+            attachments: vec![],
+            ..a.clone()
+        };
+        assert_eq!(detect_video(&linking), yt("dQw4w9WgXcQ"));
+        assert_eq!(lead_video(&linking), None);
+        let on_youtube = Article {
+            url: Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ".into()),
+            ..linking
+        };
+        assert_eq!(lead_video(&on_youtube), yt("dQw4w9WgXcQ"));
     }
 }

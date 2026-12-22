@@ -2,7 +2,8 @@
 	<head>
 		<title>[[title]]</title>
 		<meta name="viaduct-load" content="[[load]]">
-		<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src viaduct-img: data:; font-src viaduct-font:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+		<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src viaduct-img: data:; font-src viaduct-font:; style-src 'unsafe-inline'; media-src http: https:; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; base-uri http: https:; form-action 'none'; frame-ancestors 'none'">
+		<meta name="referrer" content="no-referrer">
 		<style>
 			[[style]]
 		</style>

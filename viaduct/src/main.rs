@@ -265,13 +265,12 @@ fn tune_mimalloc() {
     }
 }
 
-/// Videos (the video window's `<video>`) reach the screen through
+/// Videos (an article's, or one in its own window) reach the screen through
 /// system memory, not WebKit's DMA-BUF or GL video sinks. On NVIDIA's
 /// driver those sinks showed a solid green picture over working sound
 /// (seen with an RTX 3060 and WebKitGTK 2.54); with both off the same
 /// video played. The cost, where the GPU path works, is one copy of each
-/// frame through the CPU while a video plays, in a window that opens only
-/// for that; the article pane plays no media. A variable the user set
+/// frame through the CPU while a video plays. A variable the user set
 /// stays as they set it. The web processes inherit these when they start.
 fn video_in_system_memory() {
     for name in [

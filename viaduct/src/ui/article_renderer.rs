@@ -33,7 +33,8 @@
 //! handler routes the lookup through our `ImageCache` (memory LRU → disk
 //! cache → network). End result: WebKit can render images, but every byte
 //! travels through our cache, and no other origin (script, font, frame,
-//! analytics beacon) can load anything.
+//! analytics beacon) can load anything. The one exception is a video the
+//! user plays: see `article_video.rs`.
 //!
 //! NNW deviation: NNW uses native `WKWebView` (macOS/iOS) with a similar
 //! lockdown profile in `WebViewController.applyConfiguration` and registers
@@ -41,6 +42,7 @@
 //! to WebKitGTK 6.0 via `webkit6::Settings` + `WebContext::register_uri_scheme`.
 
 use crate::network::ImageCache;
+use crate::ui::article_video;
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
@@ -528,13 +530,21 @@ pub fn install_link_interceptor(view: &webkit6::WebView) {
             let uri_str = uri.to_string();
             // about:blank is what about:blank looks like to us — never
             // a real link, never worth shelling out for.
-            // A video's picture in the article plays the video in the
-            // video window, as the toolbar's Play Video button does.
+            // A video's picture in the article plays the video right there;
+            // only that picture's link has this target, since the sanitizer
+            // leaves a feed's links none.
+            let in_place = action
+                .frame_name()
+                .is_some_and(|name| name == article_video::TARGET);
             let played = view
                 .ancestor(crate::ui::article_pane_view::ArticlePaneView::static_type())
                 .and_downcast::<crate::ui::article_pane_view::ArticlePaneView>()
-                .is_some_and(|pane| pane.play_video_link(&uri_str));
-            if !played && !uri_str.starts_with("about:") && is_openable_url(&uri_str) {
+                .is_some_and(|pane| pane.play_video_link(&uri_str, in_place));
+            if !played
+                && !uri_str.starts_with("about:")
+                && !uri_str.starts_with(&article_video::page_origin())
+                && is_openable_url(&uri_str)
+            {
                 crate::ui::open_uri::open(
                     view,
                     &uri_str,
@@ -589,7 +599,10 @@ pub fn apply_locked_down_settings(view: &webkit6::WebView) {
     s.set_enable_back_forward_navigation_gestures(false);
     s.set_javascript_can_open_windows_automatically(false);
     s.set_media_playback_requires_user_gesture(true);
-    s.set_enable_fullscreen(false);
+    // On, though only a video's player uses it: with no script in the page
+    // nothing else can ask. WebKit 2.52 let a page that loaded with this
+    // off enter full screen once it was on, but not leave it again.
+    s.set_enable_fullscreen(true);
     s.set_auto_load_images(true);
 }
 
@@ -784,123 +797,22 @@ fn sniff_image_mime(bytes: &[u8]) -> &'static str {
 /// `image_cache` stays scoped to the active window. The ammonia builder
 /// adds `viaduct-img` to the URL allowlist so our rewritten attribute
 /// survives the second-pass URL validation.
+///
+/// Ammonia drops videos and frames. The ones Viaduct can play are taken
+/// out before it and put back after as their picture with a play button
+/// (`article_video.rs`), in markup of Viaduct's own.
 pub fn sanitize_and_rewrite_image_srcs(html: &str) -> String {
+    let (html, videos) = article_video::take_out(html);
     let mut builder = ammonia::Builder::default();
     builder.add_url_schemes(&[VIADUCT_IMG_SCHEME]);
     builder.attribute_filter(|element, attribute, value| {
-        let image = (element.eq_ignore_ascii_case("img") && attribute.eq_ignore_ascii_case("src"))
-            || (element.eq_ignore_ascii_case("video") && attribute.eq_ignore_ascii_case("poster"));
+        let image = element.eq_ignore_ascii_case("img") && attribute.eq_ignore_ascii_case("src");
         if image && (value.starts_with("http://") || value.starts_with("https://")) {
             return Some(Cow::Owned(encode_image_url(value)));
         }
         Some(Cow::Borrowed(value))
     });
-    builder.clean(&videos_as_links(html)).to_string()
-}
-
-/// The pane plays no media (JavaScript off, and the CSP loads none), so
-/// each `<video>` becomes its poster image, linked to the video: a click
-/// plays it in the video window (`install_link_interceptor`), as the
-/// toolbar's Play Video button does. Without a poster, a "Play video"
-/// link stands in. Before, the sanitizer dropped the element and the
-/// video left no trace in the article.
-fn videos_as_links(html: &str) -> Cow<'_, str> {
-    let lower = html.to_ascii_lowercase();
-    if !lower.contains("<video") {
-        return Cow::Borrowed(html);
-    }
-    let mut out = String::with_capacity(html.len());
-    let mut at = 0;
-    while let Some(found) = lower[at..].find("<video") {
-        let start = at + found;
-        // `<videos>` or the like isn't a video element.
-        if lower[start + 6..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric())
-        {
-            out.push_str(&html[at..start + 6]);
-            at = start + 6;
-            continue;
-        }
-        let Some(tag_end) = lower[start..].find('>').map(|i| start + i + 1) else {
-            break;
-        };
-        // The element runs to its closing tag; a lone start tag (or one
-        // with no closing tag) is just itself.
-        let (close, after) = match lower[tag_end..].find("</video") {
-            Some(i) => {
-                let close = tag_end + i;
-                let after = lower[close..]
-                    .find('>')
-                    .map_or(lower.len(), |j| close + j + 1);
-                (close, after)
-            }
-            None => (tag_end, tag_end),
-        };
-        let open_tag = &html[start..tag_end];
-        let inner = &html[tag_end..close];
-        let src = attribute_value(open_tag, "src").or_else(|| {
-            let i = inner.to_ascii_lowercase().find("<source")?;
-            let end = inner[i..].find('>')? + i + 1;
-            attribute_value(&inner[i..end], "src")
-        });
-        out.push_str(&html[at..start]);
-        if let Some(src) = src.filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
-            let href = escape_attribute(&src);
-            match attribute_value(open_tag, "poster") {
-                Some(poster) => out.push_str(&format!(
-                    "<a href=\"{href}\"><img src=\"{}\" alt=\"Play video\"></a>",
-                    escape_attribute(&poster)
-                )),
-                None => out.push_str(&format!("<p><a href=\"{href}\">Play video</a></p>")),
-            }
-        }
-        at = after;
-    }
-    out.push_str(&html[at..]);
-    Cow::Owned(out)
-}
-
-/// An attribute's value in one start tag, entities as written.
-fn attribute_value(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(name).map(|i| from + i) {
-        from = i + name.len();
-        let before_ok = lower[..i]
-            .chars()
-            .last()
-            .is_some_and(|c| c.is_ascii_whitespace());
-        let rest = lower[from..].trim_start();
-        if !before_ok || !rest.starts_with('=') {
-            continue;
-        }
-        let value_at = tag.len() - rest.len() + 1;
-        let value = tag[value_at..].trim_start();
-        let (text, _) = match value.chars().next()? {
-            q @ ('"' | '\'') => {
-                let body = &value[1..];
-                (body.split(q).next()?, ())
-            }
-            _ => (
-                value
-                    .split(|c: char| c.is_ascii_whitespace() || c == '>')
-                    .next()?,
-                (),
-            ),
-        };
-        return (!text.is_empty()).then(|| text.replace("&amp;", "&"));
-    }
-    None
-}
-
-fn escape_attribute(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    article_video::put_back(builder.clean(&html).to_string(), &videos)
 }
 
 /// Register the `viaduct-img://` URI scheme on the default `WebContext`
@@ -1915,13 +1827,14 @@ pub fn themed_page(
     let theme_extra = crate::nnw::article::theme_css(&theme, font_scale, line_height)
         + crate::nnw::article::TOOLBAR_INSET_CSS;
     let style = format!(
-        "{}{}\n{}\n{}\n{}\n{}\n{}",
+        "{}{}\n{}\n{}\n{}\n{}\n{}\n{}",
         accent_root_css,
         font_face_css(),
         theme.stylesheet,
         theme.dark_overlay.unwrap_or_default(),
         theme_extra,
         VIADUCT_PANE_OVERRIDE_CSS,
+        article_video::STYLE,
         user_font_css,
     );
     outer_subs.insert("style", style);
@@ -2121,35 +2034,6 @@ mod tests {
     }
 
     // --- scrollbar-gutter: stable (NNW `808403b00`) ---
-
-    #[test]
-    fn a_video_becomes_its_poster_linked_to_the_video() {
-        let html = sanitize_and_rewrite_image_srcs(
-            r#"<p>Look</p><video controls autoplay poster="https://pbs.twimg.com/p.jpg" src="https://video.twimg.com/x.mp4?tag=29&amp;a=1"><source src="https://video.twimg.com/y.mp4"></video><p>After</p>"#,
-        );
-        assert!(
-            html.contains(r#"<a href="https://video.twimg.com/x.mp4?tag=29&amp;a=1""#),
-            "{html}"
-        );
-        assert!(html.contains(r#"<img src="viaduct-img://i/"#), "{html}");
-        assert!(
-            !html.contains("<video") && !html.contains("y.mp4"),
-            "{html}"
-        );
-        assert!(html.contains("<p>After</p>"), "{html}");
-    }
-
-    #[test]
-    fn a_video_without_a_poster_leaves_a_link() {
-        let html = sanitize_and_rewrite_image_srcs(
-            r#"<VIDEO controls><source src="https://cdn.example.com/c.webm" type="video/webm"></VIDEO>"#,
-        );
-        assert!(
-            html.contains(r#"<a href="https://cdn.example.com/c.webm" rel="noopener noreferrer">Play video</a>"#)
-                || html.contains(r#"<a href="https://cdn.example.com/c.webm">Play video</a>"#),
-            "{html}"
-        );
-    }
 
     #[test]
     fn pane_override_css_reserves_the_scrollbar_gutter() {

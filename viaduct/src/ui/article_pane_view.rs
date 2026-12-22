@@ -10,7 +10,7 @@
 //! `idle_for_background` plus a few accessor helpers; everything else
 //! (WebKit lockdown, link interceptor, `viaduct-img://` scheme, hover URL
 //! overlay, theme + macro substitution, reader-view extraction kick-off,
-//! video detection, in-pane embed dialog) lives here.
+//! and playing videos in the article or their own window) lives here.
 //!
 //! NetNewsWire counterpart: `Mac/MainWindow/Detail/DetailViewController.swift`
 //! plus the `ArticleRenderer` it uses. We bundle both for now; the further
@@ -25,6 +25,7 @@ use std::sync::Arc;
 use crate::network::ImageCache;
 use crate::network::video_thumbs::VideoSource;
 use crate::ui::article_renderer::{self, Scroll};
+use crate::ui::article_video::{self, Message, Playback, Video, VideoWindow};
 
 /// User preference for how to play YouTube / Vimeo videos detected in
 /// articles. Mirrored from the `video-playback-mode` GSetting. Lives here
@@ -48,45 +49,6 @@ fn current_video_playback_mode() -> VideoPlaybackMode {
         "disabled" => VideoPlaybackMode::Disabled,
         _ => VideoPlaybackMode::InPane,
     }
-}
-
-/// The address the video dialog's wrapper page loads under, and so the
-/// `Referer` its player iframe sends: an HTTPS URL whose host is the app
-/// id, which is how YouTube asks apps that embed its player from a
-/// WebView to identify themselves (YouTube API Services, Required
-/// Minimum Functionality: "Identification through the HTTP Referer").
-/// Since 2025 the embedded player refuses to start without one, showing
-/// "Error 153: Video player configuration error"; the wrapper used to
-/// send none (`referrerpolicy="no-referrer"` under a made-up
-/// `viaduct.local` address), so every YouTube video failed that way.
-/// The iframe's `strict-origin-when-cross-origin` policy sends only this
-/// origin, never a path.
-fn player_page_origin() -> String {
-    format!(
-        "https://{}/",
-        crate::preferences::APP_ID.to_ascii_lowercase()
-    )
-}
-
-/// HTML-escape an embed URL for safe insertion into an `<iframe src="…">`
-/// attribute. The embed URLs we generate carry query strings with `&`,
-/// `=`, and the four other characters that need escaping in HTML attribute
-/// context. Without this, `&rel=0&modestbranding=1` is interpreted by the
-/// HTML parser as `&rel`-something + `&mod`-something entity references,
-/// silently corrupting the URL the iframe actually loads.
-fn embed_url_for_iframe(url: &str) -> String {
-    let mut out = String::with_capacity(url.len() + 8);
-    for c in url.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 /// The most matches Find in Article counts; past it the bar says
@@ -135,6 +97,9 @@ pub struct ArticleRenderContext {
     pub date_published: Option<chrono::DateTime<chrono::Utc>>,
     /// Detected video source (if any) used to drive `play_video_btn`.
     pub video: Option<VideoSource>,
+    /// The video the article is about, shown at its top unless its text
+    /// already shows one.
+    pub lead_video: Option<VideoSource>,
 }
 
 /// Per-article state. `raw_html` is the feed body, `extracted_html` caches
@@ -158,6 +123,7 @@ pub struct ArticleDisplayState {
     pub feed_url: Option<String>,
     pub feed_home_page_url: Option<String>,
     pub date_published: Option<chrono::DateTime<chrono::Utc>>,
+    pub lead_video: Option<VideoSource>,
 }
 
 mod imp {
@@ -191,6 +157,8 @@ mod imp {
 
         pub display: RefCell<ArticleDisplayState>,
         pub current_video: RefCell<Option<VideoSource>>,
+        /// The video in a window of its own.
+        pub video_window: RefCell<Option<VideoWindow>>,
     }
 
     #[glib::object_subclass]
@@ -284,6 +252,16 @@ impl ArticlePaneView {
             }
         });
 
+        // What the players in the article ask for.
+        let weak_for_messages = self.downgrade();
+        imp.article_renderer
+            .get()
+            .connect_video_message(move |message| {
+                if let Some(view) = weak_for_messages.upgrade() {
+                    view.video_message(message);
+                }
+            });
+
         // Play-video click → present in-pane / external dispatch.
         let weak_for_video = self.downgrade();
         imp.play_video_btn.connect_clicked(move |_| {
@@ -366,6 +344,7 @@ impl ArticlePaneView {
             state.feed_url = ctx.feed_url;
             state.feed_home_page_url = ctx.feed_home_page_url;
             state.date_published = ctx.date_published;
+            state.lead_video = ctx.lead_video;
         }
         *imp.current_video.borrow_mut() = ctx.video;
         self.refresh_video_button_visibility();
@@ -415,16 +394,16 @@ impl ArticlePaneView {
 
     /// Programmatically activate the play-video action. Bound to the
     /// `win.play-video` accelerator path; also fires from the button click
-    /// handler installed by `bootstrap`.
+    /// handler installed by `bootstrap`. A video the article only links to
+    /// plays in a window of its own.
     pub fn play_video(&self) {
         let Some(source) = self.imp().current_video.borrow().clone() else {
             return;
         };
         match current_video_playback_mode() {
-            VideoPlaybackMode::InPane => self.present_video_dialog(&source),
+            VideoPlaybackMode::InPane => self.play_in_article(source, true),
             VideoPlaybackMode::External => {
-                let watch = source.watch_url();
-                crate::ui::open_uri::open(self, &watch, "Couldn't open the video");
+                article_video::open_in_browser(self, &source.watch_url());
             }
             VideoPlaybackMode::Disabled => {
                 // Button is hidden; nothing to do.
@@ -432,20 +411,126 @@ impl ArticlePaneView {
         }
     }
 
-    /// Play `uri` in the video window when it links straight to a video
-    /// file (a click on a video's picture in the article). False
-    /// otherwise, so the link opens in the browser as any other.
-    pub fn play_video_link(&self, uri: &str) -> bool {
-        let Some(source @ VideoSource::File { .. }) = VideoSource::from_url(uri) else {
-            return false;
+    /// Play `uri` when it is a video's: `in_place` for a click on a video's
+    /// picture in the article, which plays it there; otherwise a link
+    /// straight to a video file, which plays in a window of its own. False
+    /// for any other link, which opens in the browser.
+    pub fn play_video_link(&self, uri: &str, in_place: bool) -> bool {
+        let source = match VideoSource::from_url(uri) {
+            Some(source) if in_place => source,
+            Some(source @ VideoSource::File { .. }) => source,
+            None if in_place => VideoSource::File {
+                url: uri.to_owned(),
+            },
+            _ => return false,
         };
         match current_video_playback_mode() {
-            VideoPlaybackMode::InPane => self.present_video_dialog(&source),
+            VideoPlaybackMode::InPane if in_place => self.play_in_article(source, false),
+            VideoPlaybackMode::InPane => {
+                self.open_video_window(&Video::new(source), Playback::default(), false);
+            }
             VideoPlaybackMode::External | VideoPlaybackMode::Disabled => {
-                crate::ui::open_uri::open(self, &source.watch_url(), "Couldn't open the video");
+                article_video::open_in_browser(self, &source.watch_url());
             }
         }
         true
+    }
+
+    /// Play a video where it stands in the article, or bring up its window
+    /// if it is in one. One that isn't in the article gets a window.
+    fn play_in_article(&self, source: VideoSource, reveal: bool) {
+        let href = source.watch_url();
+        if let Some(window) = &*self.imp().video_window.borrow()
+            && window.shows(&href)
+        {
+            window.present();
+            return;
+        }
+        let embed = !matches!(source, VideoSource::File { .. });
+        self.imp().article_renderer.get().play_video(
+            &href,
+            embed,
+            reveal,
+            glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |playing| {
+                    if !playing {
+                        view.open_video_window(&Video::new(source), Playback::default(), false);
+                    }
+                }
+            ),
+        );
+    }
+
+    fn video_message(&self, message: Message) {
+        match message {
+            Message::PopOut {
+                href,
+                embed,
+                ratio,
+                looped,
+                playback,
+            } => {
+                let source = match VideoSource::from_url(&href) {
+                    Some(source) if embed => source,
+                    _ => VideoSource::File { url: href },
+                };
+                let video = Video::new(source).shaped(ratio, looped);
+                self.open_video_window(&video, playback, true);
+            }
+            Message::PopIn => {
+                if let Some(window) = self.imp().video_window.take() {
+                    window.return_home();
+                }
+            }
+            Message::Open { href } => article_video::open_in_browser(self, &href),
+            Message::State(_) => {}
+        }
+    }
+
+    /// Open a video in a window of its own, in place of one already open.
+    /// `from_article`: it played in the article, and goes back there when
+    /// the window closes.
+    fn open_video_window(&self, video: &Video, playback: Playback, from_article: bool) {
+        let imp = self.imp();
+        let before = imp.video_window.take();
+        if let Some(before) = before {
+            before.close();
+        }
+        let title = crate::text::sanitized_title(&imp.display.borrow().title, false);
+        let title = if title.trim().is_empty() {
+            "Video"
+        } else {
+            title.trim()
+        };
+        let parent = self.root().and_downcast::<gtk::Window>();
+        let href = video.source.watch_url();
+        let window = VideoWindow::open(
+            parent.as_ref(),
+            title,
+            video,
+            playback,
+            from_article,
+            glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move |playback| {
+                    let imp = view.imp();
+                    let ours = imp
+                        .video_window
+                        .try_borrow()
+                        .is_ok_and(|w| w.as_ref().is_some_and(|w| w.shows(&href)));
+                    if ours {
+                        imp.video_window.take();
+                    }
+                    if from_article {
+                        imp.article_renderer.get().return_video(&href, &playback);
+                    }
+                }
+            ),
+        );
+        imp.video_window.replace(Some(window));
     }
 
     /// Clear the pane (no article selected). Called when the user closes
@@ -806,6 +891,12 @@ impl ArticlePaneView {
             )
         };
 
+        let lead = state
+            .lead_video
+            .as_ref()
+            .filter(|_| current_video_playback_mode() != VideoPlaybackMode::Disabled);
+        let body_for_render = article_video::with_lead(body_for_render, lead);
+
         let theme = match crate::preferences::settings() {
             Some(s) => crate::preferences::resolve_article_theme(&s),
             None => article_renderer::theme_by_id("default"),
@@ -931,127 +1022,6 @@ impl ArticlePaneView {
             }
         });
     }
-
-    /// In-pane YouTube / Vimeo playback (v1.4.0). Spins up a transient
-    /// `WebKitWebView` inside an `AdwDialog` parented on the nearest
-    /// window, JS + LocalStorage on (the embed players need them); the
-    /// dialog's close handler `try_close()`s the WebView so the
-    /// WebProcess shuts down and audio stops cleanly. The article-pane
-    /// WebView's lockdown profile is unchanged.
-    fn present_video_dialog(&self, source: &VideoSource) {
-        use webkit6::prelude::*;
-
-        // Phase 20c: plain modal window (was `adw::Dialog`). A JS-enabled
-        // WebView on the *default* WebContext, distinct from the article
-        // renderer's locked-down per-renderer one.
-        let header = gtk::HeaderBar::new();
-
-        // The window opens to play: WebKit's default lets only silent
-        // media start by itself, so a video with sound (an X post's)
-        // stopped on its first frame until its play button was found.
-        let policies = webkit6::WebsitePolicies::builder()
-            .autoplay(webkit6::AutoplayPolicy::Allow)
-            .build();
-        let view = webkit6::WebView::builder()
-            .website_policies(&policies)
-            .build();
-        view.set_vexpand(true);
-        view.set_hexpand(true);
-
-        if let Some(settings) = webkit6::prelude::WebViewExt::settings(&view) {
-            settings.set_enable_javascript(true);
-            settings.set_javascript_can_access_clipboard(false);
-            settings.set_javascript_can_open_windows_automatically(false);
-            settings.set_enable_webgl(true);
-            settings.set_enable_html5_database(true);
-            settings.set_enable_html5_local_storage(true);
-            settings.set_enable_offline_web_application_cache(false);
-            settings.set_enable_developer_extras(false);
-            settings.set_enable_back_forward_navigation_gestures(false);
-            settings.set_enable_fullscreen(true);
-            settings.set_media_playback_requires_user_gesture(false);
-        }
-
-        let embed_url_attr = embed_url_for_iframe(&source.embed_url());
-        // A video file plays in WebKit's own <video> (GStreamer decodes
-        // it); YouTube and Vimeo play in their embed page.
-        let player = if matches!(source, VideoSource::File { .. }) {
-            format!("<video src=\"{embed_url_attr}\" controls autoplay playsinline></video>")
-        } else {
-            format!(
-                "<iframe src=\"{embed_url_attr}\" allow=\"autoplay; fullscreen; encrypted-media; \
-                 picture-in-picture\" allowfullscreen \
-                 referrerpolicy=\"strict-origin-when-cross-origin\"></iframe>"
-            )
-        };
-        // A video file is fetched with no Referer. The page's address is
-        // Viaduct's own made-up origin, and a CDN that guards against
-        // hotlinking refuses a request from a site it doesn't know: X's
-        // video.twimg.com answered 403. (A <video> takes no
-        // referrerpolicy of its own; only the page's policy reaches its
-        // requests.) The embeds keep it, since YouTube refuses to play
-        // without one.
-        let referrer = if matches!(source, VideoSource::File { .. }) {
-            "<meta name=\"referrer\" content=\"no-referrer\">"
-        } else {
-            ""
-        };
-        let html = format!(
-            "<!DOCTYPE html>\n\
-             <html>\n\
-             <head>\n\
-             <meta charset=\"utf-8\">\n\
-             {referrer}\n\
-             <style>\n\
-             * {{ box-sizing: border-box; margin: 0; padding: 0; }}\n\
-             html, body {{ width: 100%; height: 100%; background: #000; }}\n\
-             iframe, video {{ width: 100%; height: 100%; border: 0; display: block; }}\n\
-             video {{ object-fit: contain; }}\n\
-             </style>\n\
-             </head>\n\
-             <body>\n\
-             {player}\n\
-             </body>\n\
-             </html>",
-        );
-        view.load_html(&html, Some(&player_page_origin()));
-        view.set_vexpand(true);
-
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.append(&view);
-
-        // Find the nearest window for parenting via the widget hierarchy.
-        let parent_window = self
-            .ancestor(gtk::Window::static_type())
-            .and_downcast::<gtk::Window>();
-        let dialog = gtk::Window::builder()
-            .title("Video")
-            .modal(true)
-            .default_width(960)
-            .default_height(560)
-            .child(&content)
-            .build();
-        // The header bar is the window's title bar. Packed into the
-        // content instead, the desktop drew its own title bar above it
-        // (GTK's default one on Wayland, the window manager's on X11),
-        // so the dialog showed two, each saying "Video".
-        dialog.set_titlebar(Some(&header));
-        crate::nnw::glass::frame_video(&dialog, &view);
-        if let Some(parent) = parent_window.as_ref() {
-            dialog.set_transient_for(Some(parent));
-        }
-        crate::ui::close_on_escape(&dialog);
-
-        // Tear down the WebProcess on close so audio actually stops.
-        let view_for_close = view.clone();
-        dialog.connect_close_request(move |_| {
-            view_for_close.load_uri("about:blank");
-            view_for_close.try_close();
-            glib::Propagation::Proceed
-        });
-
-        dialog.present();
-    }
 }
 
 #[cfg(test)]
@@ -1112,42 +1082,5 @@ mod tests {
         assert!(options.contains(webkit6::FindOptions::CASE_INSENSITIVE));
         assert!(options.contains(webkit6::FindOptions::WRAP_AROUND));
         assert!(!options.contains(webkit6::FindOptions::BACKWARDS));
-    }
-
-    #[test]
-    fn player_page_identifies_the_app_to_youtube() {
-        assert_eq!(
-            player_page_origin(),
-            "https://io.github.virinvictus.viaduct/"
-        );
-    }
-
-    #[test]
-    fn embed_url_for_iframe_escapes_query_separators() {
-        let raw = "https://www.youtube-nocookie.com/embed/abc?autoplay=1&rel=0&modestbranding=1";
-        let escaped = embed_url_for_iframe(raw);
-        assert_eq!(
-            escaped,
-            "https://www.youtube-nocookie.com/embed/abc?autoplay=1&amp;rel=0&amp;modestbranding=1"
-        );
-    }
-
-    #[test]
-    fn embed_url_for_iframe_escapes_attribute_breakers() {
-        let raw = "https://x.test/?q=<script>&v=\"1'2\"";
-        let escaped = embed_url_for_iframe(raw);
-        assert!(!escaped.contains('"'));
-        assert!(!escaped.contains('<'));
-        assert!(!escaped.contains('>'));
-        assert!(escaped.contains("&quot;"));
-        assert!(escaped.contains("&lt;"));
-        assert!(escaped.contains("&gt;"));
-    }
-
-    #[test]
-    fn embed_url_for_iframe_passes_safe_chars_through() {
-        let raw = "https://example.com/path?id=abc-123_def&x=1";
-        let escaped = embed_url_for_iframe(raw);
-        assert_eq!(escaped, "https://example.com/path?id=abc-123_def&amp;x=1");
     }
 }

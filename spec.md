@@ -60,12 +60,13 @@ Unconstrained web engines are memory black holes. viaduct ships **exactly one** 
     * **HTML5 LocalStorage / IndexedDB / app cache: off.**
     * **`media_playback_requires_user_gesture(true)`**: no autoplay.
     * **`javascript_can_open_windows_automatically(false)`**: belt-and-braces.
-    * **Back-forward gestures, fullscreen: off.**
+    * **Back-forward gestures: off.** Fullscreen stays on for the video player; with no script in the page nothing else can ask for it.
 5. **CSP enforcement** in the page wrapper:
-    `default-src 'none'; img-src viaduct-img: data:; font-src viaduct-font:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+    `default-src 'none'; img-src viaduct-img: data:; font-src viaduct-font:; style-src 'unsafe-inline'; media-src http: https:; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; base-uri http: https:; form-action 'none'; frame-ancestors 'none'`
 6. **`viaduct-img://` URI scheme handler** routes every image lookup through our `ImageCache` (memory LRU → disk → network). WebKit can render images, but every byte travels through the cache, and no other origin can load anything.
 7. **Link interception:** `decide-policy` cancels every `LinkClicked` / `FormSubmitted` / `NewWindowAction` and shells the URL out to `xdg-open` (system browser). `Other` / `Reload` / `BackForward` allowed through so `load_html`'s synthetic about:blank works.
 8. **Hover URL overlay:** `mouse-target-changed` updates a `gtk::Label` overlay (osd + caption) in the bottom-left so the user can preview link destinations.
+9. **Videos play in the article** (`article_video.rs`). Until one is clicked it is only a picture with a play button, and nothing above is relaxed. A click turns on what the player needs (JavaScript, media without a gesture; for YouTube and Vimeo also local storage in the ephemeral session), and leaving the article turns it off again. The CSP allows no script in either state: only the app's own player runs, in its own script world. Videos and embeds are the only content WebKit fetches directly.
 9. **Memory:** see §11 for the full budget + measured numbers + the architectural floor analysis. The locked-down WebProcess + the GTK4 / WebKitGTK shared libraries pin an anon floor inside the main process that no Rust-side allocator tuning can reach (`#[global_allocator] = mimalloc` only redirects Rust allocations; the C side keeps its own glibc heap). **Dropping libadwaita in v3.0.0 lowered that floor**: a 130-feed refresh cycle now measures `anon_mb ≈ 112` and `peak_mb ≈ 302` (was ~150 MB anon / ~333–364 MB peak with libadwaita), so the de-adwaita move was memory-positive, not just neutral. The single-WebView constraint is the biggest knob we *do* control here; every additional `WebKitWebView` would add ~100–150 MB.
 
 ### 2.3 Widget Tree
