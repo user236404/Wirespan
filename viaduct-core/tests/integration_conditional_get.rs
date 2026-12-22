@@ -136,10 +136,11 @@ async fn failed_parse_does_not_store_conditional_get() {
     assert!(settings.date_created.is_some());
 
     let articles = account
-        .fetch_articles_by_feed(
-            good_url.clone(),
-            viaduct_core::database::articles::SortOrder::NewestFirst,
+        .fetch_articles(
+            viaduct_core::database::articles::ArticleSource::Feed(good_url.clone()),
+            Default::default(),
             0,
+            true,
         )
         .await
         .expect("fetch articles");

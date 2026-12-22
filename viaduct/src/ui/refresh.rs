@@ -318,7 +318,7 @@ impl ViaductWindow {
                     return;
                 }
             };
-            let mut feeds: Vec<crate::models::Feed> = Vec::new();
+            let mut feeds: Vec<Feed> = Vec::new();
             feeds.extend(opml.standalone_feeds.iter().cloned());
             for folder in &opml.folders {
                 feeds.extend(folder.feeds.iter().cloned());
@@ -746,7 +746,7 @@ impl ViaductWindow {
             !per_feed
         });
     }
-    pub(crate) fn refresh_specific_feeds(&self, feeds: Vec<crate::models::Feed>) {
+    pub(crate) fn refresh_specific_feeds(&self, feeds: Vec<Feed>) {
         // v2.6.13: same re-entry guard as `act_refresh`. Used by the
         // OPML-import + Add Feed paths; if a refresh is already
         // running we skip and let the in-flight cycle pick up the
@@ -826,8 +826,8 @@ impl ViaductWindow {
 /// worker round-trip for the whole cycle instead of one per feed.
 async fn pair_feeds_with_settings(
     account: &Arc<Account>,
-    feeds: Vec<crate::models::Feed>,
-) -> Vec<(crate::models::Feed, crate::models::FeedSettings)> {
+    feeds: Vec<Feed>,
+) -> Vec<(Feed, crate::models::FeedSettings)> {
     let ids: Vec<String> = feeds.iter().map(|f| f.id.clone()).collect();
     let stored = account
         .fetch_feed_settings_many(ids)
@@ -1035,7 +1035,7 @@ impl RefreshTally {
 
 async fn run_refresh_with_tally(
     account: Arc<Account>,
-    paired: Vec<(crate::models::Feed, crate::models::FeedSettings)>,
+    paired: Vec<(Feed, crate::models::FeedSettings)>,
     retention_days: i64,
     force: bool,
     progress: Option<RefreshProgress>,
@@ -1223,15 +1223,9 @@ async fn sync_and_compare_opml(account: &Arc<Account>) -> (bool, Option<String>)
 /// server-side add / remove / move / rename flips it. BTreeSet keeps
 /// the comparison order-independent.
 fn opml_tree_signature(opml: &OpmlFile) -> std::collections::BTreeSet<String> {
-    fn display_name(f: &Feed) -> &str {
-        f.edited_name
-            .as_deref()
-            .or(f.name.as_deref())
-            .unwrap_or_default()
-    }
     let mut sig = std::collections::BTreeSet::new();
     for feed in &opml.standalone_feeds {
-        sig.insert(format!("|{}|{}", feed.id, display_name(feed)));
+        sig.insert(format!("|{}|{}", feed.id, feed.display_name()));
     }
     for folder in &opml.folders {
         for feed in &folder.feeds {
@@ -1239,7 +1233,7 @@ fn opml_tree_signature(opml: &OpmlFile) -> std::collections::BTreeSet<String> {
                 "{}|{}|{}",
                 folder.name,
                 feed.id,
-                display_name(feed)
+                feed.display_name()
             ));
         }
     }

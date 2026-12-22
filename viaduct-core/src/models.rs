@@ -94,6 +94,20 @@ pub struct Feed {
     pub home_page_url: Option<String>,
 }
 
+impl Feed {
+    /// The name to show (NNW `WebFeed.nameForDisplay`): the user's own, else
+    /// the feed's, else the host of its address.
+    pub fn display_name(&self) -> String {
+        [&self.edited_name, &self.name]
+            .into_iter()
+            .flatten()
+            .find(|name| !name.is_empty())
+            .cloned()
+            .or_else(|| Some(url::Url::parse(&self.url).ok()?.host_str()?.to_string()))
+            .unwrap_or_else(|| self.url.clone())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Folder {
     pub name: String,
@@ -120,6 +134,14 @@ pub struct Article {
     pub date_modified: Option<DateTime<Utc>>,
     pub authors: Vec<Author>,
     pub attachments: Vec<Attachment>,
+}
+
+impl Article {
+    /// The address to open, copy or share. NNW's `preferredLink`: the
+    /// original page before the feed's own page for it.
+    pub fn preferred_link(&self) -> Option<&str> {
+        self.external_url.as_deref().or(self.url.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,5 +187,4 @@ pub struct ArticleChanges {
     pub new_articles: Vec<Article>,
     pub updated_articles: Vec<Article>,
     pub deleted_article_ids: HashSet<String>,
-    pub statuses: Vec<ArticleStatus>,
 }

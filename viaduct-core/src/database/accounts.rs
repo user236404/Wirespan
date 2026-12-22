@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::database::articles::{ArticlesDbOp, DEFAULT_RETENTION_DAYS, SmartFeedCounts};
+use crate::database::articles::{
+    ArticleSource, ArticlesDbOp, DEFAULT_RETENTION_DAYS, SmartFeedCounts, SortOrder,
+};
 use crate::database::opml::{
     OpmlFile, merge_opml, parse_imported_opml, serialize_account_opml, serialize_opml,
 };
@@ -21,7 +23,7 @@ use crate::models::{
 use crate::paths::{AccountKind, account_opml_path};
 
 use crate::database::delegate::{AccountDelegate, LocalAccountDelegate};
-use crate::database::sync::SyncDbOp;
+use crate::database::sync::{SyncDbOp, SyncStatus};
 use chrono::Utc;
 use crossbeam_channel as cbc;
 use std::sync::Arc;
@@ -299,55 +301,25 @@ impl Account {
 
     // --- ArticlesDatabase API ---
 
-    /// The one funnel for user-initiated status writes (timeline
-    /// toggles, auto-mark-read, mark-feed/folder-read). Applies the
-    /// rows, then — on a remote account — queues every *changed* field
-    /// as a `syncStatus` intent row so the next sync sends it to the
-    /// server. Without the queue the sync's remote→local reconcile
-    /// reads a locally-read article as a remote delta and flips it
-    /// right back to unread (the v3.9.0 write-half bug). The
-    /// delegate's own remote→local apply path does NOT go through
-    /// here (it uses `update_statuses_read` / `_starred`), so applied
-    /// server deltas can't loop back as fake intent.
+    /// Store whole status rows as they are. Nothing the user does belongs
+    /// here: a sync account doesn't send these rows to its server, so the
+    /// next sync would undo them. See [`Self::set_articles_read`].
     pub async fn upsert_statuses(&self, statuses: Vec<ArticleStatus>) -> Result<()> {
-        // Snapshot the pre-write state so the intent rows reflect what
-        // this upsert actually changed (a missing row reads as
-        // `(false, false)` — never touched).
-        let local = self.is_local_account();
-        let previous = if local {
-            std::collections::HashMap::new()
-        } else {
-            let ids: Vec<String> = statuses.iter().map(|s| s.article_id.clone()).collect();
-            self.fetch_statuses_by_ids(ids).await.unwrap_or_default()
-        };
-        let intent = if local {
-            Vec::new()
-        } else {
-            sync_intent_rows(statuses.clone(), &previous)
-        };
-
-        // Queue the intent before applying the status. The two live in
-        // different databases behind different workers, so a crash can land
-        // between them. Applied-but-not-queued let the next sync's reconcile
-        // revert the change; queued-but-not-applied sends it to the server,
-        // and the reconcile then brings it back locally.
-        if !intent.is_empty() {
-            tracing::debug!(count = intent.len(), "queueing status changes for sync");
-            self.insert_sync_statuses(intent).await?;
-        }
-
         self.write(|reply| ArticlesDbOp::UpsertStatuses(statuses, reply))
             .await
     }
 
-    /// Set the read flag on `ids` without touching their stars, and return
-    /// the ids whose status actually changed.
+    /// Mark `ids` read or unread for the user, leaving their stars alone,
+    /// and return the ids whose status actually changed.
+    ///
+    /// On a sync account the changes are queued as well, so that the next
+    /// sync sends them. Otherwise its reconcile takes a locally read
+    /// article for a change made elsewhere and turns it back. (The sync's
+    /// own writes use `update_statuses_read` / `_starred`, which don't
+    /// queue, so they can't come back as changes.)
     ///
     /// The star comes from the stored status, never from a timeline row:
-    /// a row's flags are placeholders until its status fetch lands, and
-    /// writing a placeholder `starred: false` back through
-    /// `upsert_statuses` (which overwrites both columns) unstarred the
-    /// article, making it eligible for pruning.
+    /// a row's flags are placeholders until its status fetch lands.
     pub async fn set_articles_read(&self, ids: Vec<String>, read: bool) -> Result<Vec<String>> {
         self.set_status_flag(ids, StatusFlag::Read, read).await
     }
@@ -375,88 +347,72 @@ impl Account {
         let current = self.fetch_statuses_by_ids(ids.clone()).await?;
         let statuses = status_flag_rows(ids, &current, flag, value);
         let changed: Vec<String> = statuses.iter().map(|s| s.article_id.clone()).collect();
-        if !statuses.is_empty() {
-            self.upsert_statuses(statuses).await?;
+        if changed.is_empty() {
+            return Ok(changed);
         }
+
+        // Queued before it is applied. The two live in different databases,
+        // so a crash can land between them. Applied-but-not-queued let the
+        // next sync revert the change; queued-but-not-applied sends it to
+        // the server, and the reconcile then brings it back here.
+        //
+        // Only the flag that changed is queued: sending `starred = false`
+        // along with a mark-read would clobber a star another app set
+        // since the last sync.
+        if !self.is_local_account() {
+            let queue = changed
+                .iter()
+                .map(|id| SyncStatus {
+                    article_id: id.clone(),
+                    key: flag.key().to_string(),
+                    flag: value,
+                    selected: false,
+                })
+                .collect();
+            self.insert_sync_statuses(queue).await?;
+        }
+        self.upsert_statuses(statuses).await?;
         Ok(changed)
     }
 
-    /// `limit` caps the result rows (see `TIMELINE_FETCH_LIMIT`);
-    /// `0` fetches everything (the mark-read callers need every article).
-    pub async fn fetch_articles_by_feed(
+    /// A timeline's articles, at most `limit` of them (`0` = all; see
+    /// `TIMELINE_FETCH_LIMIT`). `include_read = false` leaves out the ones
+    /// marked read, for the "Show read articles" switch.
+    pub async fn fetch_articles(
         &self,
-        feed_id: String,
-        sort: crate::database::articles::SortOrder,
-        limit: i64,
-    ) -> Result<Vec<Article>> {
-        self.read(|reply| ArticlesDbOp::FetchByFeed(feed_id, sort, limit, reply))
-            .await
-    }
-
-    /// Timeline variant of [`Self::fetch_articles_by_feed`] for the
-    /// "Show read articles" toggle: `include_read = false` hides articles
-    /// whose status row marks them read (missing status rows are unread,
-    /// per NNW). The mark-read callers must keep using the unfiltered
-    /// method — they need every article regardless of state.
-    pub async fn fetch_articles_by_feed_filtered(
-        &self,
-        feed_id: String,
-        sort: crate::database::articles::SortOrder,
+        source: ArticleSource,
+        sort: SortOrder,
         limit: i64,
         include_read: bool,
     ) -> Result<Vec<Article>> {
-        self.read(|reply| {
-            ArticlesDbOp::FetchByFeedFiltered(feed_id, sort, limit, include_read, reply)
+        self.read(|reply| ArticlesDbOp::Fetch {
+            source,
+            sort,
+            limit,
+            include_read,
+            reply,
         })
         .await
     }
 
-    /// Bulk fetch articles for many feeds at once. One SQL query (with
-    /// an `IN (?, ?, …)` clause, chunked at 500 IDs to stay under
-    /// SQLite's parameter limit) instead of N round-trips. Used by the
-    /// folder-aggregate view (`fetch_folder_articles`); previously that
-    /// fanned out N sequential single-feed queries. `limit` caps the
-    /// merged result (see `TIMELINE_FETCH_LIMIT`); `0` fetches everything.
-    pub async fn fetch_articles_by_feeds(
+    /// The ids of every unread article in `source`, with `older_than` only
+    /// those published before it.
+    pub async fn fetch_unread_ids(
         &self,
-        feed_ids: Vec<String>,
-        sort: crate::database::articles::SortOrder,
-        limit: i64,
-    ) -> Result<Vec<Article>> {
-        self.read(|reply| ArticlesDbOp::FetchByFeeds(feed_ids, sort, limit, reply))
-            .await
-    }
-
-    /// Read-filtered bulk variant; see
-    /// [`Self::fetch_articles_by_feed_filtered`].
-    pub async fn fetch_articles_by_feeds_filtered(
-        &self,
-        feed_ids: Vec<String>,
-        sort: crate::database::articles::SortOrder,
-        limit: i64,
-        include_read: bool,
-    ) -> Result<Vec<Article>> {
-        self.read(|reply| {
-            ArticlesDbOp::FetchByFeedsFiltered(feed_ids, sort, limit, include_read, reply)
+        source: ArticleSource,
+        older_than: Option<chrono::DateTime<Utc>>,
+    ) -> Result<Vec<String>> {
+        self.read(|reply| ArticlesDbOp::FetchUnreadIds {
+            source,
+            older_than,
+            reply,
         })
         .await
     }
 
-    pub async fn fetch_unread_articles(
-        &self,
-        sort: crate::database::articles::SortOrder,
-        limit: i64,
-    ) -> Result<Vec<Article>> {
-        self.read(|reply| ArticlesDbOp::FetchUnread(sort, limit, reply))
-            .await
-    }
-
-    pub async fn fetch_starred_articles(
-        &self,
-        sort: crate::database::articles::SortOrder,
-        limit: i64,
-    ) -> Result<Vec<Article>> {
-        self.read(|reply| ArticlesDbOp::FetchStarred(sort, limit, reply))
+    /// How many articles in `source` are unread.
+    pub async fn count_unread(&self, source: ArticleSource) -> Result<i64> {
+        self.read(|reply| ArticlesDbOp::CountUnread(source, reply))
             .await
     }
 
@@ -482,34 +438,6 @@ impl Account {
 
     pub async fn fetch_missing_article_ids(&self) -> Result<Vec<String>> {
         self.read(|reply| ArticlesDbOp::FetchMissingArticleIds(reply))
-            .await
-    }
-
-    pub async fn fetch_today_articles(
-        &self,
-        sort: crate::database::articles::SortOrder,
-        limit: i64,
-    ) -> Result<Vec<Article>> {
-        self.read(|reply| ArticlesDbOp::FetchToday(sort, limit, reply))
-            .await
-    }
-
-    /// v2.7.0 — run a Smart Feed's rules against the article store.
-    pub async fn fetch_smart_feed_articles(
-        &self,
-        rules: crate::smart_feeds::SmartFeedRules,
-        sort: crate::database::articles::SortOrder,
-    ) -> Result<Vec<Article>> {
-        self.read(|reply| ArticlesDbOp::FetchSmartFeed(rules, sort, reply))
-            .await
-    }
-
-    /// Unread articles matching a user-defined Smart Feed, for its badge.
-    pub async fn smart_feed_unread_count(
-        &self,
-        rules: crate::smart_feeds::SmartFeedRules,
-    ) -> Result<i64> {
-        self.read(|reply| ArticlesDbOp::CountSmartFeedUnread(rules, reply))
             .await
     }
 
@@ -1030,10 +958,6 @@ impl Account {
             })
             .await,
         );
-        note(
-            "orphan author rows",
-            self.write(ArticlesDbOp::DeleteOrphanedAuthors).await,
-        );
         // A local account has no server to send status changes to: rows
         // here are left over from before accounts had separate databases.
         if self.is_local_account() {
@@ -1051,6 +975,10 @@ impl Account {
         let removed = self.sweep_disk_caches(DEFAULT_RETENTION_DAYS).await;
         if removed > 0 {
             tracing::info!("Cleaned up {} orphan cache files", removed);
+        }
+
+        if let Err(e) = self.fill_missing_text().await {
+            tracing::warn!(?e, "deriving the text of stored articles failed");
         }
 
         // Cheap, and bounds the logs even when nothing was pruned.
@@ -1076,6 +1004,24 @@ impl Account {
         if due && let Err(e) = self.vacuum_databases().await {
             tracing::warn!(?e, "vacuum_databases failed");
         }
+    }
+
+    /// Derive the plain text of the articles stored without one, once per
+    /// database: search, Smart Feeds and the title order go by it. In small
+    /// steps, so that other writes get their turn.
+    async fn fill_missing_text(&self) -> Result<()> {
+        const DONE_KEY: &str = "article-text-filled-v1";
+        if self.db_info_get(DONE_KEY).await?.is_some() {
+            return Ok(());
+        }
+        let mut after = 0;
+        while let Some(last) = self
+            .write(|reply| ArticlesDbOp::FillMissingText { after, reply })
+            .await?
+        {
+            after = last;
+        }
+        self.db_info_set(DONE_KEY, "1").await
     }
 
     /// v2.6.5: walk the three `~/.cache/viaduct/` subdirs and prune
@@ -1239,19 +1185,13 @@ impl Account {
 
     // --- SyncDatabase API ---
 
-    pub async fn insert_sync_statuses(
-        &self,
-        statuses: Vec<crate::database::sync::SyncStatus>,
-    ) -> Result<()> {
+    pub async fn insert_sync_statuses(&self, statuses: Vec<SyncStatus>) -> Result<()> {
         self.sync(|reply| SyncDbOp::InsertStatuses(statuses, reply))
             .await
     }
 
-    pub async fn select_sync_statuses_for_processing(
-        &self,
-        limit: Option<usize>,
-    ) -> Result<Vec<crate::database::sync::SyncStatus>> {
-        self.sync(|reply| SyncDbOp::SelectForProcessing(limit, reply))
+    pub async fn select_sync_statuses_for_processing(&self) -> Result<Vec<SyncStatus>> {
+        self.sync(|reply| SyncDbOp::SelectForProcessing(reply))
             .await
     }
 
@@ -1490,48 +1430,21 @@ pub(crate) fn opml_feed_ids(opml: &OpmlFile) -> Vec<String> {
     opml_feeds(opml).map(|feed| feed.id.clone()).collect()
 }
 
-/// The `syncStatus` intent rows a user-initiated status upsert implies:
-/// one row per field whose value differs from the pre-write state (a
-/// missing status row reads as un-read, un-starred). Only *changed*
-/// fields queue: a mark-read that preserves the star must not send a
-/// `starred=false` edit that could clobber a star another client made
-/// after our last sync. Used by `Account::upsert_statuses`; pure so the
-/// changed-field semantics are pinned by test.
-fn sync_intent_rows(
-    statuses: Vec<ArticleStatus>,
-    previous: &std::collections::HashMap<String, (bool, bool)>,
-) -> Vec<crate::database::sync::SyncStatus> {
-    let mut out = Vec::new();
-    for s in statuses {
-        let (prev_read, prev_starred) = previous
-            .get(&s.article_id)
-            .copied()
-            .unwrap_or((false, false));
-        if s.read != prev_read {
-            out.push(crate::database::sync::SyncStatus {
-                article_id: s.article_id.clone(),
-                key: "read".to_string(),
-                flag: s.read,
-                selected: false,
-            });
-        }
-        if s.starred != prev_starred {
-            out.push(crate::database::sync::SyncStatus {
-                article_id: s.article_id,
-                key: "starred".to_string(),
-                flag: s.starred,
-                selected: false,
-            });
-        }
-    }
-    out
-}
-
 /// Which status column [`status_flag_rows`] changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusFlag {
     Read,
     Starred,
+}
+
+impl StatusFlag {
+    /// The `key` of its rows in the sync queue.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Starred => "starred",
+        }
+    }
 }
 
 /// Status rows that set `flag` to `value` on `ids`, carrying the other flag
@@ -1663,57 +1576,10 @@ mod tests {
         assert!(status_flag_rows(ids(&["starred"]), &cur, StatusFlag::Starred, true).is_empty());
     }
 
-    fn status(id: &str, read: bool, starred: bool) -> ArticleStatus {
-        ArticleStatus {
-            article_id: id.to_string(),
-            read,
-            starred,
-            date_arrived: chrono::Utc::now(),
-        }
-    }
-
     fn previous(pairs: &[(&str, bool, bool)]) -> std::collections::HashMap<String, (bool, bool)> {
         pairs
             .iter()
             .map(|(id, r, s)| (id.to_string(), (*r, *s)))
             .collect()
-    }
-
-    /// The write-half of the sync driver: only fields the user actually
-    /// changed queue as intent. A mark-read that preserves the star must
-    /// NOT queue `starred=false` (it could clobber a star another client
-    /// made after our last sync), and a star toggle must queue the star,
-    /// not the untouched read state.
-    #[test]
-    fn sync_intent_rows_queue_only_changed_fields() {
-        let prev = previous(&[("a", false, false), ("b", true, false), ("c", true, false)]);
-
-        // a: read (unread→read, no star) — one "read" row only.
-        // b: star toggle while already read — one "starred" row only.
-        // c: already read+unstarred, re-marked read — NOTHING queues.
-        let rows = sync_intent_rows(
-            vec![
-                status("a", true, false),
-                status("b", true, true),
-                status("c", true, false),
-            ],
-            &prev,
-        );
-        assert_eq!(rows.len(), 2, "only changed fields queue: {rows:?}");
-        assert_eq!(rows[0].key, "read");
-        assert!(rows[0].flag);
-        assert_eq!(rows[1].key, "starred");
-        assert!(rows[1].flag);
-
-        // A missing previous row counts as (false, false): marking a
-        // never-touched article read queues read=true, starred untouched.
-        let rows = sync_intent_rows(vec![status("new", true, false)], &previous(&[]));
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].key, "read");
-
-        // Un-reading (Shift+M) queues read=false so the server follows.
-        let rows = sync_intent_rows(vec![status("c", false, false)], &prev);
-        assert_eq!(rows.len(), 1);
-        assert!(!rows[0].flag);
     }
 }

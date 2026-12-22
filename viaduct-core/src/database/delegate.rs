@@ -520,7 +520,7 @@ impl ReaderAPIAccountDelegate {
         }
 
         // 2. Send Article Status (Local -> Remote)
-        let sync_statuses = account.select_sync_statuses_for_processing(None).await?;
+        let sync_statuses = account.select_sync_statuses_for_processing().await?;
         if !sync_statuses.is_empty() {
             let mut read_ids = Vec::new();
             let mut unread_ids = Vec::new();
@@ -650,7 +650,7 @@ impl ReaderAPIAccountDelegate {
                 .into_iter()
                 .collect();
 
-            let pending_statuses = account.select_sync_statuses_for_processing(None).await?;
+            let pending_statuses = account.select_sync_statuses_for_processing().await?;
             let mut pending_read_ids = std::collections::HashSet::new();
             let mut pending_starred_ids = std::collections::HashSet::new();
             for s in &pending_statuses {
@@ -751,7 +751,6 @@ impl ReaderAPIAccountDelegate {
                             .and_then(|a| a.first())
                             .and_then(|a| a.url.clone());
 
-                        let content = entry.summary.content.clone();
                         let authors = entry
                             .author
                             .clone()
@@ -769,11 +768,11 @@ impl ReaderAPIAccountDelegate {
                             article_id,
                             feed_id: stream_id,
                             title: entry.title,
-                            content_html: content.clone(),
+                            content_html: entry.summary.content,
                             content_text: None,
                             url: None,
                             external_url,
-                            summary: content,
+                            summary: None,
                             image_url: None,
                             date_published,
                             date_modified: None,
@@ -1275,7 +1274,7 @@ impl MinifluxAccountDelegate {
         // fallback toggles, so two sends would undo each other.
         let _guard = self.sending_lock.lock().await;
 
-        let sync_statuses = account.select_sync_statuses_for_processing(None).await?;
+        let sync_statuses = account.select_sync_statuses_for_processing().await?;
         if sync_statuses.is_empty() {
             return Ok(0);
         }

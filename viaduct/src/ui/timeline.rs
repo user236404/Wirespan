@@ -24,7 +24,7 @@ pub mod imp {
     #[derive(Default, glib::Properties)]
     #[properties(wrapper_type = super::ArticleNode)]
     pub struct ArticleNode {
-        pub article: RefCell<Option<Article>>,
+        pub article: RefCell<Option<Rc<Article>>>,
         /// Optional FTS5 snippet for search-result rows. When set, the timeline
         /// row renders this in the preview area instead of the article summary.
         pub snippet: RefCell<Option<String>>,
@@ -50,18 +50,19 @@ pub mod imp {
 impl ArticleNode {
     pub fn new(article: Article) -> Self {
         let node: Self = glib::Object::builder().build();
-        node.imp().article.replace(Some(article));
+        node.imp().article.replace(Some(Rc::new(article)));
         node
     }
 
     pub fn with_snippet(article: Article, snippet: String) -> Self {
-        let node: Self = glib::Object::builder().build();
-        node.imp().article.replace(Some(article));
+        let node = Self::new(article);
         node.imp().snippet.replace(Some(snippet));
         node
     }
 
-    pub fn article(&self) -> Option<Article> {
+    /// Shared, not copied: an article carries its whole text, and the
+    /// timeline is walked row by row to find or mark one.
+    pub fn article(&self) -> Option<Rc<Article>> {
         self.imp().article.borrow().clone()
     }
 

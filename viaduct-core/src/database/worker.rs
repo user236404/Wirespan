@@ -146,27 +146,20 @@ pub(crate) fn spawn_db_worker(kind: AccountKind, mut rx: mpsc::Receiver<DbOp>) -
 fn articles_op_label(op: &crate::database::articles::ArticlesDbOp) -> &'static str {
     use crate::database::articles::ArticlesDbOp::*;
     match op {
-        BatchInsert(..) => "BatchInsert",
         UpsertSyncedArticles { .. } => "UpsertSyncedArticles",
         DeleteStatuses(..) => "DeleteStatuses",
         DeleteNonDecimalArticles(..) => "DeleteNonDecimalArticles",
-        FetchByFeeds(..) => "FetchByFeeds",
-        FetchByFeedFiltered(..) => "FetchByFeedFiltered",
-        FetchByFeedsFiltered(..) => "FetchByFeedsFiltered",
         UpsertStatuses(..) => "UpsertStatuses",
-        FetchByFeed(..) => "FetchByFeed",
+        Fetch { .. } => "Fetch",
+        FetchUnreadIds { .. } => "FetchUnreadIds",
+        CountUnread(..) => "CountUnread",
+        FillMissingText { .. } => "FillMissingText",
         FetchByArticleId(..) => "FetchByArticleId",
-        FetchUnread(..) => "FetchUnread",
-        FetchStarred(..) => "FetchStarred",
         FetchUnreadArticleIds(..) => "FetchUnreadArticleIds",
         FetchStarredArticleIds(..) => "FetchStarredArticleIds",
         UpdateStatusesRead(..) => "UpdateStatusesRead",
         UpdateStatusesStarred(..) => "UpdateStatusesStarred",
         FetchMissingArticleIds(..) => "FetchMissingArticleIds",
-        FetchToday(..) => "FetchToday",
-        FetchSmartFeed(..) => "FetchSmartFeed",
-        CountSmartFeedUnread(..) => "CountSmartFeedUnread",
-        Search(..) => "Search",
         SearchWithSnippets(..) => "SearchWithSnippets",
         FetchStatusesByIds(..) => "FetchStatusesByIds",
         UnreadCountsByFeed(..) => "UnreadCountsByFeed",
@@ -176,7 +169,6 @@ fn articles_op_label(op: &crate::database::articles::ArticlesDbOp) -> &'static s
         UpdateFeed { .. } => "UpdateFeed",
         DeleteArticlesNotInFeeds(..) => "DeleteArticlesNotInFeeds",
         DeleteOldStatuses { .. } => "DeleteOldStatuses",
-        DeleteOrphanedAuthors(..) => "DeleteOrphanedAuthors",
         Vacuum(..) => "Vacuum",
         Checkpoint(..) => "Checkpoint",
         LastVacuumDate(..) => "LastVacuumDate",
@@ -273,6 +265,7 @@ fn open_read_only(path: &Path) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_URI,
     )?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    crate::database::articles::register_functions(&conn)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     Ok(conn)
 }

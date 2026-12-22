@@ -11,7 +11,7 @@ authors = ["Brandon LaRocque"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
-rusqlite = { version = "0.32", features = ["bundled", "time", "url"] }
+rusqlite = { version = "0.32", features = ["bundled", "collation", "functions"] }
 # default-features off: reqwest's default `default-tls` pulls in native-tls,
 # i.e. OpenSSL, even though every client uses rustls. `charset` and `http2`
 # are the remaining defaults, kept.

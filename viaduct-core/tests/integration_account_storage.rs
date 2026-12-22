@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use viaduct_core::database::accounts::Account;
+use viaduct_core::database::articles::ArticleSource;
 use viaduct_core::database::delegate::{
     AccountDelegate, LocalAccountDelegate, MinifluxAccountDelegate,
 };
@@ -69,7 +70,12 @@ async fn subscribe(account: &Account, id: &str, url: &str) {
 
 async fn article_ids(account: &Account, feed_id: &str) -> Vec<String> {
     account
-        .fetch_articles_by_feed(feed_id.into(), Default::default(), 0)
+        .fetch_articles(
+            ArticleSource::Feed(feed_id.into()),
+            Default::default(),
+            0,
+            true,
+        )
         .await
         .unwrap()
         .into_iter()

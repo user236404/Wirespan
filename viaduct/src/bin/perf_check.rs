@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use viaduct::database::accounts::Account;
-use viaduct::database::articles::{SortOrder, TIMELINE_FETCH_LIMIT};
+use viaduct::database::articles::{ArticleSource, SortOrder, TIMELINE_FETCH_LIMIT};
 use viaduct::database::delegate::LocalAccountDelegate;
 use viaduct::models::{Article, ArticleStatus, Author, ParsedItem};
 
@@ -435,7 +435,12 @@ async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let (ms, arts) = time(runs, |_| {
-        account.fetch_articles_by_feed(one.clone(), sort, TIMELINE_FETCH_LIMIT)
+        account.fetch_articles(
+            ArticleSource::Feed(one.clone()),
+            sort,
+            TIMELINE_FETCH_LIMIT,
+            true,
+        )
     })
     .await;
     let arts = arts?;
@@ -447,7 +452,12 @@ async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let (ms, arts) = time(runs, |_| {
-        account.fetch_articles_by_feed_filtered(one.clone(), sort, TIMELINE_FETCH_LIMIT, false)
+        account.fetch_articles(
+            ArticleSource::Feed(one.clone()),
+            sort,
+            TIMELINE_FETCH_LIMIT,
+            false,
+        )
     })
     .await;
     r.add(
@@ -458,7 +468,12 @@ async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
     let folder: Vec<String> = (0..FEEDS_PER_FOLDER.min(feeds)).map(feed_id).collect();
     let (ms, arts) = time(runs, |_| {
-        account.fetch_articles_by_feeds(folder.clone(), sort, TIMELINE_FETCH_LIMIT)
+        account.fetch_articles(
+            ArticleSource::Feeds(folder.clone()),
+            sort,
+            TIMELINE_FETCH_LIMIT,
+            true,
+        )
     })
     .await;
     let arts = arts?;
@@ -470,7 +485,12 @@ async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let (ms, arts) = time(runs, |_| {
-        account.fetch_articles_by_feeds_filtered(folder.clone(), sort, TIMELINE_FETCH_LIMIT, false)
+        account.fetch_articles(
+            ArticleSource::Feeds(folder.clone()),
+            sort,
+            TIMELINE_FETCH_LIMIT,
+            false,
+        )
     })
     .await;
     r.add(
@@ -480,7 +500,7 @@ async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let (ms, arts) = time(runs, |_| {
-        account.fetch_unread_articles(sort, TIMELINE_FETCH_LIMIT)
+        account.fetch_articles(ArticleSource::Unread, sort, TIMELINE_FETCH_LIMIT, true)
     })
     .await;
     let arts = arts?;
@@ -492,22 +512,23 @@ async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let (ms, arts) = time(runs, |_| {
-        account.fetch_today_articles(sort, TIMELINE_FETCH_LIMIT)
+        account.fetch_articles(ArticleSource::Today, sort, TIMELINE_FETCH_LIMIT, true)
     })
     .await;
     r.add("open Today", ms, format!("{} rows", arts?.len()));
 
     let (ms, arts) = time(runs, |_| {
-        account.fetch_starred_articles(sort, TIMELINE_FETCH_LIMIT)
+        account.fetch_articles(ArticleSource::Starred, sort, TIMELINE_FETCH_LIMIT, true)
     })
     .await;
     r.add("open Starred", ms, format!("{} rows", arts?.len()));
 
     let (ms, arts) = time(runs, |_| {
-        account.fetch_articles_by_feeds(
-            folder.clone(),
+        account.fetch_articles(
+            ArticleSource::Feeds(folder.clone()),
             SortOrder::TitleAscending,
             TIMELINE_FETCH_LIMIT,
+            true,
         )
     })
     .await;

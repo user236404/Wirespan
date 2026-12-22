@@ -693,9 +693,7 @@ impl Toolbar {
             .and_then(|node| node.represented_object())
             .and_then(|obj| obj.downcast_ref::<SidebarItem>().cloned());
         let name = match &item {
-            Some(SidebarItem::Feed(feed)) => {
-                Some(crate::ui::sidebar_view::display_name_for_feed(feed))
-            }
+            Some(SidebarItem::Feed(feed)) => Some(feed.display_name()),
             Some(SidebarItem::Folder(folder)) => Some(folder.name.clone()),
             Some(SidebarItem::SmartFeed(name)) => Some(name.clone()),
             Some(SidebarItem::CustomSmartFeed(feed)) => Some(feed.name.clone()),

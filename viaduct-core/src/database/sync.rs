@@ -17,7 +17,7 @@ pub struct SyncStatus {
 
 pub enum SyncDbOp {
     InsertStatuses(Vec<SyncStatus>, oneshot::Sender<Result<()>>),
-    SelectForProcessing(Option<usize>, oneshot::Sender<Result<Vec<SyncStatus>>>),
+    SelectForProcessing(oneshot::Sender<Result<Vec<SyncStatus>>>),
     /// (articleID, key) pairs. Key-scoped (NNW `e5171cbb0`): landing an
     /// article's read batch must not delete its queued starred row.
     DeleteSelectedForProcessing(Vec<(String, String)>, oneshot::Sender<Result<()>>),
@@ -76,7 +76,7 @@ pub fn handle_op(conn: &mut Connection, op: SyncDbOp) {
             })().map_err(Into::into);
             let _ = reply.send(res);
         }
-        SyncDbOp::SelectForProcessing(limit, reply) => {
+        SyncDbOp::SelectForProcessing(reply) => {
             let res = (|| -> rusqlite::Result<Vec<SyncStatus>> {
                 let tx = conn.transaction()?;
                 // Port of NNW SyncStatusTable.selectForProcessing: mark EVERY
@@ -87,17 +87,9 @@ pub fn handle_op(conn: &mut Connection, op: SyncDbOp) {
                 tx.execute("UPDATE syncStatus SET selected = 1", [])?;
                 let mut results = Vec::new();
                 {
-                    let query = if limit.is_some() {
-                        "SELECT articleID, key, flag, selected FROM syncStatus WHERE selected = 1 LIMIT ?"
-                    } else {
-                        "SELECT articleID, key, flag, selected FROM syncStatus WHERE selected = 1"
-                    };
-                    let mut stmt = tx.prepare(query)?;
-                    let mut rows = if let Some(l) = limit {
-                        stmt.query(rusqlite::params![l])?
-                    } else {
-                        stmt.query([])?
-                    };
+                    let mut stmt =
+                        tx.prepare("SELECT articleID, key, flag, selected FROM syncStatus")?;
+                    let mut rows = stmt.query([])?;
 
                     while let Some(row) = rows.next()? {
                         results.push(SyncStatus {
@@ -111,7 +103,8 @@ pub fn handle_op(conn: &mut Connection, op: SyncDbOp) {
                 tx.commit()?;
 
                 Ok(results)
-            })().map_err(Into::into);
+            })()
+            .map_err(Into::into);
             let _ = reply.send(res);
         }
         SyncDbOp::DeleteSelectedForProcessing(pairs, reply) => {
@@ -209,7 +202,7 @@ mod tests {
         rx.try_recv().unwrap().unwrap();
 
         let (tx, mut rx) = oneshot::channel();
-        handle_op(&mut conn, SyncDbOp::SelectForProcessing(None, tx));
+        handle_op(&mut conn, SyncDbOp::SelectForProcessing(tx));
         let selected = rx.try_recv().unwrap().unwrap();
         assert_eq!(selected.len(), 3);
 
@@ -227,7 +220,7 @@ mod tests {
         rx.try_recv().unwrap().unwrap();
 
         let (tx, mut rx) = oneshot::channel();
-        handle_op(&mut conn, SyncDbOp::SelectForProcessing(None, tx));
+        handle_op(&mut conn, SyncDbOp::SelectForProcessing(tx));
         let queued = rx.try_recv().unwrap().unwrap();
         let mut keys: Vec<(&str, &str)> = queued
             .iter()

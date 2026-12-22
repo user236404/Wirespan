@@ -346,7 +346,7 @@ impl AccountRefresher {
                         at: Utc::now(),
                         feed_id: feed.id.clone(),
                         feed_url: feed.url.clone(),
-                        feed_name: feed.edited_name.clone(),
+                        feed_name: Some(feed.display_name()),
                         kind: crate::network::activity::ActivityKind::Skipped(reason),
                     });
                 }
@@ -694,7 +694,7 @@ async fn refresh_one_feed(
                 at: Utc::now(),
                 feed_id: feed.id.clone(),
                 feed_url: feed.url.clone(),
-                feed_name: feed.edited_name.clone(),
+                feed_name: Some(feed.display_name()),
                 kind,
             });
         }

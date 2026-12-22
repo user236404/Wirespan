@@ -359,7 +359,7 @@ impl TimelineView {
             let Some(article) = node.article() else {
                 continue;
             };
-            ids.push(article.article_id);
+            ids.push(article.article_id.clone());
             nodes.push(node.clone());
         }
         if ids.is_empty() {

@@ -393,7 +393,7 @@ fn selection_groups(window: &ViaductWindow) -> Vec<gio::Menu> {
     };
     match selected {
         SidebarItem::Feed(feed) => {
-            let name = crate::ui::sidebar_view::display_name_for_feed(&feed);
+            let name = feed.display_name();
             block = under(&name, super::context_menu::feed(&feed, unread));
             window.show_clicked_feed_settings(&feed);
             *sidebar.imp().right_clicked_feed.borrow_mut() = Some(feed);
@@ -733,7 +733,8 @@ fn install_link(
                 .selected_item()
                 .and_downcast::<ArticleNode>()
                 .and_then(|node| node.article());
-            *state.selected.borrow_mut() = article.and_then(|a| a.external_url.or(a.url));
+            *state.selected.borrow_mut() =
+                article.and_then(|a| a.preferred_link().map(str::to_string));
             state.show(&label);
         });
     }

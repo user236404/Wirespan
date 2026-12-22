@@ -687,17 +687,13 @@ pub fn setup_sidebar_list_view(
                         icon_stack.set_visible_child_name("icon");
                     }
                     SidebarItem::Feed(feed) => {
-                        let name = feed
-                            .edited_name
-                            .as_deref()
-                            .or(feed.name.as_deref())
-                            .unwrap_or("Unnamed Feed");
-                        label.set_text(name);
-                        label.set_tooltip_text(Some(name));
+                        let name = feed.display_name();
+                        label.set_text(&name);
+                        label.set_tooltip_text(Some(&name));
                         // ViaductAvatar hashes a stable colour from the text
                         // (network::color_for = NNW ColorHash) and shows
                         // initials until a favicon arrives.
-                        avatar.set_text(name);
+                        avatar.set_text(&name);
                         // Stamp the unique feed id for the favicon stale-row
                         // guard; the display name collides for same-named feeds.
                         avatar.set_widget_name(&feed.id);
