@@ -101,4 +101,6 @@ jobs:
           # test program aborts without it. The tests only load pages of
           # their own.
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
-        run: xvfb-run -a cargo test --workspace
+        # GTK keeps a window within its screen, and Fedora's xvfb-run makes one
+        # of 640 x 480, narrower than the windows in the tests.
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --workspace

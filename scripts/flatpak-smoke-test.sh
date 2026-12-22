@@ -49,9 +49,13 @@ xdotool mousemove $((X + 120)) $((Y + 88)) click 1; sleep 3
 import -window root "$OUT/2-feed.png"
 xdotool mousemove $((X + 420)) $((Y + 90)) click 1; sleep 6
 import -window root "$OUT/3-article.png"
-# How bright the lower half of the article pane is, 0 to 1.
-convert "$OUT/3-article.png" -crop $((WIDTH / 3))x$((HEIGHT / 3))+$((X + WIDTH * 3 / 5))+$((Y + HEIGHT / 2)) \
-  +repage -colorspace Gray -format '%[fx:mean]' info: > "$OUT/brightness.txt"
+# The article pane on its own: its words, and how bright its empty lower
+# half is, 0 to 1.
+convert "$OUT/3-article.png" -crop $((WIDTH * 48 / 100))x$((HEIGHT * 85 / 100))+$((X + WIDTH * 52 / 100))+$((Y + HEIGHT / 10)) \
+  +repage "$OUT/4-pane.png"
+convert "$OUT/4-pane.png" -colorspace Gray -negate -resize 250% png:- | tesseract - - > "$OUT/words.txt" 2>/dev/null
+convert "$OUT/4-pane.png" -gravity South -crop 90%x45%+0+0 +repage \
+  -colorspace Gray -format '%[fx:mean]' info: > "$OUT/brightness.txt"
 SESSION
 export APP_ID OUT
 xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- bash "$OUT/session.sh"
@@ -60,6 +64,8 @@ echo "--- log"; tail -40 "$OUT/app.log"
 echo "--- requests"; cat "$OUT/requests.log"
 grep -q "GET /feed.xml" "$OUT/requests.log" || { echo "the feed was never fetched"; exit 1; }
 ! grep -i "panicked" "$OUT/app.log" || exit 1
+echo "--- on screen"; grep . "$OUT/words.txt"
+grep -q "read the news" "$OUT/words.txt" || { echo "the article isn't on screen"; exit 1; }
 echo "article brightness: $(cat "$OUT/brightness.txt")"
 awk '{ exit !($1 < 0.35) }' "$OUT/brightness.txt" || { echo "the article is light in dark mode"; exit 1; }
 echo "ok"
