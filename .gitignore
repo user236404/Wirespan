@@ -35,5 +35,6 @@ debug-memory.log
 .flatpak-builder/
 
 # What scripts/package-native.sh and scripts/smoke-test.sh make.
-/Wirespan-*.tar.gz
+/Wirespan-*.rpm
+/Wirespan-*.deb
 /smoke-test/

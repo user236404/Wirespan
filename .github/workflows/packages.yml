@@ -4,9 +4,10 @@ name: Packages
 # it, and keeps it as a download of the run.
 #
 #   Wirespan-<arch>.flatpak   on every change
-#   Wirespan-<arch>.tar.gz    on a tag or when started by hand
+#   Wirespan-<arch>.rpm       on a tag or when started by hand
+#   Wirespan-<arch>.deb       the same
 #
-# A tag `v1.2.3` also attaches all four to a draft release.
+# A tag `v1.2.3` also attaches all six to a draft release.
 
 on:
   push:
@@ -108,7 +109,7 @@ jobs:
           if-no-files-found: error
 
   native:
-    name: regular (${{ matrix.arch }})
+    name: rpm + deb (${{ matrix.arch }})
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
@@ -120,7 +121,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    # The oldest system the download is meant for: a program needs the glibc
+    # The oldest system the packages are meant for: a program needs the glibc
     # it was built with, or a newer one. Amazon's copy of the Docker Hub
     # image, because the Hub limits how often GitHub's runners may ask.
     container: public.ecr.aws/docker/library/debian:trixie
@@ -129,7 +130,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates curl git meson \
+            build-essential ca-certificates curl git meson rpm \
             libgtk-4-dev libwebkitgtk-6.0-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -139,18 +140,23 @@ jobs:
         run: scripts/package-native.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Wirespan-${{ matrix.arch }}.tar.gz
-          path: Wirespan-${{ matrix.arch }}.tar.gz
+          name: Wirespan-${{ matrix.arch }}.rpm
+          path: Wirespan-${{ matrix.arch }}.rpm
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Wirespan-${{ matrix.arch }}.deb
+          path: Wirespan-${{ matrix.arch }}.deb
           if-no-files-found: error
 
   native-test:
-    name: regular on ${{ matrix.system }} (${{ matrix.arch }})
+    name: ${{ matrix.kind }} on ${{ matrix.system }} (${{ matrix.arch }})
     needs: native
     strategy:
       fail-fast: false
       matrix:
         arch: [x86_64, aarch64]
-        system: [Fedora 45, Ubuntu 26.04]
+        system: [Fedora 45, Fedora 44, Ubuntu 26.04, Debian 13]
         include:
           - arch: x86_64
             runner: ubuntu-24.04
@@ -158,36 +164,45 @@ jobs:
             runner: ubuntu-24.04-arm
           - system: Fedora 45
             image: registry.fedoraproject.org/fedora:45
+            kind: rpm
+          - system: Fedora 44
+            image: registry.fedoraproject.org/fedora:44
+            kind: rpm
           - system: Ubuntu 26.04
             image: public.ecr.aws/docker/library/ubuntu:26.04
+            kind: deb
+          - system: Debian 13
+            image: public.ecr.aws/docker/library/debian:trixie
+            kind: deb
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     container: ${{ matrix.image }}
     env:
+      PACKAGE: Wirespan-${{ matrix.arch }}.${{ matrix.kind }}
       # WebKit can't make its own sandbox inside a container.
       WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
     steps:
-      # First what install.sh and the README ask a reader to install, and
-      # nothing else that the program could be missing there.
-      - name: Install what it needs
-        run: |
-          if command -v dnf; then
-            dnf install -y --disablerepo=fedora-cisco-openh264 gtk4 webkitgtk6.0
-          else
-            apt-get update
-            apt-get install -y libgtk-4-1 libwebkitgtk-6.0-4
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: Wirespan-${{ matrix.arch }}.tar.gz
+          name: ${{ env.PACKAGE }}
+      # Before anything else is installed, so that the package has to bring in
+      # all it needs. The Fedora repository that is left out is the one whose
+      # server GitHub's runners can't reach.
       - name: Install it, as a reader would
         run: |
-          tar -xzf Wirespan-${{ matrix.arch }}.tar.gz
-          ./wirespan-*/install.sh
+          if [ "${{ matrix.kind }}" = rpm ]; then
+            dnf install -y --disablerepo=fedora-cisco-openh264 "./$PACKAGE"
+            rpm -ql wirespan > installed.txt
+          else
+            apt-get update
+            apt-get install -y "./$PACKAGE"
+            dpkg -L wirespan > installed.txt
+          fi
+          test -x /usr/bin/wirespan
       - name: Install the test tools
         run: |
-          if command -v dnf; then
+          if [ "${{ matrix.kind }}" = rpm ]; then
             dnf install -y --disablerepo=fedora-cisco-openh264 ImageMagick \
               dbus-daemon python3 tesseract xdotool xorg-x11-server-Xvfb xorg-x11-xauth
           else
@@ -198,10 +213,14 @@ jobs:
         run: scripts/smoke-test.sh native
       - name: Remove it again
         run: |
-          ./wirespan-*/install.sh --remove
-          for file in $(cd wirespan-*/ && find bin share -type f); do
-            test ! -e "$HOME/.local/$file" || { echo "still there: $file"; exit 1; }
-          done
+          if [ "${{ matrix.kind }}" = rpm ]; then
+            dnf remove -y wirespan
+          else
+            apt-get remove -y wirespan
+          fi
+          while read -r file; do
+            [ -d "$file" ] || [ ! -e "$file" ] || { echo "still there: $file"; exit 1; }
+          done < installed.txt
           test -s "$HOME/.local/share/wirespan/local.opml"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -231,4 +250,5 @@ jobs:
           gh release create "$TAG" --draft --verify-tag \
             --title "Wirespan ${TAG#v}" --notes-file notes.md \
             Wirespan-x86_64.flatpak Wirespan-aarch64.flatpak \
-            Wirespan-x86_64.tar.gz Wirespan-aarch64.tar.gz
+            Wirespan-x86_64.rpm Wirespan-aarch64.rpm \
+            Wirespan-x86_64.deb Wirespan-aarch64.deb

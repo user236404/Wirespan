@@ -61,8 +61,10 @@ play in the article are all built in.
 
 ## Install
 
-The Flatpak is the easy way: it works on Fedora, Ubuntu, Debian, Arch and most
-other distributions, and brings everything it needs.
+There is a Flatpak, which works on most distributions and brings everything it
+needs, and there are packages for Fedora, Ubuntu and Debian.
+
+### Flatpak
 
 **1.** Fedora has Flatpak already. On Ubuntu, install it first:
 
@@ -83,36 +85,32 @@ It also shows up in your app menu. The first install downloads the GNOME
 runtime, so give it a few minutes. If the menu doesn’t show it yet, log out and
 back in once.
 
-<details>
-<summary><b>Without Flatpak</b></summary>
+### Fedora, Ubuntu and Debian packages
 
-<br>
+These use GTK and WebKitGTK from your system, and bring them in if they’re
+missing. From the [latest release](../../releases/latest), download the file for
+your system and processor:
 
-The regular download is for Fedora 44, Ubuntu 26.04, Debian 13 or anything
-newer, and uses GTK and WebKitGTK from your system:
+| | Intel and AMD | ARM |
+|---|---|---|
+| Fedora 44 or newer | `Wirespan-x86_64.rpm` | `Wirespan-aarch64.rpm` |
+| Ubuntu 26.04, Debian 13 or newer | `Wirespan-x86_64.deb` | `Wirespan-aarch64.deb` |
 
-```sh
-sudo dnf install gtk4 webkitgtk6.0                    # Fedora
-sudo apt install libgtk-4-1 libwebkitgtk-6.0-4        # Ubuntu, Debian
-```
-
-Get `Wirespan-x86_64.tar.gz` (Intel and AMD) or `Wirespan-aarch64.tar.gz` (ARM)
-from the [latest release](../../releases/latest). Then, in the folder it was
-saved to:
+Then, in the folder it was saved to:
 
 ```sh
-tar -xzf Wirespan-$(uname -m).tar.gz
-./wirespan-*/install.sh
+sudo dnf install ./Wirespan-$(uname -m).rpm      # Fedora
+sudo apt install ./Wirespan-$(uname -m).deb      # Ubuntu, Debian
 ```
 
-That puts it in `~/.local`, for you alone. For everyone on the computer, run
-`sudo ./wirespan-*/install.sh /usr/local`. To take it out again, add `--remove`
-after `install.sh`. Your feeds and settings stay.
+To update, install the newer file the same way. To take it out again, use
+`sudo dnf remove wirespan` or `sudo apt remove wirespan`. Your feeds and
+settings stay.
 
-Have the Flatpak or this one, not both: your app menu shows only one of them,
+Have the Flatpak or a package, not both: your app menu shows only one of them,
 and each keeps its own feeds.
 
-</details>
+### More
 
 <details>
 <summary><b>Build it yourself</b></summary>

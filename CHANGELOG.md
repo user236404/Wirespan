@@ -16,8 +16,8 @@ is in [`docs/viaduct/changelog.md`](docs/viaduct/changelog.md). New since:
   used to ask for a password for a new one before its window opened.
 - **A Flatpak that works.** It has sound for videos, a tray icon, and settings
   that last, and every change is built, installed and started on GitHub.
-- **A regular download too**, for Fedora 44, Ubuntu 26.04, Debian 13 or newer.
-  Like the Flatpak, it comes for Intel and AMD and for ARM.
+- **Packages too**: an RPM for Fedora 44 or newer, and a DEB for Ubuntu 26.04,
+  Debian 13 or newer. Like the Flatpak, they come for Intel and AMD and for ARM.
 - **Clear licenses.** Every font has its license beside it, and the notices of
   NetNewsWire, Viaduct and vir-gtk are the original ones. NewsFax uses Bedstead
   instead of ModeSeven, whose license was unclear, and Phosphor icons replace

@@ -4,7 +4,7 @@
 # dark in dark mode. The pictures and the log land in smoke-test/.
 #
 #   scripts/smoke-test.sh flatpak
-#   scripts/smoke-test.sh native     what install.sh put into ~/.local
+#   scripts/smoke-test.sh native     the .rpm or .deb
 set -euo pipefail
 
 APP_ID=io.github.user236404.Wirespan
@@ -16,7 +16,7 @@ case "${1:-}" in
     DATA="$HOME/.var/app/$APP_ID/data/wirespan"
     ;;
   native)
-    RUN="$HOME/.local/bin/wirespan"
+    RUN=/usr/bin/wirespan
     GSETTINGS=gsettings
     DATA="$HOME/.local/share/wirespan"
     # A container has no dconf service to keep settings.

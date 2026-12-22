@@ -12,10 +12,11 @@ cat <<NOTES
 | | Intel or AMD | ARM |
 |---|---|---|
 | **Flatpak**, for any distribution | \`Wirespan-x86_64.flatpak\` | \`Wirespan-aarch64.flatpak\` |
-| **Regular**, for Fedora 44, Ubuntu 26.04, Debian 13 or newer | \`Wirespan-x86_64.tar.gz\` | \`Wirespan-aarch64.tar.gz\` |
+| **RPM**, for Fedora 44 or newer | \`Wirespan-x86_64.rpm\` | \`Wirespan-aarch64.rpm\` |
+| **DEB**, for Ubuntu 26.04, Debian 13 or newer | \`Wirespan-x86_64.deb\` | \`Wirespan-aarch64.deb\` |
 
 Not sure which processor you have? \`uname -m\` prints the name in the file.
-The [README](https://github.com/user236404/Wirespan/blob/v$1/README.md#install) has the steps for both.
+The [README](https://github.com/user236404/Wirespan/blob/v$1/README.md#install) has the steps for each.
 
 ## What's in it
 NOTES
