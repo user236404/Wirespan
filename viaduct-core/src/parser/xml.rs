@@ -6,10 +6,22 @@ use crate::error::{ParseError, Result};
 use crate::models::{Attachment, Author, ParsedFeed, ParsedItem};
 use crate::parser::date::parse_date_bytes;
 use crate::parser::html_url_resolver::resolving_relative_urls;
+use crate::text::decode_entities;
 use md5::{Digest, Md5};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::str;
+
+/// The text of a text node or attribute, entities decoded. Not quick-xml's
+/// own `unescape`: that fails on a bare `&` (`AT&T`, `?a=1&b=2`), which many
+/// feeds have, and the whole text would be lost.
+fn decoded(raw: &[u8]) -> String {
+    decode_entities(&String::from_utf8_lossy(raw)).into_owned()
+}
+
+fn attribute_value(attribute: &quick_xml::events::attributes::Attribute) -> String {
+    decoded(&attribute.value)
+}
 
 /// Build an `Attachment` from an element's attributes. Requires a non-empty
 /// `url`; reads optional `type`, an integer size under `size_key` (`length`
@@ -29,9 +41,9 @@ fn attachment_from_attrs(e: &quick_xml::events::BytesStart, size_key: &[u8]) -> 
         // bytes used to be taken as is, so an enclosure URL kept `&amp;`
         // and the media server saw a different query parameter.
         if key == b"url" {
-            url = attr.unescape_value().ok().map(|v| v.into_owned());
+            url = Some(attribute_value(&attr));
         } else if key == b"type" {
-            mime_type = attr.unescape_value().ok().map(|v| v.into_owned());
+            mime_type = Some(attribute_value(&attr));
         } else if key == size_key {
             size = str::from_utf8(attr.value.as_ref())
                 .ok()
@@ -429,10 +441,8 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
 
                     if is_rdf {
                         for attr in e.attributes().filter_map(|a| a.ok()) {
-                            if attr.key.as_ref() == b"rdf:about"
-                                && let Ok(val) = attr.unescape_value()
-                            {
-                                let val_str = val.into_owned();
+                            if attr.key.as_ref() == b"rdf:about" {
+                                let val_str = attribute_value(&attr);
                                 current_item_guid = Some(val_str.clone());
                                 current_item_permalink = Some(val_str);
                             }
@@ -506,8 +516,9 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
                     buf.clear();
                     continue;
                 }
-                let Ok(text) = e.unescape() else { continue };
-                pending_text.get_or_insert_with(String::new).push_str(&text);
+                pending_text
+                    .get_or_insert_with(String::new)
+                    .push_str(&decoded(e));
             }
             Ok(Event::CData(ref e)) => {
                 if namespace_element_depth > 0 || in_text_input {
@@ -668,7 +679,7 @@ fn handle_atom_link_attributes(e: &quick_xml::events::BytesStart, ctx: &mut Atom
         match attr.key.as_ref() {
             // Decoded once, like RSS enclosures: `&amp;` in an href is `&`.
             b"href" => {
-                href = attr.unescape_value().ok().map(|v| v.into_owned());
+                href = Some(attribute_value(&attr));
             }
             b"rel" => {
                 if let Ok(val) = str::from_utf8(attr.value.as_ref()) {
@@ -676,7 +687,7 @@ fn handle_atom_link_attributes(e: &quick_xml::events::BytesStart, ctx: &mut Atom
                 }
             }
             b"type" => {
-                mime_type = attr.unescape_value().ok().map(|v| v.into_owned());
+                mime_type = Some(attribute_value(&attr));
             }
             b"length" => {
                 size_in_bytes = str::from_utf8(attr.value.as_ref())
@@ -685,7 +696,7 @@ fn handle_atom_link_attributes(e: &quick_xml::events::BytesStart, ctx: &mut Atom
                     .filter(|n| *n > 0);
             }
             b"title" => {
-                title = attr.unescape_value().ok().map(|v| v.into_owned());
+                title = Some(attribute_value(&attr));
             }
             _ => {}
         }
@@ -925,7 +936,7 @@ fn effective_base_url(
 ) -> Option<url::Url> {
     let xml_base = attrs.attributes().filter_map(|a| a.ok()).find_map(|a| {
         if a.key.as_ref() == b"xml:base" {
-            a.unescape_value().ok().map(|v| v.to_string())
+            Some(attribute_value(&a))
         } else {
             None
         }
@@ -1128,7 +1139,7 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                     // and xhtml take different paths).
                     current_content_type = e.attributes().filter_map(|a| a.ok()).find_map(|a| {
                         if a.key.as_ref() == b"type" {
-                            a.unescape_value().ok().map(|v| v.to_string())
+                            Some(attribute_value(&a))
                         } else {
                             None
                         }
@@ -1226,8 +1237,9 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                     buf.clear();
                     continue;
                 }
-                let Ok(text) = e.unescape() else { continue };
-                pending_text.get_or_insert_with(String::new).push_str(&text);
+                pending_text
+                    .get_or_insert_with(String::new)
+                    .push_str(&decoded(e));
             }
             Ok(Event::CData(ref e)) => {
                 if namespace_element_depth > 0 {
@@ -1986,6 +1998,34 @@ mod tests {
             .or(feed.items[0].summary.as_deref())
             .unwrap_or_default();
         assert!(body.contains("Naïve text"), "{body:?}");
+    }
+
+    /// Many feeds write `&` where XML wants `&amp;`. That used to lose the
+    /// whole title, and any link with a query string.
+    #[test]
+    fn a_bare_ampersand_loses_nothing() {
+        let rss = r#"<rss version="2.0"><channel><title>R&D</title>
+  <item><guid>g1</guid><title>AT&T news & more</title>
+    <link>https://example.com/?a=1&b=2</link>
+    <enclosure url="https://example.com/a.mp3?x=1&y=2" type="audio/mpeg"/></item>
+</channel></rss>"#;
+        let feed = parse_rss(rss.as_bytes(), "https://example.com/feed", false).unwrap();
+        assert_eq!(feed.title.as_deref(), Some("R&D"));
+        let item = &feed.items[0];
+        assert_eq!(item.title.as_deref(), Some("AT&T news & more"));
+        assert_eq!(
+            item.external_url.as_deref(),
+            Some("https://example.com/?a=1&b=2")
+        );
+        assert_eq!(item.attachments[0].url, "https://example.com/a.mp3?x=1&y=2");
+
+        let atom = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>R&D</title>
+  <entry><id>1</id><title>Q&A</title><link href="https://example.com/?a=1&b=2"/></entry>
+</feed>"#;
+        let feed = parse_atom(atom.as_bytes(), "https://example.com/feed").unwrap();
+        let entry = &feed.items[0];
+        assert_eq!(entry.title.as_deref(), Some("Q&A"));
+        assert_eq!(entry.url.as_deref(), Some("https://example.com/?a=1&b=2"));
     }
 
     #[test]

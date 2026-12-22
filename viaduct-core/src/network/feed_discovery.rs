@@ -140,21 +140,27 @@ fn first_feed_link(metadata: &parser::HtmlMetadata, base_url: &str) -> Option<St
         if tag.tag_type != parser::HtmlTagType::Link {
             continue;
         }
-        let rel = tag.attributes.get("rel")?.to_ascii_lowercase();
-        if !rel.split_whitespace().any(|r| r == "alternate") {
-            continue;
-        }
-        let kind = tag.attributes.get("type")?.to_ascii_lowercase();
-        let is_feed = kind == "application/rss+xml"
-            || kind == "application/atom+xml"
-            || kind == "application/feed+json";
-        if !is_feed {
-            continue;
-        }
-        let Some(href) = tag.attributes.get("href") else {
+        // A tag without one of these says nothing about the next tag.
+        let (Some(rel), Some(kind), Some(href)) = (
+            tag.attributes.get("rel"),
+            tag.attributes.get("type"),
+            tag.attributes.get("href"),
+        ) else {
             continue;
         };
-        return base.join(href).ok().map(|u| u.to_string());
+        let is_alternate = rel
+            .split_whitespace()
+            .any(|r| r.eq_ignore_ascii_case("alternate"));
+        let is_feed = matches!(
+            kind.trim().to_ascii_lowercase().as_str(),
+            "application/rss+xml" | "application/atom+xml" | "application/feed+json"
+        );
+        if !is_alternate || !is_feed {
+            continue;
+        }
+        if let Ok(url) = base.join(href) {
+            return Some(url.to_string());
+        }
     }
     None
 }
@@ -228,6 +234,25 @@ mod tests {
             ],
         };
         assert_eq!(first_feed_link(&metadata, "https://example.com/"), None);
+    }
+
+    /// `<link rel="alternate" hreflang="de" href="/de/">`, which sites in
+    /// several languages have, comes without a type.
+    #[test]
+    fn a_link_without_a_type_does_not_end_the_search() {
+        let mut german = link_tag("alternate", "", "/de/");
+        german.attributes.remove("type");
+        let metadata = parser::HtmlMetadata {
+            url_string: "https://example.com/".to_string(),
+            tags: vec![
+                german,
+                link_tag("alternate", "application/rss+xml", "/feed.xml"),
+            ],
+        };
+        assert_eq!(
+            first_feed_link(&metadata, "https://example.com/"),
+            Some("https://example.com/feed.xml".to_string())
+        );
     }
 
     #[test]
