@@ -11,6 +11,7 @@
 use crossbeam_channel as cbc;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
+use std::thread::JoinHandle;
 use tokio::sync::mpsc;
 
 use crate::database::articles::ArticlesDbOp;
@@ -34,10 +35,10 @@ pub(crate) enum DbOp {
 pub(crate) fn spawn_sync_worker(
     kind: AccountKind,
     mut rx: mpsc::Receiver<crate::database::sync::SyncDbOp>,
-) -> Result<()> {
+) -> Result<JoinHandle<()>> {
     let sync_path = sync_db_path(kind)?;
 
-    std::thread::spawn(move || {
+    Ok(std::thread::spawn(move || {
         loop {
             let mut rx_ref = std::panic::AssertUnwindSafe(&mut rx);
             let sync_path_ref = std::panic::AssertUnwindSafe(&sync_path);
@@ -68,9 +69,7 @@ pub(crate) fn spawn_sync_worker(
                 break;
             }
         }
-    });
-
-    Ok(())
+    }))
 }
 
 /// Spawns a dedicated background thread to handle all database operations.
@@ -78,11 +77,14 @@ pub(crate) fn spawn_sync_worker(
 /// This worker manages both the `ArticlesDatabase` and `FeedSettingsDatabase` connections.
 /// It listens for `DbOp` messages on the provided receiver and executes them sequentially,
 /// ensuring thread-safe access to the underlying SQLite files in WAL mode.
-pub(crate) fn spawn_db_worker(kind: AccountKind, mut rx: mpsc::Receiver<DbOp>) -> Result<()> {
+pub(crate) fn spawn_db_worker(
+    kind: AccountKind,
+    mut rx: mpsc::Receiver<DbOp>,
+) -> Result<JoinHandle<()>> {
     let articles_path = articles_db_path(kind)?;
     let settings_path = feed_settings_db_path(kind)?;
 
-    std::thread::spawn(move || {
+    Ok(std::thread::spawn(move || {
         loop {
             let mut rx_ref = std::panic::AssertUnwindSafe(&mut rx);
             let articles_path_ref = std::panic::AssertUnwindSafe(&articles_path);
@@ -136,9 +138,7 @@ pub(crate) fn spawn_db_worker(kind: AccountKind, mut rx: mpsc::Receiver<DbOp>) -
                 break;
             }
         }
-    });
-
-    Ok(())
+    }))
 }
 
 /// Compact label for tracing the article-op variant. Matches the variant
@@ -212,14 +212,15 @@ pub(crate) fn read_channel() -> (cbc::Sender<ArticlesDbOp>, cbc::Receiver<Articl
 pub(crate) fn spawn_read_workers(
     kind: AccountKind,
     read_rx: cbc::Receiver<ArticlesDbOp>,
-) -> Result<()> {
+) -> Result<Vec<JoinHandle<()>>> {
     let articles_path = articles_db_path(kind)?;
 
+    let mut workers = Vec::with_capacity(READ_POOL_SIZE);
     for _ in 0..READ_POOL_SIZE {
         let rx = read_rx.clone();
         let path = articles_path.clone();
 
-        std::thread::spawn(move || {
+        workers.push(std::thread::spawn(move || {
             loop {
                 let rx_ref = std::panic::AssertUnwindSafe(&rx);
                 let path_ref = std::panic::AssertUnwindSafe(&path);
@@ -245,10 +246,10 @@ pub(crate) fn spawn_read_workers(
                     break;
                 }
             }
-        });
+        }));
     }
 
-    Ok(())
+    Ok(workers)
 }
 
 /// Open a read-only connection to an already-initialized SQLite file.

@@ -64,6 +64,8 @@ pub struct Account {
     /// `maintain_storage` compacts the files only when there were some.
     pruned_rows: std::sync::atomic::AtomicUsize,
     delegate: Arc<dyn AccountDelegate>,
+    /// The database threads, for `close` to wait for.
+    workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 /// A remote account's login found in the keyring.
@@ -179,12 +181,12 @@ impl Account {
         blocking(move || crate::database::storage::prepare_account_dir(kind)).await?;
 
         let (db_tx, db_rx) = mpsc::channel(256);
-        spawn_db_worker(kind, db_rx)?;
+        let mut workers = vec![spawn_db_worker(kind, db_rx)?];
         let (sync_tx, sync_rx) = mpsc::channel(256);
-        spawn_sync_worker(kind, sync_rx)?;
+        workers.push(spawn_sync_worker(kind, sync_rx)?);
         let (read_tx, read_rx) = read_channel();
 
-        let account = Self {
+        let mut account = Self {
             db_tx,
             read_tx,
             sync_tx,
@@ -194,6 +196,7 @@ impl Account {
             status_flag_lock: tokio::sync::Mutex::new(()),
             pruned_rows: std::sync::atomic::AtomicUsize::new(0),
             delegate,
+            workers,
         };
         // Best effort: an unreadable subscription list or a failed delete
         // is no reason not to open.
@@ -205,8 +208,25 @@ impl Account {
         }
         // The writer has answered, so the database exists and is in WAL
         // mode: read-only connections can open it now.
-        spawn_read_workers(kind, read_rx)?;
+        account.workers.extend(spawn_read_workers(kind, read_rx)?);
         Ok(account)
+    }
+
+    /// Close the account and wait until its databases are closed too.
+    /// Dropping it only tells the database threads to finish: they close
+    /// the files a moment later, which matters to whoever moves or
+    /// deletes those files next.
+    pub async fn close(mut self) -> Result<()> {
+        let workers = std::mem::take(&mut self.workers);
+        drop(self);
+        blocking(move || {
+            for worker in workers {
+                // The threads catch their own panics.
+                let _ = worker.join();
+            }
+            Ok(())
+        })
+        .await
     }
 
     // --- Sending ops to the workers and waiting for their answers ---
