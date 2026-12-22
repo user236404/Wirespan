@@ -874,7 +874,7 @@ fn spawn_favicon_fetch(
         if avatar.widget_name().as_str() != feed_id.as_str() {
             return;
         }
-        let glib_bytes = glib::Bytes::from(&bytes);
+        let glib_bytes = glib::Bytes::from_owned(bytes);
         match gtk::gdk::Texture::from_bytes(&glib_bytes) {
             Ok(texture) => avatar.set_custom_image(Some(&texture)),
             Err(e) => tracing::debug!(?e, "favicon: texture decode failed"),

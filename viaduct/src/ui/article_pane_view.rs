@@ -1064,7 +1064,6 @@ mod tests {
         pane.bootstrap(Arc::new(ImageCache::new(
             dir.join("favicons"),
             dir.join("images"),
-            dir.join("thumbs"),
         )));
         let renderer = pane.imp().article_renderer.get();
         let draws = || renderer.imp().draws.get();

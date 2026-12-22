@@ -297,8 +297,7 @@ impl TimelineRow {
             return;
         };
 
-        let title =
-            crate::ui::timeline::strip_html_for_preview(article.title.as_deref().unwrap_or(""));
+        let title = crate::ui::timeline::title_text(article.title.as_deref().unwrap_or(""));
         let snippet = node.snippet();
         let summary = snippet
             .as_deref()
@@ -306,10 +305,8 @@ impl TimelineRow {
             .or(article.content_text.as_deref())
             .or(article.content_html.as_deref())
             .unwrap_or("");
-        imp.text.set_texts(
-            &title,
-            &crate::ui::timeline::strip_html_for_preview(summary),
-        );
+        imp.text
+            .set_texts(&title, &crate::ui::timeline::preview_text(summary));
 
         let feed_name = view
             .feed_names

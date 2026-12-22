@@ -2,12 +2,10 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-//! Video thumbnail extraction.
+//! Video detection.
 //!
-//! Detects YouTube / Vimeo URLs in article metadata or HTML body and resolves
-//! them to a thumbnail image URL. The resolved URL flows through `ImageCache`
-//! (`Kind::VideoThumb`) for the same memory + disk caching the favicon and
-//! inline-image paths use.
+//! Finds the YouTube / Vimeo / video-file URL in article metadata or HTML body,
+//! for the video player in the article (`ui::article_video`).
 //!
 //! NetNewsWire's analog (`Modules/Articles/Sources/Articles/.../articleImage`)
 //! stops at the article-image hint embedded in the feed itself; it does NOT
@@ -21,13 +19,11 @@
 //!   2. `article.url` — same but for clients that swap the two fields.
 //!   3. `article.content_html` — first matching `<a href>` or bare URL.
 //!
-//! Vimeo lookups hit the public oEmbed endpoint (`/api/oembed.json`) since the
-//! thumbnail URL is not deterministic from the video ID. YouTube thumbnails
-//! resolve via the deterministic `i.ytimg.com` path.
+//! YouTube thumbnails have a fixed address on `i.ytimg.com`. Vimeo ones don't.
 
 use crate::models::Article;
 
-/// Identified video source. Carries enough state to resolve a thumbnail URL.
+/// Identified video source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoSource {
     YouTube {
@@ -165,29 +161,6 @@ fn is_video_file_url(url: &str) -> bool {
 /// the uploader provided a high-res custom thumbnail.
 pub fn youtube_thumbnail_url(id: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
-}
-
-/// Resolve a thumbnail URL for a `VideoSource`. YouTube returns synchronously;
-/// Vimeo hits the public oEmbed endpoint (no auth required).
-pub async fn thumbnail_url(client: &reqwest::Client, source: &VideoSource) -> Option<String> {
-    match source {
-        VideoSource::YouTube { id } => Some(youtube_thumbnail_url(id)),
-        VideoSource::Vimeo { id } => fetch_vimeo_thumbnail_url(client, id).await,
-        // The feed's own poster or image stands in; nothing to look up.
-        VideoSource::File { .. } => None,
-    }
-}
-
-async fn fetch_vimeo_thumbnail_url(client: &reqwest::Client, id: &str) -> Option<String> {
-    let oembed = format!("https://vimeo.com/api/oembed.json?url=https://vimeo.com/{id}");
-    let resp = client.get(&oembed).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let json: serde_json::Value = resp.json().await.ok()?;
-    json.get("thumbnail_url")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
 }
 
 /// Bytes of HTML body to scan when looking for a video URL.

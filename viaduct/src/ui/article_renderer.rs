@@ -380,47 +380,18 @@ impl ArticleSubstitutions {
 /// macro that we haven't wired.
 pub fn render_with_macros(template: &str, subs: &HashMap<&'static str, String>) -> String {
     let mut out = String::with_capacity(template.len() + 256);
-    let bytes = template.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if i + 2 <= bytes.len() && &bytes[i..i + 2] == b"[[" {
-            // Find matching ]] from i+2
-            let rest = &bytes[i + 2..];
-            if let Some(end_rel) = find_double_bracket_close(rest) {
-                let key_bytes = &rest[..end_rel];
-                if let Ok(key) = std::str::from_utf8(key_bytes)
-                    && let Some(val) = subs.get(key)
-                {
-                    out.push_str(val);
-                    i = i + 2 + end_rel + 2;
-                    continue;
-                }
-                // Unknown key: emit literal `[[key]]` and skip past it.
-                out.push_str("[[");
-                out.push_str(std::str::from_utf8(key_bytes).unwrap_or(""));
-                out.push_str("]]");
-                i = i + 2 + end_rel + 2;
-                continue;
-            }
-            // No closing `]]` — flush the rest verbatim and stop scanning.
-            out.push_str(std::str::from_utf8(&bytes[i..]).unwrap_or(""));
-            break;
-        }
-        out.push(bytes[i] as char);
-        i += 1;
+    let mut rest = template;
+    while let Some(start) = rest.find("[[")
+        && let Some(length) = rest[start + 2..].find("]]")
+    {
+        let key = &rest[start + 2..start + 2 + length];
+        let end = start + 2 + length + 2;
+        out.push_str(&rest[..start]);
+        out.push_str(subs.get(key).map_or(&rest[start..end], String::as_str));
+        rest = &rest[end..];
     }
+    out.push_str(rest);
     out
-}
-
-fn find_double_bracket_close(buf: &[u8]) -> Option<usize> {
-    let mut j = 0;
-    while j + 1 < buf.len() {
-        if &buf[j..j + 2] == b"]]" {
-            return Some(j);
-        }
-        j += 1;
-    }
-    None
 }
 
 /// HTML-escape a string for use in macro substitution values. Used for
@@ -882,18 +853,8 @@ pub fn install_image_uri_scheme(ctx: &webkit6::WebContext, image_cache: Arc<Imag
                 return;
             };
 
-            // Hop to tokio for the cache lookup (memory → disk → network).
-            // Image cache traffic must NOT block the GTK main loop.
-            let (tx, rx) = tokio::sync::oneshot::channel::<Option<Vec<u8>>>();
-            let cache_for_task = cache.clone();
-            let url_for_task = original_url.clone();
-            crate::spawn_on_runtime(async move {
-                let bytes = cache_for_task.image(&url_for_task).await;
-                let _ = tx.send(bytes);
-            });
-
-            match rx.await {
-                Ok(Some(bytes)) => {
+            match cache.image(&original_url).await {
+                Some(bytes) => {
                     // A very large picture goes to WebKit shrunk, so it
                     // scales down smoothly (`image_shrink`).
                     let scale = request
@@ -906,13 +867,12 @@ pub fn install_image_uri_scheme(ctx: &webkit6::WebContext, image_cache: Arc<Imag
                         Some(shrunk) => shrunk,
                         None => {
                             let mime = sniff_image_mime(&bytes);
-                            let (bytes, shrunk) = gio::spawn_blocking(move || {
-                                let shrunk =
-                                    crate::ui::image_shrink::shrink(&bytes, mime, max_side);
-                                (bytes, shrunk)
+                            let to_shrink = bytes.clone();
+                            let shrunk = gio::spawn_blocking(move || {
+                                crate::ui::image_shrink::shrink(&to_shrink, mime, max_side)
                             })
                             .await
-                            .unwrap_or_else(|_| (Vec::new(), None));
+                            .unwrap_or(None);
                             match shrunk {
                                 Some(shrunk) => {
                                     let shrunk = glib::Bytes::from_owned(shrunk);
@@ -928,7 +888,7 @@ pub fn install_image_uri_scheme(ctx: &webkit6::WebContext, image_cache: Arc<Imag
                     let stream = gio::MemoryInputStream::from_bytes(&g_bytes);
                     request.finish(&stream, len, Some(mime));
                 }
-                _ => {
+                None => {
                     tracing::debug!(%original_url, "viaduct-img: cache miss");
                     let mut err =
                         glib::Error::new(gio::IOErrorEnum::NotFound, "image not in viaduct cache");

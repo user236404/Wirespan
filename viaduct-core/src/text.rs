@@ -27,6 +27,8 @@
 //! An unclosed tag never gains a synthesized `>` (NNW issue #4742: a
 //! title like `<16s in UK…` must not grow one).
 
+use std::borrow::Cow;
+
 /// The NNW allowlist: inline, presentation-only tags.
 const ALLOWED_TAGS: &[&str] = &[
     "abbr", "b", "bdi", "bdo", "cite", "code", "del", "dfn", "em", "i", "ins", "kbd", "mark", "q",
@@ -246,6 +248,52 @@ pub fn plain_text_to_html(text: &str) -> String {
     paragraphs.join("\n")
 }
 
+/// Decode HTML character references: every named one HTML5 has, and
+/// numeric ones. One pass, so `&amp;lt;` reads `&lt;`. Anything that isn't
+/// a reference stays as it is.
+pub fn decode_entities(text: &str) -> Cow<'_, str> {
+    /// `CounterClockwiseContourIntegral`, the longest name.
+    const MAX_NAME: usize = 31;
+
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let decoded = rest
+            .bytes()
+            .take(MAX_NAME + 2)
+            .position(|b| b == b';')
+            .and_then(|end| {
+                let name = &rest[1..end];
+                let Some(number) = name.strip_prefix('#') else {
+                    return Some((quick_xml::escape::resolve_html5_entity(name)?.into(), end));
+                };
+                let code = match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16),
+                    None => number.parse(),
+                };
+                Some((char::from_u32(code.ok()?)?.to_string(), end))
+            });
+        let used = match decoded {
+            Some((decoded, end)) => {
+                out.push_str(&decoded);
+                end + 1
+            }
+            None => {
+                out.push('&');
+                1
+            }
+        };
+        rest = &rest[used..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,5 +497,25 @@ mod tests {
             sanitized_title("Curiosité <em>déçue</em>", false),
             "Curiosité déçue"
         );
+    }
+
+    #[test]
+    fn entities_decode_once() {
+        assert_eq!(decode_entities("Tom &amp; Jerry"), "Tom & Jerry");
+        assert_eq!(decode_entities("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+        assert_eq!(decode_entities("&#39;&#x2014;&eacute;&zwj;"), "'—é\u{200d}");
+        assert_eq!(
+            decode_entities("AT&T; &nope; &#xD800; & &"),
+            "AT&T; &nope; &#xD800; & &"
+        );
+    }
+
+    /// The search for the `;` must not cut a multi-byte character in two.
+    #[test]
+    fn a_bare_ampersand_before_other_alphabets_is_fine() {
+        for n in 0..40 {
+            let text = format!("&{}ééé — 日本語", "x".repeat(n));
+            assert_eq!(decode_entities(&text), text);
+        }
     }
 }

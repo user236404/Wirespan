@@ -2,132 +2,52 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-//! Disk cache sweepers (v2.6.5).
+//! Cleans up the disk cache (v2.6.5), which `ImageCache` only adds to.
 //!
-//! The `ImageCache` happily writes favicon / image / video-thumbnail
-//! bytes to `$XDG_CACHE_HOME/viaduct/{favicons,images,video-thumbs}/`
-//! but never deletes anything. After a year of normal use the favicon
-//! dir is full of icons for feeds the user unsubscribed from long ago,
-//! the image dir holds inline-`<img>` payloads for articles that
-//! retention pruned out, and video-thumbs/ keeps thumbs for now-deleted
-//! articles. Two sweep strategies, picked per cache kind:
+//! * **Favicons** (`sweep_targeted`): the caller passes the file names of the
+//!   icons its feeds use; the others go.
+//! * **Images** (`sweep_by_age`): knowing which ones articles still show would
+//!   mean parsing every article, so the ones not used for some weeks go
+//!   (`ImageCache` renews a file's modification time when it is used; access
+//!   times are unreliable under `noatime` / `relatime`).
 //!
-//! * **Targeted (favicons)** — caller passes the live set of URLs
-//!   currently referenced by `feed_settings`. We hash to the same
-//!   md5-hex filename that `cache::cache_filename` produces, walk the
-//!   dir, and delete files whose name isn't in the set. Exact, fast,
-//!   no false positives.
-//!
-//! * **Age-based (images, video-thumbs)** — there's no clean "live
-//!   set" for either: it would mean parsing every article's HTML for
-//!   `<img>` URLs (images) or running `detect_video` over every
-//!   article body (video-thumbs). Instead we rely on the fact that
-//!   article retention is bounded (`retention_days`, default 30): any
-//!   cached file whose mtime is older than the retention window is
-//!   for an article that's been pruned out, so it's by definition a
-//!   ghost. Caller picks the threshold.
-//!
-//! Both sweeps are best-effort: per-file failures log and continue.
-//! Caller logs a single summary line after the chain.
+//! Best effort: a file that can't be deleted is logged and skipped. All of
+//! these return the number of files deleted, and block on the disk.
 
 use std::collections::HashSet;
+use std::fs::DirEntry;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 use tracing::warn;
 
-/// Walk `dir` and delete any file whose filename isn't in
-/// `live_filenames`. Returns the number of files deleted. Used for the
-/// favicon sweep where we know the exact set of live md5-hex names from
-/// the `feed_settings` table.
+/// Delete the files in `dir` whose name isn't in `live_filenames`.
 pub fn sweep_targeted(dir: &Path, live_filenames: &HashSet<String>) -> usize {
-    if !dir.exists() {
-        return 0;
-    }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            warn!(?dir, ?e, "cache sweep: read_dir failed");
-            return 0;
-        }
-    };
-    let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        // Skip any subdirectories. The cache layout is intentionally
-        // flat (`<dir>/<md5>`); a nested directory is either user-
-        // created clutter or a broken filesystem state, and either way
-        // not our problem.
-        if entry.file_type().map(|t| !t.is_file()).unwrap_or(true) {
-            continue;
-        }
-        if live_filenames.contains(name) {
-            continue;
-        }
-        if let Err(e) = std::fs::remove_file(&path) {
-            warn!(?path, ?e, "cache sweep: remove_file failed");
-            continue;
-        }
-        removed += 1;
-    }
-    removed
+    remove_files(dir, |file| {
+        file.file_name()
+            .to_str()
+            .is_some_and(|name| !live_filenames.contains(name))
+    })
 }
 
-/// Walk `dir` and delete any file whose mtime is older than
-/// `max_age_days`. Returns the number of files deleted. Used for image +
-/// video-thumbnail sweeps where computing a live set would mean parsing
-/// every article body — age-based wins because article retention is
-/// itself age-based, so any cached file that survived past retention is
-/// by definition for a pruned article.
+/// Delete the files in `dir` last modified more than `max_age_days` ago.
 pub fn sweep_by_age(dir: &Path, max_age_days: u64) -> usize {
-    if !dir.exists() {
+    let max_age = Duration::from_secs(max_age_days.saturating_mul(86400));
+    let Some(cutoff) = SystemTime::now().checked_sub(max_age) else {
         return 0;
-    }
-    let cutoff = match SystemTime::now().checked_sub(Duration::from_secs(max_age_days * 86400)) {
-        Some(t) => t,
-        None => return 0, // arithmetic overflow on absurd inputs; bail
     };
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            warn!(?dir, ?e, "cache sweep: read_dir failed");
-            return 0;
-        }
-    };
-    let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().map(|t| !t.is_file()).unwrap_or(true) {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        // mtime gates the decision. atime would be ideal (cache hit
-        // = touched) but most filesystems mount with `noatime` or
-        // `relatime` so reads don't reliably bump it. mtime gets
-        // rewritten on every cache write, which is the operation that
-        // matters for "still in active use".
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        if modified > cutoff {
-            continue;
-        }
-        if let Err(e) = std::fs::remove_file(&path) {
-            warn!(?path, ?e, "cache sweep: remove_file failed");
-            continue;
-        }
-        removed += 1;
-    }
-    removed
+    remove_files(dir, |file| {
+        file.metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|modified| modified <= cutoff)
+    })
 }
 
-/// Hash every URL in `urls` to the same md5-hex filename
-/// `cache::cache_filename` uses, returning the live-set the targeted
-/// sweep expects. Empty / blank URLs are dropped.
+/// Delete every file in `dir`.
+pub fn wipe_dir(dir: &Path) -> usize {
+    remove_files(dir, |_| true)
+}
+
+/// The names of the files `ImageCache` keeps `urls` in.
 pub fn live_filenames_for(urls: &[String]) -> HashSet<String> {
     urls.iter()
         .filter(|u| !u.trim().is_empty())
@@ -135,32 +55,25 @@ pub fn live_filenames_for(urls: &[String]) -> HashSet<String> {
         .collect()
 }
 
-/// Wipe every file in `dir` regardless of age or live-set membership.
-/// Used by the v2.6.5 `win.debug-clear-caches` action. Returns the
-/// number of files deleted; subdirectories are skipped (the cache
-/// layout is flat by design).
-pub fn wipe_dir(dir: &Path) -> usize {
-    if !dir.exists() {
-        return 0;
-    }
+/// Subdirectories are left alone: the cache has none of its own.
+fn remove_files(dir: &Path, unwanted: impl Fn(&DirEntry) -> bool) -> usize {
     let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 0,
         Err(e) => {
-            warn!(?dir, ?e, "cache wipe: read_dir failed");
+            warn!(?dir, ?e, "cache sweep: read_dir failed");
             return 0;
         }
     };
-    let mut removed = 0usize;
+    let mut removed = 0;
     for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().map(|t| !t.is_file()).unwrap_or(true) {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) || !unwanted(&entry) {
             continue;
         }
-        if let Err(e) = std::fs::remove_file(&path) {
-            warn!(?path, ?e, "cache wipe: remove_file failed");
-            continue;
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(e) => warn!(path = ?entry.path(), ?e, "cache sweep: remove_file failed"),
         }
-        removed += 1;
     }
     removed
 }

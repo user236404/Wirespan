@@ -13,7 +13,7 @@ use crate::database::articles::ArticleSource;
 use crate::models::FeedFlags;
 use crate::network::ImageCache;
 use crate::nnw::timeline::TimelineRow;
-use crate::paths::{favicon_cache_dir, image_cache_dir, video_thumb_cache_dir};
+use crate::paths::{favicon_cache_dir, image_cache_dir};
 use crate::ui::article_renderer::escape_html;
 use crate::ui::sidebar::{SidebarItem, selected_sidebar_item};
 use crate::ui::timeline::ArticleNode;
@@ -231,12 +231,10 @@ impl ViaductWindow {
         // window still opens (favicons silently fail).
         let favicons = favicon_cache_dir().unwrap_or_else(|_| std::path::PathBuf::from("/tmp"));
         let images = image_cache_dir().unwrap_or_else(|_| std::path::PathBuf::from("/tmp"));
-        let video_thumbs =
-            video_thumb_cache_dir().unwrap_or_else(|_| std::path::PathBuf::from("/tmp"));
         window
             .imp()
             .image_cache
-            .set(Arc::new(ImageCache::new(favicons, images, video_thumbs)))
+            .set(Arc::new(ImageCache::new(favicons, images)))
             .ok();
         window
             .imp()
@@ -2753,9 +2751,6 @@ impl ViaductWindow {
                     total += wipe_dir(&p);
                 }
                 if let Ok(p) = crate::paths::image_cache_dir() {
-                    total += wipe_dir(&p);
-                }
-                if let Ok(p) = crate::paths::video_thumb_cache_dir() {
                     total += wipe_dir(&p);
                 }
                 total

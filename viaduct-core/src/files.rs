@@ -12,6 +12,16 @@ use std::path::Path;
 /// rename alone doesn't guarantee that). Blocking; call it off the GTK
 /// thread.
 pub fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace(path, contents, true)
+}
+
+/// The same for a file that can be fetched again: it doesn't wait for the
+/// disk, so a power cut can leave it empty.
+pub(crate) fn write_cache_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace(path, contents, false)
+}
+
+fn replace(path: &Path, contents: &[u8], sync: bool) -> std::io::Result<()> {
     let mut temp_name = path
         .file_name()
         .ok_or_else(|| std::io::Error::other("not a file path"))?
@@ -19,15 +29,20 @@ pub fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     temp_name.push(".tmp");
     let temp_path = path.with_file_name(temp_name);
 
-    let mut temp = File::create(&temp_path)?;
-    temp.write_all(contents)?;
-    temp.sync_all()?;
-    drop(temp);
-    if let Err(e) = std::fs::rename(&temp_path, path) {
+    let written = File::create(&temp_path).and_then(|mut temp| {
+        temp.write_all(contents)?;
+        if sync {
+            temp.sync_all()?;
+        }
+        drop(temp);
+        std::fs::rename(&temp_path, path)
+    });
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&temp_path);
         return Err(e);
     }
-    if let Some(dir) = path.parent()
+    if sync
+        && let Some(dir) = path.parent()
         && let Ok(dir) = File::open(dir)
     {
         let _ = dir.sync_all();

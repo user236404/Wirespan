@@ -186,7 +186,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
                     Some(c) => c,
                     None => return,
                 };
-                let client = cache.client().await;
+                let client = cache.client();
 
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let url_for_task = url_input.clone();

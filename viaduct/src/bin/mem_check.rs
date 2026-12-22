@@ -23,7 +23,7 @@
 //!   cumulative leak in the readability extractor (`html5ever` DOM allocs
 //!   plus scoring tree walks are the riskiest path for the 600 MB bar).
 //! - **post-background-cycle** — Phase 17: drops the in-memory image LRUs
-//!   via `ImageCache::clear_memory_now` and reports the RSS delta. The
+//!   via `ImageCache::clear_memory` and reports the RSS delta. The
 //!   full GUI hide-cycle (idling the WebView, compacting the timeline
 //!   `ListStore`) needs interactive QA — this validates the headless
 //!   piece that lives in `viaduct-core`.
@@ -121,7 +121,6 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let cache = ImageCache::new(
         viaduct::paths::favicon_cache_dir()?,
         viaduct::paths::image_cache_dir()?,
-        viaduct::paths::video_thumb_cache_dir()?,
     );
     let mut handles = Vec::with_capacity(FAVICONS_TO_WARM + IMAGES_TO_WARM);
     for i in 0..FAVICONS_TO_WARM {
@@ -195,7 +194,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     // ListStore) needs interactive QA — those are GTK-side widgets we
     // can't construct from a headless bin. This checkpoint validates
     // the one piece of the chain that lives in `viaduct-core`.
-    cache.clear_memory_now().await;
+    cache.clear_memory();
     // Give the allocator a moment to release pages back to the OS.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 

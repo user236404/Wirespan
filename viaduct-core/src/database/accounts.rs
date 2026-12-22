@@ -1024,69 +1024,42 @@ impl Account {
         self.db_info_set(DONE_KEY, "1").await
     }
 
-    /// v2.6.5: walk the three `~/.cache/viaduct/` subdirs and prune
-    /// ghost files. Favicons use the `feed_settings`-derived live set
-    /// (exact, no false positives). Images + video-thumbs use mtime
-    /// against the article retention window — anything older is for
-    /// an article that's been pruned out, so by definition orphan.
-    /// Image threshold is `retention_days × 2` to give a buffer for
-    /// re-bound articles; video-thumbs reuse `retention_days` directly
-    /// (NNW's video-thumbnail TTL is the same).
-    ///
-    /// Returns the total number of files deleted across all three
-    /// dirs. Errors per-file warn and continue; whole-dir errors warn
-    /// and contribute zero to the sum.
+    /// Delete the cached favicons no feed uses, and the cached images not
+    /// used for twice the retention period. Returns how many files went.
     async fn sweep_disk_caches(&self, retention_days: i64) -> usize {
+        // Empty when no settings exist yet (a fresh install) or they can't be
+        // read: then the favicons stay, since any of them may be in use.
         let live_urls = self.collect_favicon_urls().await.unwrap_or_else(|e| {
             tracing::warn!(?e, "collect_favicon_urls failed; skipping favicon sweep");
             Vec::new()
         });
-        let favicon_dir = match crate::paths::favicon_cache_dir() {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(?e, "favicon_cache_dir resolution failed");
-                return 0;
-            }
-        };
-        let image_dir = match crate::paths::image_cache_dir() {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(?e, "image_cache_dir resolution failed");
-                return 0;
-            }
-        };
-        let video_thumb_dir = match crate::paths::video_thumb_cache_dir() {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(?e, "video_thumb_cache_dir resolution failed");
-                return 0;
-            }
-        };
-
-        // I/O happens on a blocking task — std::fs::read_dir +
-        // remove_file are sync, and we don't want to stall the worker.
-        let retention = retention_days.max(1) as u64;
-        tokio::task::spawn_blocking(move || {
+        let max_image_age = retention_days.max(1) as u64 * 2;
+        let swept = crate::spawn_blocking(move || {
             use crate::network::cache_sweep::{live_filenames_for, sweep_by_age, sweep_targeted};
-            let live_set = live_filenames_for(&live_urls);
-            let removed_favicons = if live_set.is_empty() {
-                // Empty live set means no settings exist yet (fresh
-                // install) or we failed to collect. Don't sweep
-                // wholesale — that would nuke favicons we just fetched
-                // for feeds whose settings haven't persisted yet.
+            let mut removed = 0;
+            if !live_urls.is_empty() {
+                removed += sweep_targeted(
+                    &crate::paths::favicon_cache_dir()?,
+                    &live_filenames_for(&live_urls),
+                );
+            }
+            removed += sweep_by_age(&crate::paths::image_cache_dir()?, max_image_age);
+            // Earlier versions kept video thumbnails apart.
+            let _ = std::fs::remove_dir_all(crate::paths::cache_dir()?.join("video-thumbs"));
+            Ok::<_, crate::error::ViaductError>(removed)
+        })
+        .await;
+        match swept {
+            Ok(Ok(removed)) => removed,
+            Ok(Err(e)) => {
+                tracing::warn!(?e, "sweeping the disk caches failed");
                 0
-            } else {
-                sweep_targeted(&favicon_dir, &live_set)
-            };
-            let removed_images = sweep_by_age(&image_dir, retention.saturating_mul(2));
-            let removed_thumbs = sweep_by_age(&video_thumb_dir, retention);
-            removed_favicons + removed_images + removed_thumbs
-        })
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!(?e, "sweep_disk_caches join failed");
-            0
-        })
+            }
+            Err(e) => {
+                tracing::warn!(?e, "sweeping the disk caches failed");
+                0
+            }
+        }
     }
 
     /// VACUUM both SQLite files. The two ops fire serially through the same
