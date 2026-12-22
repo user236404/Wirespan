@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# The notes for a release: which file to take, then its part of CHANGELOG.md.
+#   scripts/release-notes.sh 1.0.0
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+changes=$(awk -v v="$1" '/^## /{on = ($2 == v); next} on' CHANGELOG.md)
+[ -n "${changes//[[:space:]]/}" ] || { echo "CHANGELOG.md has nothing on $1" >&2; exit 1; }
+cat <<NOTES
+## Which file?
+
+| | Intel or AMD | ARM |
+|---|---|---|
+| **Flatpak**, for any distribution | \`Wirespan-x86_64.flatpak\` | \`Wirespan-aarch64.flatpak\` |
+| **Regular**, for Fedora 44, Ubuntu 26.04, Debian 13 or newer | \`Wirespan-x86_64.tar.gz\` | \`Wirespan-aarch64.tar.gz\` |
+
+Not sure which processor you have? \`uname -m\` prints the name in the file.
+The [README](https://github.com/user236404/Wirespan/blob/v$1/README.md#install) has the steps for both.
+
+## What's in it
+NOTES
+# Links in the changelog are relative to the repository.
+sed "s|](docs/|](https://github.com/user236404/Wirespan/blob/v$1/docs/|g" <<< "$changes"

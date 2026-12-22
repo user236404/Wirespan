@@ -1,12 +1,29 @@
 #!/usr/bin/env bash
-# Start the installed Flatpak on a virtual screen with one feed to read, and
+# Start the installed Wirespan on a virtual screen with one feed to read, and
 # check that its window appears, that the feed arrives and that an article is
 # dark in dark mode. The pictures and the log land in smoke-test/.
+#
+#   scripts/smoke-test.sh flatpak
+#   scripts/smoke-test.sh native     what install.sh put into ~/.local
 set -euo pipefail
 
 APP_ID=io.github.user236404.Wirespan
 OUT="$PWD/smoke-test"
-DATA="$HOME/.var/app/$APP_ID/data/wirespan"
+case "${1:-}" in
+  flatpak)
+    RUN="flatpak run --user $APP_ID"
+    GSETTINGS="flatpak run --user --command=gsettings $APP_ID"
+    DATA="$HOME/.var/app/$APP_ID/data/wirespan"
+    ;;
+  native)
+    RUN="$HOME/.local/bin/wirespan"
+    GSETTINGS=gsettings
+    DATA="$HOME/.local/share/wirespan"
+    # A container has no dconf service to keep settings.
+    export GSETTINGS_BACKEND=keyfile
+    ;;
+  *) echo "say flatpak or native" >&2; exit 2 ;;
+esac
 mkdir -p "$OUT/www" "$DATA"
 
 cat > "$OUT/www/feed.xml" <<XML
@@ -24,15 +41,17 @@ cat > "$DATA/local.opml" <<XML
 XML
 python3 -m http.server 8099 --bind 127.0.0.1 --directory "$OUT/www" > "$OUT/requests.log" 2>&1 &
 SERVER=$!
-trap 'kill $SERVER 2>/dev/null || true; flatpak kill $APP_ID 2>/dev/null || true' EXIT
+trap 'kill $SERVER 2>/dev/null || true; [ "$RUN" = "${RUN#flatpak}" ] || flatpak kill $APP_ID 2>/dev/null || true' EXIT
 
 cat > "$OUT/session.sh" <<'SESSION'
 set -euo pipefail
-set_key() { flatpak run --user --command=gsettings "$APP_ID" set "$APP_ID" "$1" "$2"; }
+set_key() { $GSETTINGS set "$APP_ID" "$1" "$2"; }
 set_key welcome-shown true
 set_key refresh-on-startup true
 set_key color-scheme force-dark
-flatpak run --user "$APP_ID" > "$OUT/app.log" 2>&1 &
+$RUN > "$OUT/app.log" 2>&1 &
+APP=$!
+trap 'kill $APP 2>/dev/null || true' EXIT
 window=
 for _ in $(seq 60); do
   window=$(xdotool search --onlyvisible --name Wirespan 2>/dev/null | tail -1 || true)
@@ -57,7 +76,7 @@ convert "$OUT/4-pane.png" -colorspace Gray -negate -resize 250% png:- | tesserac
 convert "$OUT/4-pane.png" -gravity South -crop 90%x45%+0+0 +repage \
   -colorspace Gray -format '%[fx:mean]' info: > "$OUT/brightness.txt"
 SESSION
-export APP_ID OUT
+export APP_ID OUT RUN GSETTINGS
 xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- bash "$OUT/session.sh"
 
 echo "--- log"; tail -40 "$OUT/app.log"

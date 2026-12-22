@@ -61,10 +61,10 @@ play in the article are all built in.
 
 ## Install
 
-Wirespan comes as a Flatpak, which works on Ubuntu, Fedora, Debian, Arch and
-most other distributions.
+The Flatpak is the easy way: it works on Fedora, Ubuntu, Debian, Arch and most
+other distributions, and brings everything it needs.
 
-**1.** If your system doesn’t have Flatpak yet, install it. On Ubuntu:
+**1.** Fedora has Flatpak already. On Ubuntu, install it first:
 
 ```sh
 sudo apt install flatpak
@@ -82,6 +82,37 @@ flatpak run io.github.user236404.Wirespan
 It also shows up in your app menu. The first install downloads the GNOME
 runtime, so give it a few minutes. If the menu doesn’t show it yet, log out and
 back in once.
+
+<details>
+<summary><b>Without Flatpak</b></summary>
+
+<br>
+
+The regular download is for Fedora 44, Ubuntu 26.04, Debian 13 or anything
+newer, and uses GTK and WebKitGTK from your system:
+
+```sh
+sudo dnf install gtk4 webkitgtk6.0                    # Fedora
+sudo apt install libgtk-4-1 libwebkitgtk-6.0-4        # Ubuntu, Debian
+```
+
+Get `Wirespan-x86_64.tar.gz` (Intel and AMD) or `Wirespan-aarch64.tar.gz` (ARM)
+from the [latest release](../../releases/latest). Then, in the folder it was
+saved to:
+
+```sh
+tar -xzf Wirespan-$(uname -m).tar.gz
+./wirespan-*/install.sh
+```
+
+That puts it in `~/.local`, for you alone. For everyone on the computer, run
+`sudo ./wirespan-*/install.sh /usr/local`. To take it out again, add `--remove`
+after `install.sh`. Your feeds and settings stay.
+
+Have the Flatpak or this one, not both: your app menu shows only one of them,
+and each keeps its own feeds.
+
+</details>
 
 <details>
 <summary><b>Build it yourself</b></summary>

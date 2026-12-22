@@ -1,22 +1,23 @@
 # Changelog
 
-## 1.0.0 (not released yet)
+## 1.0.0 (22 December 2026)
 
 The first version. Wirespan was originally based on
-[Viaduct](https://github.com/VirInvictus/Viaduct) 4.5.0; what came before is in
-[`docs/viaduct/changelog.md`](docs/viaduct/changelog.md).
+[Viaduct](https://github.com/VirInvictus/Viaduct) 4.5.0, and its history up to then
+is in [`docs/viaduct/changelog.md`](docs/viaduct/changelog.md). New since:
 
 - **New name and icon.** The app id is `io.github.user236404.Wirespan`.
 - **Your feeds come along.** The first start copies feeds, articles, stars and
   sync logins from Viaduct. Preferences come too, unless you use the Flatpak.
   Viaduct's own files aren't touched.
-- **Dark articles in dark mode.** With WebKitGTK 2.52 and GTK 4.20 or newer, as
-  on Ubuntu 26.04, the article stayed white.
-- **No surprise password prompt.** On a desktop without a keyring yet, opening
-  the app asked for a password for a new one, and the window waited for it.
+- **Dark articles in dark mode.** They used to stay white with WebKitGTK 2.52 and
+  GTK 4.20 or newer, as on Ubuntu 26.04.
+- **No surprise password prompt.** On a desktop without a keyring yet, the app
+  used to ask for a password for a new one before its window opened.
 - **A Flatpak that works.** It has sound for videos, a tray icon, and settings
-  that last. There is one for Intel and AMD and one for ARM, and every change is
-  built, installed and started on both.
+  that last, and every change is built, installed and started on GitHub.
+- **A regular download too**, for Fedora 44, Ubuntu 26.04, Debian 13 or newer.
+  Like the Flatpak, it comes for Intel and AMD and for ARM.
 - **Clear licenses.** Every font has its license beside it, and the notices of
   NetNewsWire, Viaduct and vir-gtk are the original ones. NewsFax uses Bedstead
   instead of ModeSeven, whose license was unclear, and Phosphor icons replace
