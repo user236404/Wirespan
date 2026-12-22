@@ -1,18 +1,18 @@
-# viaduct: Application Specification
+# Wirespan: Application Specification
 
-**Version:** 4.5.0  
+**Version:** 1.0.0. Version and phase numbers in the text are those of Viaduct, which Wirespan began as a fork of.  
 **Target:** GTK4 ≥ 4.16, WebKitGTK 6.0, Wayland (Hyprland or GNOME). *(libadwaita dropped in v3.0.0; §12 is the post-libadwaita design contract.)*  
 **Language:** Rust (2024 Edition)  
-**Build System:** Cargo workspace (`viaduct-core` + `viaduct`) / Meson wrapper for Flatpak packaging  
+**Build System:** Cargo workspace (`wirespan-core` + `wirespan`) / Meson wrapper for Flatpak packaging  
 **License:** MIT
 
 ---
 
 ## 1. Mission Statement
 
-viaduct is a fast, native Linux RSS reader (GTK4, no libadwaita as of v3.0.0) achieving feature-parity with NetNewsWire's account model for **local, Inoreader, and self-hosted Miniflux accounts**. It is a direct translation of the NetNewsWire architectural philosophy (strict background threading, aggressive SQLite caching, and native text rendering) into the Linux ecosystem via Rust and GTK4. It runs on GNOME, Hyprland, or any Wayland desktop.
+wirespan is a fast, native Linux RSS reader (GTK4, no libadwaita as of v3.0.0) achieving feature-parity with NetNewsWire's account model for **local, Inoreader, and self-hosted Miniflux accounts**. It is a direct translation of the NetNewsWire architectural philosophy (strict background threading, aggressive SQLite caching, and native text rendering) into the Linux ecosystem via Rust and GTK4. It runs on GNOME, Hyprland, or any Wayland desktop.
 
-Design philosophy: **Speed and Data Sovereignty.** viaduct handles massive subscription lists without locking the UI thread. It targets the memory envelope set in §10: idle in the 400–500 MB band with realistic peak under 600 MB (the original "idle 100–300 MB, peak 500 MB" target proved unreachable under the toolkit; §11 is the post-mortem), trading ultra-minimalist asceticism for rock-solid performance and offline image caching. Other remote sync engines are out of scope; the app supports local, Inoreader, and self-hosted Miniflux accounts.
+Design philosophy: **Speed and Data Sovereignty.** wirespan handles massive subscription lists without locking the UI thread. It targets the memory envelope set in §10: idle in the 400–500 MB band with realistic peak under 600 MB (the original "idle 100–300 MB, peak 500 MB" target proved unreachable under the toolkit; §11 is the post-mortem), trading ultra-minimalist asceticism for rock-solid performance and offline image caching. Other remote sync engines are out of scope; the app supports local, Inoreader, and self-hosted Miniflux accounts.
 
 ---
 
@@ -20,11 +20,11 @@ Design philosophy: **Speed and Data Sovereignty.** viaduct handles massive subsc
 
 ### 2.1 The Rust Engine Port
 
-viaduct completely isolates the network and data layers from the UI thread using Rust's async ecosystem.
+wirespan completely isolates the network and data layers from the UI thread using Rust's async ecosystem.
 
 ```text
 ┌─────────────────────────────────────┐
-│          viaduct Engine (Rust)      │
+│          wirespan Engine (Rust)      │
 │  (tokio multi-thread runtime)       │
 ├─────────────────────────────────────┤
 │  [Refresh Coordinator]              │
@@ -49,10 +49,10 @@ viaduct completely isolates the network and data layers from the UI thread using
 
 ### 2.2 Neutered WebKit Render Pipeline
 
-Unconstrained web engines are memory black holes. viaduct ships **exactly one** `WebKitWebView` instance for the article reading pane, configured to give WebKit zero direct internet access and zero scripting surface.
+Unconstrained web engines are memory black holes. wirespan ships **exactly one** `WebKitWebView` instance for the article reading pane, configured to give WebKit zero direct internet access and zero scripting surface.
 
 1. **Fetch:** Raw XML is fetched and parsed via `quick-xml`. CDATA-wrapped bodies are captured via the same path as `Event::Text`.
-2. **Sanitize + rewrite:** The HTML payload runs through `ammonia::Builder` with `viaduct-img` added to `url_schemes`. An `attribute_filter` rewrites every `<img src="https://…">` to `viaduct-img://i/<percent-encoded-original>`. Scripts / iframes / inline styles / trackers are stripped in the same pass.
+2. **Sanitize + rewrite:** The HTML payload runs through `ammonia::Builder` with `wirespan-img` added to `url_schemes`. An `attribute_filter` rewrites every `<img src="https://…">` to `wirespan-img://i/<percent-encoded-original>`. Scripts / iframes / inline styles / trackers are stripped in the same pass.
 3. **Theme + render:** Sanitized body is fed into one of 8 NetNewsWire-ported `.nnwtheme` bundles (Sepia / Appanoose / Biblioteca / Hyperlegible / NewsFax / Promenade / Tiqoe Dark / Verdana Revival) via a port of NNW's `MacroProcessor` (`[[key]]` substitution). The themed result is wrapped in a page template carrying a strict CSP meta tag.
 4. **Lockdown profile** applied to the WebView at construction:
     * **JavaScript: off** (runtime + HTML5 inline `<script>` markup).
@@ -62,8 +62,8 @@ Unconstrained web engines are memory black holes. viaduct ships **exactly one** 
     * **`javascript_can_open_windows_automatically(false)`**: belt-and-braces.
     * **Back-forward gestures: off.** Fullscreen stays on for the video player; with no script in the page nothing else can ask for it.
 5. **CSP enforcement** in the page wrapper:
-    `default-src 'none'; img-src viaduct-img: data:; font-src viaduct-font:; style-src 'unsafe-inline'; media-src http: https:; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; base-uri http: https:; form-action 'none'; frame-ancestors 'none'`
-6. **`viaduct-img://` URI scheme handler** routes every image lookup through our `ImageCache` (memory LRU → disk → network). WebKit can render images, but every byte travels through the cache, and no other origin can load anything.
+    `default-src 'none'; img-src wirespan-img: data:; font-src wirespan-font:; style-src 'unsafe-inline'; media-src http: https:; frame-src https://www.youtube-nocookie.com https://player.vimeo.com; base-uri http: https:; form-action 'none'; frame-ancestors 'none'`
+6. **`wirespan-img://` URI scheme handler** routes every image lookup through our `ImageCache` (memory LRU → disk → network). WebKit can render images, but every byte travels through the cache, and no other origin can load anything.
 7. **Link interception:** `decide-policy` cancels every `LinkClicked` / `FormSubmitted` / `NewWindowAction` and shells the URL out to `xdg-open` (system browser). `Other` / `Reload` / `BackForward` allowed through so `load_html`'s synthetic about:blank works.
 8. **Hover URL overlay:** `mouse-target-changed` updates a `gtk::Label` overlay (osd + caption) in the bottom-left so the user can preview link destinations.
 9. **Videos play in the article** (`article_video.rs`). Until one is clicked it is only a picture with a play button, and nothing above is relaxed. A click turns on what the player needs (JavaScript, media without a gesture; for YouTube and Vimeo also local storage in the ephemeral session), and leaving the article turns it off again. The CSP allows no script in either state: only the app's own player runs, in its own script world. Videos and embeds are the only content WebKit fetches directly.
@@ -72,7 +72,7 @@ Unconstrained web engines are memory black holes. viaduct ships **exactly one** 
 ### 2.3 Widget Tree
 
 Post-v3.0.0 (libadwaita dropped, Phase 20). The shell is plain GTK4; the
-custom `Viaduct*` widgets are the owned `adw::` replacements (§12.5).
+custom `Wirespan*` widgets are the owned `adw::` replacements (§12.5).
 
 ```text
 GtkApplicationWindow  (titlebar = invisible GtkHeaderBar → no default titlebar)
@@ -80,7 +80,7 @@ GtkApplicationWindow  (titlebar = invisible GtkHeaderBar → no default titlebar
     ├── [overlay] GtkRevealer toast_revealer → GtkLabel .toast   (can-target=false)
     └── GtkBox (vertical)
         ├── GtkPaned outer_split_view  (position 260; resize/shrink-start = false)
-        │   ├── [start] ViaductSidebarView
+        │   ├── [start] WirespanSidebarView
         │   │            └── GtkBox → GtkHeaderBar  (show-title-buttons=TRUE →
         │   │                │        window controls live here, the outermost bar)
         │   │                │  ├── [start] mark_all_read_btn
@@ -88,21 +88,21 @@ GtkApplicationWindow  (titlebar = invisible GtkHeaderBar → no default titlebar
         │   │                │  ├── [end]   search_btn (toggle)
         │   │                │  └── [end]   menu_btn (primary menu)
         │   │                └── GtkScrolledWindow → GtkListView sidebar_list_view
-        │   │                     (TreeListModel; feed rows use ViaductAvatar)
+        │   │                     (TreeListModel; feed rows use WirespanAvatar)
         │   └── [end] GtkPaned inner_split_view  (position 340)
-        │       ├── [start] ViaductTimelineView
+        │       ├── [start] WirespanTimelineView
         │       │            └── GtkBox → GtkHeaderBar (show-title-buttons=false)
         │       │                       + GtkSearchBar
         │       │               └── GtkStack timeline_stack
         │       │                   ├── content: GtkScrolledWindow → GtkListView
-        │       │                   └── empty:   ViaductStatusPage
-        │       └── [end] ViaductArticlePaneView
-        │                    └── GtkBox → GtkHeaderBar (ViaductWindowTitle title-widget,
+        │       │                   └── empty:   WirespanStatusPage
+        │       └── [end] WirespanArticlePaneView
+        │                    └── GtkBox → GtkHeaderBar (WirespanWindowTitle title-widget,
         │                       │          reader_btn / appearance / share / play-video)
         │                       └── GtkStack article_stack
-        │                           ├── content: ViaductArticleRenderer
+        │                           ├── content: WirespanArticleRenderer
         │                           │              (GtkOverlay → WebKitWebView + url label)
-        │                           └── empty:   ViaductStatusPage
+        │                           └── empty:   WirespanStatusPage
         └── GtkRevealer refresh_progress_revealer → label + progress bar
 ```
 
@@ -117,7 +117,7 @@ no `GtkPaned` analog and is a deferred refinement.
 
 ### 3.1 Sidebar (Feeds & Folders)
 
-Rendered by the `ViaductSidebarView` custom widget (plain GTK4; a `GtkListView` over a tree of `gio::ListModel` nodes managed by the sidebar tree controller). The feed/folder hierarchy lives on disk in `local.opml`, not in a SQL table; per-feed state rides the `feed-settings` database.
+Rendered by the `WirespanSidebarView` custom widget (plain GTK4; a `GtkListView` over a tree of `gio::ListModel` nodes managed by the sidebar tree controller). The feed/folder hierarchy lives on disk in `local.opml`, not in a SQL table; per-feed state rides the `feed-settings` database.
 * **Smart Feeds:** Pinned at the top (Today, All Unread, Starred).
 * **Folders:** Expandable tree nodes.
 * **Badges:** Unread counts display dynamically next to feeds and folders.
@@ -144,7 +144,7 @@ Virtual feeds generated dynamically via SQLite queries, automatically updating a
 * **Starred/Saved:** User-flagged articles retained indefinitely.
 
 ### 4.2 Accounts (Local Shipped in v1.0; Inoreader Shipped Post-1.0)
-viaduct shipped a single account type in v1.0: **Local**. OPML intake, direct RSS/Atom/JSON Feed fetching, all state stored on disk under `$XDG_DATA_HOME/viaduct/`.
+wirespan shipped a single account type in v1.0: **Local**. OPML intake, direct RSS/Atom/JSON Feed fetching, all state stored on disk under `$XDG_DATA_HOME/wirespan/`.
 
 Inoreader sync shipped post-1.0 (v3.6.0) and is a first-class account type alongside Local, driven once per refresh cycle. **Miniflux (self-hosted) shipped in v4.5.0** as the third account type, a port of NNW PR #5405: a native REST `/v1` client (API token or Basic auth), server-side article fetching through `changed_after` windows (the per-feed HTTP refresher is skipped for Miniflux accounts; see the identity note in `Account::is_miniflux_account`), the first server-affirmed article-deletion flow (a 404 during missing-article backfill drops the statuses), folder = category reconciliation keyed by server id, and version detection with pre-2.3.2 fallbacks. Single-account: the active backend is whichever credentials are stored (Inoreader wins when both are present). The remaining remote sync engines (Feedbin, FreshRSS, CloudKit, NewsBlur) are explicitly out of scope. They may be added someday, but only if they can be implemented without compromising the local-first architecture or the RAM budget (§10).
 
@@ -192,7 +192,7 @@ The *"jump to next unread"* half of Smart Read is **not implemented**. It needs 
 
 ## 6. Persistence & Storage
 
-All state lives under `$XDG_DATA_HOME/viaduct/`:
+All state lives under `$XDG_DATA_HOME/wirespan/`:
 
 * `smart-feeds.json`: user-defined custom smart feeds (atomic temp-file + rename writes).
 
@@ -203,7 +203,7 @@ All state lives under `$XDG_DATA_HOME/viaduct/`:
 
 Each account has its own three databases. The local account's are in this folder, a sync account's in `accounts/<kind>/`. The clean-up, the unread and starred reconcile and the status queue all assume that everything in a database belongs to the active account, so accounts never share one. A sync account that dates from when they did takes the shared files over the first time it is opened.
 
-Image and favicon caches live under `$XDG_CACHE_HOME/viaduct/`.
+Image and favicon caches live under `$XDG_CACHE_HOME/wirespan/`.
 
 ### 6.1 SQLite Configuration
 * **WAL Mode:** Write-Ahead Logging is enforced on the SQLite stores (articles, feed settings, and the sync queue). The background fetcher can write thousands of new articles while the user actively scrolls without throwing database locks or stuttering the UI.
@@ -226,28 +226,28 @@ To enforce the memory and disk footprint, the database is regularly vacuumed.
 * `tokio`: Async runtime.
 * `reqwest`: HTTP client (with `rustls`, `gzip`, `brotli`).
 * `quick-xml`: Zero-allocation XML parsing.
-* `ammonia`: Strict HTML sanitization with `viaduct-img://` allowlisted via `Builder::add_url_schemes`.
+* `ammonia`: Strict HTML sanitization with `wirespan-img://` allowlisted via `Builder::add_url_schemes`.
 * `rusqlite`: SQLite bindings (bundled, FTS5).
 * `crossbeam-channel`: Main/Worker thread communication.
 * `dom_smoothie`: Local Reader View extraction (a port of Mozilla's Readability.js).
 * `jiff`: Dates and local time.
-* `oo7`: Secret Service credential storage. Note: the shipped Inoreader client is **ClientLogin** (email + password exchanged for a bearer token), not OAuth; what oo7 stores is the account password. The app id/key pair the API requires is resolved per request (v4.4.3): `$XDG_CONFIG_HOME/viaduct/inoreader.json` (`{"app_id": "…", "app_key": "…"}`) → runtime `INOREADER_APP_ID` / `INOREADER_APP_KEY` environment variables → build-time `option_env!` (how release builds inject the pair, the NNW `SecretKey` model) → empty strings, which make every Reader-API request 403 until one of the above exists. The pair rides every Reader-API request as `AppId`/`AppKey` headers. The developer API is not free: it requires an Inoreader Pro subscription, and registration runs through the Developer API section of Inoreader preferences (accounts without API access see an Upgrade to Pro button there instead). When the pair resolves empty, the refresh cycle surfaces an actionable toast instead of the doomed network call.
+* `oo7`: Secret Service credential storage. Note: the shipped Inoreader client is **ClientLogin** (email + password exchanged for a bearer token), not OAuth; what oo7 stores is the account password. The app id/key pair the API requires is resolved per request (v4.4.3): `$XDG_CONFIG_HOME/wirespan/inoreader.json` (`{"app_id": "…", "app_key": "…"}`) → runtime `INOREADER_APP_ID` / `INOREADER_APP_KEY` environment variables → build-time `option_env!` (how release builds inject the pair, the NNW `SecretKey` model) → empty strings, which make every Reader-API request 403 until one of the above exists. The pair rides every Reader-API request as `AppId`/`AppKey` headers. The developer API is not free: it requires an Inoreader Pro subscription, and registration runs through the Developer API section of Inoreader preferences (accounts without API access see an Upgrade to Pro button there instead). When the pair resolves empty, the refresh cycle surfaces an actionable toast instead of the doomed network call.
 * `vir-gtk` (git dependency, lock-pinned): the shared VirInvictus widget kit: the crate-tier base stylesheet, and the `rows`/`Alert` widget replacements since v3.8.0.
 * `ksni`: StatusNotifierItem system tray (run-in-background mode).
 * `ashpd`: xdg-desktop-portal client (Background portal for run-in-background).
-* `mimalloc`: the binary crate's global allocator (`viaduct-core` stays allocator-agnostic).
+* `mimalloc`: the binary crate's global allocator (`wirespan-core` stays allocator-agnostic).
 * `tracing` + `tracing-subscriber`: structured logging with `RUST_LOG` filtering.
 
 ### C/GTK Libraries (Frontend)
 * `gtk4` (via `gtk4-rs`): Minimum 4.16.
-* ~~`libadwaita`~~ **Removed in v3.0.0 (Phase 20).** The design layer is viaduct-owned; see §12.
+* ~~`libadwaita`~~ **Removed in v3.0.0 (Phase 20).** The design layer is wirespan-owned; see §12.
 * `webkitgtk-6.0` (via `webkit6` 0.6): Minimum 2.42; the article reading pane runs a single neutered instance (see §2.2).
 
 ---
 
 ## 8. Flatpak Distribution
 
-viaduct is packaged as a Flatpak-first application.
+wirespan is packaged as a Flatpak-first application.
 
 * **Permissions:** Strictly locked down.
     * `network`: Required for feed fetching.
@@ -257,7 +257,7 @@ viaduct is packaged as a Flatpak-first application.
 
 ---
 
-## 9. What viaduct Is Not
+## 9. What wirespan Is Not
 
 Explicitly out of scope for v1.0 and likely forever:
 
@@ -269,13 +269,13 @@ Explicitly out of scope for v1.0 and likely forever:
 
 ## 10. Success Criteria
 
-viaduct v1.0 is done when:
+wirespan v1.0 is done when:
 
 1. It can import a 500-feed OPML file without hanging the GTK main thread.
 2. The background engine can fetch and parse 1,000 new articles while the user smoothly scrolls the list view.
 3. Idle memory after a warm refresh + image-cache warm stays in the 400–500 MB band; peak under realistic load (15–30 min cadence, mostly conditional-GET 304s) stays under 600 MB. Peak under continuous force-refresh stress (every 5 min × 130 feeds × force=true bypassing 304s) plateaus at ~540 MB. **See §11 for the post-mortem on the original 100–300 MB target.**
 4. FTS5 search returns results in under 50 ms against a 50,000-article corpus.
-5. The application fully complies with GNOME HIG and libadwaita 1.7 styling. *(Superseded by §12 once Phase 20 lands: the design language becomes viaduct's own. The app keeps running correctly under GNOME, which is a behavior promise, not a styling one.)*
+5. The application fully complies with GNOME HIG and libadwaita 1.7 styling. *(Superseded by §12 once Phase 20 lands: the design language becomes wirespan's own. The app keeps running correctly under GNOME, which is a behavior promise, not a styling one.)*
 6. A Flathub-accepted Flatpak build runs in a strict sandbox (network permission only; OPML I/O through portals).
 
 ---
@@ -344,7 +344,7 @@ If a future v2.x adds something that pushes peak past 600 MB on the realistic 30
 
 ### 12.1 Toolkit stance
 
-GTK4 (≥ 4.16, for `:root` CSS custom properties) and WebKitGTK stay. **libadwaita goes**: the stylesheet, the adaptive widgets, and `adw::StyleManager` are replaced by plain GTK4 widgets plus an application stylesheet viaduct owns outright. GTK4 is Wayland-native and WebKitGTK is orthogonal to adwaita entirely. No new dependency is required by any item here.
+GTK4 (≥ 4.16, for `:root` CSS custom properties) and WebKitGTK stay. **libadwaita goes**: the stylesheet, the adaptive widgets, and `adw::StyleManager` are replaced by plain GTK4 widgets plus an application stylesheet wirespan owns outright. GTK4 is Wayland-native and WebKitGTK is orthogonal to adwaita entirely. No new dependency is required by any item here.
 
 Two rules bind throughout, unchanged: **no regression for a GNOME user** (behavior, not look) and **no breach of the §11 memory ceilings**. A widget-and-CSS migration should be memory-neutral; any item that escalates gets its own `heaptrack`/`massif` checkpoint before landing.
 
@@ -353,7 +353,7 @@ Two rules bind throughout, unchanged: **no regression for a GNOME user** (behavi
 - **Window buttons stay** on the outermost header bar. Colophon chose `show-title-buttons=false`; we decline, because removing a GNOME user's close button is a behavior regression rather than a restyle. Tiling users hide them with `gtk-decoration-layout=""`, which Phase 19's CSD audit already covers. No code path depends on a compositor-drawn titlebar; every pane is CSD already, which is the posture a tiling WM wants.
 - **Three per-pane `GtkHeaderBar`s stay**, replacing `AdwHeaderBar` / `AdwToolbarView`. Colophon merged its two bars into one; we decline, because its two bars were both chrome for a single content view, whereas our three carry genuinely pane-specific cargo (sidebar: mark-all-read, sync, search, menu; timeline: the search bar; article: reader toggle, appearance, share, play-video) that must follow its pane when panes collapse.
 - **The nested `AdwNavigationSplitView` pair becomes a nested `GtkPaned` pair.** Sidebar and timeline widths persist in GSettings, saved on close rather than on `notify::position` (which fires every pixel of a drag).
-- **Auto-collapse is preserved, width-driven.** The two `AdwBreakpoint`s (900sp → inner collapsed; 600sp → both collapsed) have no `GtkPaned` equivalent, so the behavior is hand-built: watch allocation width and flip pane visibility at the same thresholds, with manual toggles alongside. This is the one deliberate departure from Colophon's "the app never reshuffles its own layout on resize" rule. Two reasons: dropping it would regress existing narrow-window behavior, and viaduct is three-pane where the pilot was two, so three panes at a quarter tile (~480 px) is unusable rather than merely cramped. A `GtkPaned` collapses to the surviving child on its own and holds the position for the return trip, so the mechanism is visibility, not re-parenting.
+- **Auto-collapse is preserved, width-driven.** The two `AdwBreakpoint`s (900sp → inner collapsed; 600sp → both collapsed) have no `GtkPaned` equivalent, so the behavior is hand-built: watch allocation width and flip pane visibility at the same thresholds, with manual toggles alongside. This is the one deliberate departure from Colophon's "the app never reshuffles its own layout on resize" rule. Two reasons: dropping it would regress existing narrow-window behavior, and wirespan is three-pane where the pilot was two, so three panes at a quarter tile (~480 px) is unusable rather than merely cramped. A `GtkPaned` collapses to the surviving child on its own and holds the position for the return trip, so the mechanism is visibility, not re-parenting.
 
 ### 12.3 Dark/light resolution
 
@@ -363,26 +363,26 @@ Take the pilot's **weak-ref redraw registry** with it: the migration there expos
 
 **Where it lives:** `theme/portal.rs`, adapted from `vir_gtk::portal`. The shared module can only set `gtk-application-prefer-dark-theme`, which GTK 4.20 replaced and later versions warn about. The read is asynchronous, as in vir-gtk: the app starts on the light default and the portal's answer arrives through the main loop. The rest of the contract above is unchanged.
 
-**The eight NNW article themes are byte-for-byte cargo and do not change.** Their resolution path did: `select_for_dark_mode` (`article_renderer.rs`) and the Adwaita theme's `prefers-color-scheme` handling now read `theme::is_dark()` (portal) instead of `AdwStyleManager`. **Resolved in v3.0.0:** the Adwaita article theme's `accent_hex: None` used to inherit the libadwaita system accent; with libadwaita gone it contributes no accent override at all (the theme's own stylesheet colours apply), and the whole GTK chrome is Kanagawa via the owned sheet rather than following the article theme.
+**The NNW article themes are byte-for-byte cargo and do not change** (NewsFax alone names another font, for its license). Their resolution path did: `select_for_dark_mode` (`article_renderer.rs`) and the Adwaita theme's `prefers-color-scheme` handling now read `theme::is_dark()` (portal) instead of `AdwStyleManager`. **Resolved in v3.0.0:** the Adwaita article theme's `accent_hex: None` used to inherit the libadwaita system accent; with libadwaita gone it contributes no accent override at all (the theme's own stylesheet colours apply), and the whole GTK chrome is Kanagawa via the owned sheet rather than following the article theme.
 
 ### 12.4 The owned stylesheet
 
 A single `theme.rs`: one `const STRUCTURE: &str` plus a `format!` interpolating the palette into `:root` `--c-*` custom properties. No `.css` file, no build script, no codegen. Flat, square, hard borders, no shadows, denser spacing. Existing adwaita class *names* are kept (`heading`, `dim-label`, `card`, `boxed-list`, `suggested-action`, `flat`) with owned definitions, so `.ui` churn is zero. Coverage must include the GTK-default gaps that read as foreign once adwaita's sheet is gone: menu popovers, tooltips, scrollbars, text selection, focus outline.
 
-**Since the vir-gtk 1.1.0 adoption (2026-09-06):** the flat/square base sheet and the palette interpolation are shared (`vir_gtk::theme::base_css` plus the `--c-*` properties block, crate tier USER + 1); `theme.rs` keeps `APP_SHEET`, Viaduct's own overrides and classes over those vars, at USER + 2. The contract below is unchanged in substance; it is now split across the two tiers.
+**Since the vir-gtk 1.1.0 adoption (2026-09-06):** the flat/square base sheet and the palette interpolation are shared (`vir_gtk::theme::base_css` plus the `--c-*` properties block, crate tier USER + 1); `theme.rs` keeps `APP_SHEET`, Wirespan's own overrides and classes over those vars, at USER + 2. The contract below is unchanged in substance; it is now split across the two tiers.
 
 Two non-negotiables, both inherited as lessons rather than preferences:
 
 - **Load at `STYLE_PROVIDER_PRIORITY_USER + 1`, never `APPLICATION`.** A global `~/.config/gtk-4.0/gtk.css` loads at USER (800) and outranks APPLICATION (600), silently half-overriding the in-app sheet. This hid in the pilot for a long time because a Kanagawa Dragon system skin over a Dragon default looks correct. **Confirmed present on the dev machine (2026-07-17), not hypothetical:** `~/.config/gtk-4.0/gtk.css` is a symlink to `~/.themes/Kanagawa-Dark-Dragon/gtk-4.0/gtk.css`. Remove the previous provider before adding the new one on every apply.
 
-**The system GTK theme starts applying the moment libadwaita leaves, and that is new ground the pilot did not cover.** libadwaita apps ignore `gtk-theme-name`; plain GTK4 apps do not. The dev machine's `~/.config/gtk-4.0/settings.ini` sets `gtk-theme-name=Kanagawa-Dark-Dragon` **and** `gtk-application-prefer-dark-theme=1`, and libadwaita is actively overriding both today (the running app logs `Adwaita-WARNING: Using GtkSettings:gtk-application-prefer-dark-theme with libadwaita is unsupported`). After the toolkit cut, GTK4 will honour both: viaduct will load the full Kanagawa theme underneath our sheet, and the dark preference will take effect on its own. Neither is a regression, but both change what the owned sheet is layered over, so 20d must be authored and reviewed on a machine with that theme active rather than against stock Adwaita. This also cuts the other way and in our favour: §12.3's plan to force polarity via `set_gtk_application_prefer_dark_theme` for fixed themes only works *because* libadwaita is gone.
+**The system GTK theme starts applying the moment libadwaita leaves, and that is new ground the pilot did not cover.** libadwaita apps ignore `gtk-theme-name`; plain GTK4 apps do not. The dev machine's `~/.config/gtk-4.0/settings.ini` sets `gtk-theme-name=Kanagawa-Dark-Dragon` **and** `gtk-application-prefer-dark-theme=1`, and libadwaita is actively overriding both today (the running app logs `Adwaita-WARNING: Using GtkSettings:gtk-application-prefer-dark-theme with libadwaita is unsupported`). After the toolkit cut, GTK4 will honour both: wirespan will load the full Kanagawa theme underneath our sheet, and the dark preference will take effect on its own. Neither is a regression, but both change what the owned sheet is layered over, so 20d must be authored and reviewed on a machine with that theme active rather than against stock Adwaita. This also cuts the other way and in our favour: §12.3's plan to force polarity via `set_gtk_application_prefer_dark_theme` for fixed themes only works *because* libadwaita is gone.
 - **Scope the focus ring from day one.** The pilot shipped `*:focus-visible { outline: … }`; pressing a bare modifier (a tiling workspace-switch chord) flips GTK into focus-visible mode and flashes the accent across every widget in the focus chain. It **does not reproduce in a screenshot**, which is why the pilot's own verification missed it and a sibling app found it later. Write it scoped to `button, entry, spinbutton, switch, checkbutton, check, dropdown, scale` with `outline-offset: -1px`. Lists and grids show position through the selection background and need no outline.
 
 House rule, unit-tested: **no `font-family` anywhere in the sheet.** The bundled fonts (`fonts.rs`: Inter, SourceSerif4, JetBrainsMono, Atkinson Hyperlegible) are unchanged.
 
 ### 12.5 Widget replacements
 
-`viaduct-core` is adw-free (its only references are doc comments), so nothing below can reach parsing, networking, or the database. The surface is 26 `adw::` types across 17 Rust files and 6 `.ui` files, entirely within `viaduct/src/`.
+`wirespan-core` is adw-free (its only references are doc comments), so nothing below can reach parsing, networking, or the database. The surface is 26 `adw::` types across 17 Rust files and 6 `.ui` files, entirely within `wirespan/src/`.
 
 | adw type | Replacement |
 |---|---|
@@ -410,6 +410,6 @@ Two behaviours adw gave for free and must be rebuilt: **Escape handling** (plain
 
 **The Flatpak stays on `org.gnome.Platform`. Evaluated and declined, not deferred:** GTK4 ships in the GNOME runtime and does **not** ship in `org.freedesktop.Platform`, so moving would mean building and maintaining GTK4 as manifest modules purely to drop a name from the runtime id. Our manifest never listed libadwaita as a module (the runtime carries it), so there is nothing to remove. Revisit only if a gtk4 freedesktop BaseApp or extension appears.
 
-Dropped from the manifests: the workspace `adw` dependency, `viaduct/Cargo.toml`'s `adw.workspace = true`, and `libadwaita-1-dev` from CI. `APP_ID` must keep matching the `.desktop` basename and the Flatpak app-id on both build paths so Hyprland `windowrulev2` matching stays stable.
+Dropped from the manifests: the workspace `adw` dependency, `wirespan/Cargo.toml`'s `adw.workspace = true`, and `libadwaita-1-dev` from CI. `APP_ID` must keep matching the `.desktop` basename and the Flatpak app-id on both build paths so Hyprland `windowrulev2` matching stays stable.
 
 Version: the pilot took a **major bump for a release with zero feature changes**, on the grounds that the design language and the GNOME dependency story both changed. The same argument applies here.

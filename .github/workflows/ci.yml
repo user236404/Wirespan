@@ -24,7 +24,7 @@ jobs:
     name: fmt + clippy + test
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # viaduct requires gtk4 >= 4.16 (v4_16); Ubuntu runners ship 4.14.5, so
+    # wirespan requires gtk4 >= 4.16 (v4_16); Ubuntu runners ship 4.14.5, so
     # the build aborts in gdk4-sys before a single crate of ours compiles.
     # That is why this workflow had never once gone green on ubuntu-24.04.
     # Fedora carries a new-enough GTK, and the same container pattern is

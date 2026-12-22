@@ -1,13 +1,14 @@
 [workspace]
-members = ["viaduct-core", "viaduct"]
-default-members = ["viaduct"]
+members = ["wirespan-core", "wirespan"]
+default-members = ["wirespan"]
 resolver = "2"
 
 [workspace.package]
-version = "4.5.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
-authors = ["Brandon LaRocque"]
+authors = ["user236404", "Brandon LaRocque"]
+repository = "https://github.com/user236404/Wirespan"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }

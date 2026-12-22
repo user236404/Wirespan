@@ -1,24 +1,24 @@
-# Debugging viaduct
+# Debugging wirespan
 
 ## Where the logs go
 
-`viaduct` uses [`tracing`](https://docs.rs/tracing) for structured logging.
+`wirespan` uses [`tracing`](https://docs.rs/tracing) for structured logging.
 Output goes to **stderr** by default. Run from a terminal to see it:
 
 ```bash
-target/release/viaduct
+target/release/wirespan
 ```
 
 …or for a system-installed build:
 
 ```bash
-viaduct
+wirespan
 ```
 
 ## Default log level
 
 The default filter is `info,html5ever=error`. You see `INFO` and above for
-viaduct's own modules; `html5ever` (the readability HTML parser) is silenced
+wirespan's own modules; `html5ever` (the readability HTML parser) is silenced
 because it spams `WARN` for every malformed Atom entry, which is most of
 them.
 
@@ -27,15 +27,15 @@ them.
 For a noisier session, pass `--debug`:
 
 ```bash
-viaduct --debug
+wirespan --debug
 ```
 
-This sets `info,viaduct=debug,viaduct_core=debug,html5ever=error` (the
-v2.6.17 filter: viaduct's own surface at debug, third-party crates at
+This sets `info,wirespan=debug,wirespan_core=debug,html5ever=error` (the
+v2.6.17 filter: wirespan's own surface at debug, third-party crates at
 info) and enables a periodic memory-status ticker
 (`/proc/self/status` snapshot every 8–25 s, logged at `INFO`).
 
-The flag is consumed by viaduct's own argv pre-pass and stripped before
+The flag is consumed by wirespan's own argv pre-pass and stripped before
 GTK sees argv, so it doesn't conflict with GTK's command-line
 handling.
 
@@ -45,25 +45,25 @@ handling.
 
 ```bash
 # Just the perf-instrumentation lines from v1.9.0
-RUST_LOG=info,viaduct::perf=info viaduct
+RUST_LOG=info,wirespan::perf=info wirespan
 
 # Network refresher chatter
-RUST_LOG=info,viaduct_core::network::fetcher=trace viaduct
+RUST_LOG=info,wirespan_core::network::fetcher=trace wirespan
 
 # DB worker op labels (which DB operation took how long)
-RUST_LOG=info,viaduct_core::database::worker=trace viaduct
+RUST_LOG=info,wirespan_core::database::worker=trace wirespan
 
 # Quiet everything except errors
-RUST_LOG=error viaduct
+RUST_LOG=error wirespan
 ```
 
 ## Performance-instrumentation logs (v1.9.0+)
 
 Every sidebar click → timeline navigation logs one line under the
-`viaduct::perf` target with structured fields:
+`wirespan::perf` target with structured fields:
 
 ```
-INFO viaduct::perf: selection navigation
+INFO wirespan::perf: selection navigation
   item="Daring Fireball"
   articles=143
   fetch_ms=12
@@ -91,7 +91,7 @@ line stands out. The dropped-result log line surfaces when the user
 clicks again before the previous fetch finished:
 
 ```
-INFO viaduct::perf: selection fetch dropped: newer click in flight
+INFO wirespan::perf: selection fetch dropped: newer click in flight
   item="All Unread"
   generation=12
   current=14
@@ -104,12 +104,12 @@ that 187 ms of worker time was wasted.
 
 ## What to do when the UI feels slow
 
-1. Run viaduct from a terminal.
+1. Run wirespan from a terminal.
 2. Reproduce the slow click.
-3. Look for the `viaduct::perf` line that corresponds to it.
+3. Look for the `wirespan::perf` line that corresponds to it.
 4. Check which field is large:
    - **`fetch_ms` is large** → DB worker is contended. Check if a
-     refresh cycle is in flight (look for `viaduct_core::network::fetcher`
+     refresh cycle is in flight (look for `wirespan_core::network::fetcher`
      output around the same timestamp). If many refreshes are competing,
      the fix is in the refresher's parallelism / throttling.
    - **`populate_ms` is large** → main-thread cost of building
@@ -137,23 +137,23 @@ For live runtime tracking, `--debug` enables a periodic ticker that
 logs RSS + peak every 8–25 seconds. Filter for it:
 
 ```bash
-RUST_LOG=info viaduct --debug 2>&1 | grep memory
+RUST_LOG=info wirespan --debug 2>&1 | grep memory
 ```
 
 ## Adding new instrumentation
 
 When porting code from NetNewsWire that does heavy work (parsing,
 diffing, DB access), wrap the hot path in a timing block and log under
-`viaduct::perf`:
+`wirespan::perf`:
 
 ```rust
 let t = std::time::Instant::now();
 let result = expensive_thing();
 let elapsed_ms = t.elapsed().as_millis() as u64;
 if elapsed_ms >= 100 {
-    tracing::warn!(target: "viaduct::perf", elapsed_ms, "expensive_thing slow");
+    tracing::warn!(target: "wirespan::perf", elapsed_ms, "expensive_thing slow");
 } else {
-    tracing::debug!(target: "viaduct::perf", elapsed_ms, "expensive_thing");
+    tracing::debug!(target: "wirespan::perf", elapsed_ms, "expensive_thing");
 }
 ```
 

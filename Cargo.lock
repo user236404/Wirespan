@@ -3239,51 +3239,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "viaduct"
-version = "4.5.0"
-dependencies = [
- "ammonia",
- "dom_smoothie",
- "gtk4",
- "jiff",
- "ksni",
- "mimalloc",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
- "viaduct-core",
- "vir-gtk",
- "webkit6",
-]
-
-[[package]]
-name = "viaduct-core"
-version = "4.5.0"
-dependencies = [
- "ashpd",
- "crossbeam-channel",
- "encoding_rs",
- "jiff",
- "lru",
- "md-5",
- "oo7",
- "quick-xml",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
 name = "vir-gtk"
 version = "1.5.0"
 source = "git+https://github.com/VirInvictus/vir-gtk.git?rev=d37ef6ec#d37ef6ec5c7b30d51e354a54f68843096ad983d6"
@@ -3560,6 +3515,51 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "wirespan"
+version = "1.0.0"
+dependencies = [
+ "ammonia",
+ "dom_smoothie",
+ "gtk4",
+ "jiff",
+ "ksni",
+ "mimalloc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "vir-gtk",
+ "webkit6",
+ "wirespan-core",
+]
+
+[[package]]
+name = "wirespan-core"
+version = "1.0.0"
+dependencies = [
+ "ashpd",
+ "crossbeam-channel",
+ "encoding_rs",
+ "jiff",
+ "lru",
+ "md-5",
+ "oo7",
+ "quick-xml",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

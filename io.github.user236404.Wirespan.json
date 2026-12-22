@@ -1,0 +1,54 @@
+{
+    "app-id": "io.github.user236404.Wirespan",
+    "runtime": "org.gnome.Platform",
+    "runtime-version": "51",
+    "sdk": "org.gnome.Sdk",
+    "sdk-extensions": [
+        "org.freedesktop.Sdk.Extension.rust-stable"
+    ],
+    "command": "wirespan",
+    "finish-args": [
+        "--share=ipc",
+        "--socket=fallback-x11",
+        "--socket=wayland",
+        "--device=dri",
+        "--share=network",
+        "--filesystem=xdg-run/dconf",
+        "--talk-name=org.freedesktop.secrets",
+        "--talk-name=org.freedesktop.portal.Background",
+        "--unset-env=SSL_CERT_FILE",
+        "--unset-env=SSL_CERT_DIR"
+    ],
+    "build-options": {
+        "append-path": "/usr/lib/sdk/rust-stable/bin",
+        "env": {
+            "CARGO_HOME": "/run/build/wirespan/cargo",
+            "CARGO_NET_OFFLINE": "true"
+        }
+    },
+    "modules": [
+        {
+            "name": "wirespan",
+            "buildsystem": "meson",
+            "config-opts": [
+                "--prefix=/app",
+                "--buildtype=release",
+                "-Dsvg-icons=false",
+                "-Ddbus-service-exec=/usr/bin/flatpak run --command=wirespan io.github.user236404.Wirespan"
+            ],
+            "sources": [
+                {
+                    "type": "dir",
+                    "path": ".",
+                    "skip": [
+                        ".git",
+                        "target",
+                        ".flatpak-builder",
+                        "build-dir"
+                    ]
+                },
+                "data/cargo-sources.json"
+            ]
+        }
+    ]
+}

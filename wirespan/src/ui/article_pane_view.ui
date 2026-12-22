@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.16"/>
+  <menu id="share_menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">Copy URL</attribute>
+        <attribute name="action">win.copy-url</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Copy URL with Title</attribute>
+        <attribute name="action">win.copy-title-and-url</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">Email Link…</attribute>
+        <attribute name="action">win.share-email</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Save to Instapaper</attribute>
+        <attribute name="action">win.share-instapaper</attribute>
+      </item>
+    </section>
+  </menu>
+  <template class="WirespanArticlePaneView" parent="GtkWidget">
+    <child>
+      <object class="GtkBox">
+        <property name="orientation">vertical</property>
+        <child>
+          <object class="GtkHeaderBar">
+            <property name="show-title-buttons">False</property>
+            <child type="end">
+              <object class="GtkMenuButton" id="share_btn">
+                <property name="icon-name">send-to-symbolic</property>
+                <property name="tooltip-text">Send to…</property>
+                <property name="menu-model">share_menu</property>
+                <accessibility>
+                  <property name="label">Send to</property>
+                </accessibility>
+              </object>
+            </child>
+            <child type="end">
+              <object class="GtkToggleButton" id="reader_btn">
+                <property name="icon-name">format-justify-fill-symbolic</property>
+                <property name="tooltip-text">Reader View</property>
+                <accessibility>
+                  <property name="label">Reader View</property>
+                </accessibility>
+              </object>
+            </child>
+            <child type="end">
+              <object class="GtkButton" id="play_video_btn">
+                <property name="icon-name">media-playback-start-symbolic</property>
+                <property name="tooltip-text">Play video</property>
+                <property name="visible">False</property>
+                <accessibility>
+                  <property name="label">Play video</property>
+                </accessibility>
+                <style>
+                  <class name="suggested-action"/>
+                </style>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkStack" id="article_stack">
+            <property name="vexpand">True</property>
+            <property name="transition-type">crossfade</property>
+            <property name="transition-duration">150</property>
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">content</property>
+                <property name="child">
+                  <object class="GtkOverlay">
+                    <property name="child">
+                      <object class="WirespanArticleRenderer" id="article_renderer"/>
+                    </property>
+                    <child type="overlay">
+                      <object class="GtkRevealer" id="find_revealer">
+                        <property name="halign">end</property>
+                        <property name="valign">start</property>
+                        <property name="transition-type">slide-down</property>
+                        <property name="transition-duration">120</property>
+                        <child>
+                          <object class="GtkBox">
+                            <property name="spacing">8</property>
+                            <style>
+                              <class name="wirespan-find-bar"/>
+                            </style>
+                            <child>
+                              <object class="GtkSearchEntry" id="find_entry">
+                                <property name="width-chars">22</property>
+                                <property name="placeholder-text" translatable="yes">Find in Article</property>
+                                <accessibility>
+                                  <property name="label">Find in Article</property>
+                                </accessibility>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="find_count">
+                                <property name="width-chars">11</property>
+                                <property name="xalign">1</property>
+                                <style>
+                                  <class name="wirespan-find-count"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <style>
+                                  <class name="linked"/>
+                                  <class name="wirespan-find-arrows"/>
+                                </style>
+                                <child>
+                                  <object class="GtkButton" id="find_prev">
+                                    <property name="icon-name">pan-start-symbolic</property>
+                                    <property name="tooltip-text" translatable="yes">Find Previous (Shift+Ctrl+G)</property>
+                                    <accessibility>
+                                      <property name="label">Find Previous</property>
+                                    </accessibility>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="find_next">
+                                    <property name="icon-name">pan-end-symbolic</property>
+                                    <property name="tooltip-text" translatable="yes">Find Next (Ctrl+G)</property>
+                                    <accessibility>
+                                      <property name="label">Find Next</property>
+                                    </accessibility>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton" id="find_done">
+                                <property name="label" translatable="yes">Done</property>
+                                <style>
+                                  <class name="wirespan-find-done"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
+                </property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">empty</property>
+                <property name="child">
+                  <object class="WirespanStatusPage" id="article_empty_status"/>
+                </property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </template>
+</interface>

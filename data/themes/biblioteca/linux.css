@@ -3,11 +3,11 @@
  *
  * Its fonts are the Mac's ui-serif (New York), ui-sans-serif (SF Pro) and
  * ui-monospace (SF Mono), which WebKitGTK doesn't know. Source Serif 4
- * and Inter, served from Viaduct's own bundle (nnw/article-fonts.css),
+ * and Inter, served from Wirespan's own bundle (nnw/article-fonts.css),
  * stand in for New York and SF Pro; Menlo (DejaVu Sans Mono) for SF Mono.
  */
 :root {
-	--font-serif: "Viaduct Source Serif", serif;
-	--font-sans: "Viaduct Inter", sans-serif;
+	--font-serif: "Wirespan Source Serif", serif;
+	--font-sans: "Wirespan Inter", sans-serif;
 	--font-mono: Menlo, monospace;
 }

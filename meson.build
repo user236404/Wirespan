@@ -1,7 +1,7 @@
-# Meson build wrapper for viaduct.
+# Meson build wrapper for wirespan.
 #
 # This is a thin orchestration layer around `cargo build --release`. The Rust
-# workspace at `viaduct/` and `viaduct-core/` is the source of truth — meson
+# workspace at `wirespan/` and `wirespan-core/` is the source of truth — meson
 # only handles the GNOME-shaped install layout (binary into `$bindir`, gschema
 # into `$datadir/glib-2.0/schemas`, desktop / metainfo into their canonical
 # subdirs) so the project ships cleanly through Flatpak and any distro that
@@ -12,18 +12,18 @@
 #   meson compile -C builddir
 #   meson install -C builddir
 #
-# The Flatpak manifest at `io.github.virinvictus.Viaduct.json` invokes meson the
+# The Flatpak manifest at `io.github.user236404.Wirespan.json` invokes meson the
 # same way against `/app`.
 
 project(
-  'viaduct',
+  'wirespan',
   'rust',
-  version: '4.5.0',
+  version: '1.0.0',
   meson_version: '>= 0.59.0',
   license: 'MIT',
 )
 
-application_id = 'io.github.virinvictus.Viaduct'
+application_id = 'io.github.user236404.Wirespan'
 prefix = get_option('prefix')
 bindir = prefix / get_option('bindir')
 datadir = prefix / get_option('datadir')
@@ -35,7 +35,7 @@ glib_compile_schemas = find_program('glib-compile-schemas')
 # logic) so meson stays out of Rust's dependency tracking.
 cargo_options = ['--manifest-path', meson.project_source_root() / 'Cargo.toml']
 cargo_options += ['--release']
-cargo_options += ['--package', 'viaduct']
+cargo_options += ['--package', 'wirespan']
 
 cargo_env = environment()
 cargo_env.set('CARGO_TARGET_DIR', meson.project_build_root() / 'cargo-target')
@@ -44,14 +44,14 @@ cargo_build = custom_target(
   'cargo-build',
   build_by_default: true,
   build_always_stale: true,
-  output: 'viaduct',
+  output: 'wirespan',
   console: true,
   install: true,
   install_dir: bindir,
   command: [
     'env', 'CARGO_TARGET_DIR=' + meson.project_build_root() / 'cargo-target',
     cargo, 'build', cargo_options,
-    '&&', 'cp', meson.project_build_root() / 'cargo-target' / 'release' / 'viaduct', '@OUTPUT@',
+    '&&', 'cp', meson.project_build_root() / 'cargo-target' / 'release' / 'wirespan', '@OUTPUT@',
   ],
 )
 
@@ -73,8 +73,22 @@ meson.add_install_script(
 # the CSS without unpacking the binary.
 install_subdir(
   'data/themes',
-  install_dir: datadir / 'viaduct',
+  install_dir: datadir / 'wirespan',
 )
+
+# The license notices of everything the program contains.
+licensedir = datadir / 'licenses' / application_id
+install_data('LICENSE', 'ATTRIBUTIONS.md', install_dir: licensedir)
+install_subdir('LICENSES', install_dir: licensedir, strip_directory: true)
+foreach font : ['atkinson', 'charis', 'inter', 'jetbrainsmono', 'lato', 'sourceserif4']
+  install_data(
+    'data/fonts' / font / 'OFL.txt',
+    install_dir: licensedir,
+    rename: 'font-' + font + '-OFL.txt',
+  )
+endforeach
+install_data('data/fonts/dejavu/LICENSE', install_dir: licensedir, rename: 'font-dejavu.txt')
+install_data('data/fonts/bedstead/CC0-1.0.txt', install_dir: licensedir, rename: 'font-bedstead-CC0.txt')
 
 # Desktop entry + AppStream metainfo. Desktop file goes into
 # $datadir/applications, metainfo into $datadir/metainfo (the AppStream-spec
@@ -99,7 +113,7 @@ install_data(
 # on PATH.
 service_exec = get_option('dbus-service-exec')
 if service_exec == ''
-  service_exec = bindir / 'viaduct'
+  service_exec = bindir / 'wirespan'
 endif
 service_conf = configuration_data()
 service_conf.set('APPLICATION_ID', application_id)

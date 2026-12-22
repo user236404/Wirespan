@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.user236404.Wirespan</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Wirespan</name>
+  <summary>Read the sites you follow</summary>
+  <description>
+    <p>
+      Wirespan is a quiet, native news reader. It brings new articles from the
+      sites and blogs you follow into one window: feeds, headlines and the
+      article, side by side.
+    </p>
+    <ul>
+      <li>Reads RSS, Atom and JSON Feed, and finds a site's feed for you</li>
+      <li>Keeps your feeds on your computer, or syncs with Inoreader, FreshRSS, Miniflux, BazQux or The Old Reader</li>
+      <li>Eleven article themes, in light and dark</li>
+      <li>Reader View, search, smart feeds and videos in the article</li>
+      <li>Keyboard shortcuts for everything</li>
+    </ul>
+    <p>
+      It takes its design from NetNewsWire for the Mac and began as a fork of
+      Viaduct. It is an independent project, not made or endorsed by either.
+    </p>
+  </description>
+  <developer id="io.github.user236404">
+    <name>user236404</name>
+  </developer>
+  <launchable type="desktop-id">io.github.user236404.Wirespan.desktop</launchable>
+  <url type="homepage">https://github.com/user236404/Wirespan</url>
+  <url type="bugtracker">https://github.com/user236404/Wirespan/issues</url>
+  <url type="vcs-browser">https://github.com/user236404/Wirespan</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#a9d3d6</color>
+    <color type="primary" scheme_preference="dark">#17405a</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Feeds, headlines and the article in one window</caption>
+      <image>https://raw.githubusercontent.com/user236404/Wirespan/main/docs/images/window-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The same window in dark mode</caption>
+      <image>https://raw.githubusercontent.com/user236404/Wirespan/main/docs/images/window-dark.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-22">
+      <description>
+        <p>The first release under its own name.</p>
+      </description>
+    </release>
+  </releases>
+</component>

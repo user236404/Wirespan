@@ -5,14 +5,14 @@
  * byte-perfect copies of Shared/Article Rendering) handles dark mode
  * itself. What it can't do on Linux is name its fonts: its macOS rules
  * ask for -apple-system and ui-monospace, which WebKitGTK doesn't know.
- * Inter (bundled with Viaduct) stands in for SF Pro; in the NetNewsWire
- * (macOS) appearance the article pane loads it from Viaduct's own bundle
- * ("Viaduct Inter", nnw/article-fonts.css). The desktop's monospace font
+ * Inter (bundled with Wirespan) stands in for SF Pro; in the NetNewsWire
+ * (macOS) appearance the article pane loads it from Wirespan's own bundle
+ * ("Wirespan Inter", nnw/article-fonts.css). The desktop's monospace font
  * stands in for SF Mono.
  */
 @supports not (-webkit-touch-callout: none) {
 	body {
-		font-family: "Viaduct Inter", Inter, system-ui, sans-serif;
+		font-family: "Wirespan Inter", Inter, system-ui, sans-serif;
 	}
 }
 

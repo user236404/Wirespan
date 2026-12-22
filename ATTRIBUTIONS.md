@@ -1,79 +1,70 @@
 # Attributions
 
-Viaduct is a direct translation of the NetNewsWire architectural philosophy into the Linux ecosystem. We are deeply grateful to the original creators of NetNewsWire.
+Wirespan is MIT licensed (`LICENSE`). It stands on other people's work, and this
+file says whose. The full license texts are in `LICENSES/`, beside each font in
+`data/fonts/`, and in an installed copy under `share/licenses/`.
 
-## Core Inspiration
-- **NetNewsWire**: Original Mac and iOS application by [Brent Simmons](https://github.com/brentsimmons) and [Ranchero Software](https://github.com/Ranchero-Software). Licensed under the MIT License.
+## The two projects it comes from
 
-## Libraries and Software
+- **NetNewsWire**, by [Brent Simmons](https://inessential.com/),
+  [Ranchero Software](https://github.com/Ranchero-Software/NetNewsWire) and
+  contributors. The design, the way feeds are fetched, parsed and stored, and
+  the article themes come from it. MIT, `LICENSES/NetNewsWire.txt`.
+- **Viaduct**, by [Brandon LaRocque](https://github.com/VirInvictus/Viaduct).
+  The port of NetNewsWire to Rust and GTK 4 that Wirespan began as a fork of,
+  on 22 December 2026. MIT, `LICENSES/Viaduct.txt`. Its changelog and roadmap
+  up to then are in `docs/viaduct/`.
 
-Viaduct is built with the following open-source libraries:
+Wirespan is independent. Neither project makes, supports or endorses it.
 
-### Rust Ecosystem
-- **GTK4 (gtk-rs)**: Rust bindings for the GTK 4 library. (MIT License)
-- **tokio**: A runtime for writing reliable asynchronous applications with Rust. (MIT License)
-- **rusqlite**: Ergonomic bindings to SQLite. (MIT License)
-- **reqwest**: An easy and powerful Rust HTTP Client. (MIT/Apache 2.0)
-- **quick-xml**: High performance xml pull-reader/writer. (MIT License)
-- **serde**: A framework for serializing and deserializing Rust data structures efficiently and generically. (MIT/Apache 2.0)
-- **serde_json**: JSON serialization and deserialization for Rust. (MIT/Apache 2.0)
-- **ammonia**: A crate for cleaning up HTML from untrusted sources. (MIT/Apache 2.0)
-- **crossbeam-channel**: Multi-producer multi-consumer channels for message passing. (MIT/Apache 2.0)
-- **anyhow**: A trait-object based error type for easy idiomatic error handling in Rust applications. (MIT/Apache 2.0)
-- **thiserror**: A derive macro for the standard library's error trait. (MIT/Apache 2.0)
-- **tracing**: A framework for application-level tracing. (MIT License)
-- **url**: URL library for Rust. (MIT/Apache 2.0)
-- **jiff**: Date and time library for Rust. (MIT/Unlicense)
-- **md-5**: MD5 hash function. (MIT/Apache 2.0)
-- **lru**: A LRU cache implementation. (MIT License)
-- **dom_smoothie**: A port of Mozilla's Readability.js to Rust. (MIT License)
-- **vir-gtk**: VirInvictus's own shared widget kit (base stylesheet, rows and alert dialogs). MIT, consumed as a lock-pinned git dependency.
-- **oo7**: Freedesktop Secret Service credential storage (the Inoreader account credentials). (MIT License)
-- **ashpd**: xdg-desktop-portal client (Background portal for run-in-background). (MIT License)
-- **ksni**: StatusNotifierItem system tray. (MIT License)
-- **mimalloc**: Replacement allocator as a global `#[global_allocator]` in the binary crate. (MIT License)
-- **tracing-subscriber**: Log emission/filtering on top of `tracing`. (MIT License)
-- **WebKitGTK (webkit6)**: The Rust bindings and the WebKitGTK 6.0 library rendering the article pane. (LGPL-2.1+; bindings MIT/Apache)
+## Article themes
 
-## Bundled Icons
+From NetNewsWire, under its license: Default, Appanoose, Gray, Hyperlegible,
+Plum, Sepia and Verdana Revival by Ranchero Software; Biblioteca by Martín
+González Gómez; NewsFax and Promenade by Stuart Breckenridge; Tiqoe Dark by
+Justin Reeves. NewsFax is changed to use the Bedstead font. The `dark.css` and
+`linux.css` sheets beside some of them are Viaduct's and Wirespan's.
 
-Shipped as a GResource compiled into the binary (`data/icons/viaduct.gresource.xml`,
-source SVGs in `data/icons/hicolor/symbolic/actions/`):
+## Fonts
 
-- **Eight stock symbolics** (`view-sort-descending`, `edit-undo`, `view-paged`,
-  `send-to`, `format-justify-fill`, `audio-x-generic`, `image-x-generic`,
-  `video-x-generic`), copied unmodified from GNOME's
-  `adwaita-icon-theme`, which licenses its artwork under the GNU LGPL version 3
-  or CC-BY-SA 3.0 United States, at the recipient's choice; this project takes
-  the LGPL-3.0 option. They backstop icon lookups in environments whose icon
-  theme ships none of these names; a theme that carries a name keeps rendering
-  its own glyph.
-- The five `viaduct-*` symbolics installed at runtime (`viaduct/src/icons.rs`)
-  are drawn in-repo.
-- **Phosphor Icons** v2.0.8 (`data/icons/nnw/`, aliased `nnw-*-symbolic`):
-  twenty-six glyphs from the `regular`, `bold` and `fill` weights of
-  `phosphor-icons/core`, copied unmodified apart from the file names.
-  Copyright (c) 2023 Phosphor Icons, MIT License (full text in
-  `data/icons/nnw/LICENSE`). The NetNewsWire (macOS)
-  appearance uses them in place of SF Symbols; no Apple artwork is bundled.
+| Font | By | License |
+|---|---|---|
+| Inter 4.0 | The Inter Project Authors | SIL OFL 1.1, `data/fonts/inter/` |
+| Source Serif 4 | Adobe | SIL OFL 1.1, `data/fonts/sourceserif4/` |
+| JetBrains Mono | The JetBrains Mono Project Authors | SIL OFL 1.1, `data/fonts/jetbrainsmono/` |
+| Atkinson Hyperlegible Next | The Atkinson Hyperlegible Next Project Authors | SIL OFL 1.1, `data/fonts/atkinson/` |
+| Atkinson Hyperlegible (inside the Hyperlegible theme) | Braille Institute of America | SIL OFL 1.1, `data/themes/hyperlegible/OFL.txt` |
+| Charis SIL | SIL International, from Bitstream Charter by Matthew Carter | SIL OFL 1.1, `data/fonts/charis/` |
+| Lato | Łukasz Dziedzic | SIL OFL 1.1, `data/fonts/lato/` |
+| DejaVu Sans, DejaVu Sans Mono | The DejaVu fonts team, from Bitstream Vera | Bitstream Vera license, `data/fonts/dejavu/` |
+| Bedstead | Ben Harris | Public domain (CC0 1.0), `data/fonts/bedstead/` |
 
-## Bundled Fonts
+Charis SIL, Lato and DejaVu Sans Mono are repackaged as WOFF2 without other
+changes; DejaVu Sans is Debian's WOFF2 build. The rest are the files their
+projects released.
 
-Shipped in `data/fonts/` and installed at first run so the article pane can resolve them:
+## Icons
 
-- **Inter** (Regular, SemiBold, Bold; all three from the Inter 4.0 release): Rasmus Andersson. SIL Open Font License 1.1. SemiBold sets timeline titles in the NetNewsWire appearance, standing in for SF Pro's semibold.
-- **Source Serif 4** (Regular, Bold): Adobe. SIL Open Font License 1.1.
-- **JetBrains Mono** (Regular): JetBrains. SIL Open Font License 1.1.
-- **Atkinson Hyperlegible** (WebKit-side bundle): Braille Institute of America. SIL Open Font License 1.1.
+- The app icon, the swallow on the wire, and the five `wirespan-*` symbols in
+  `wirespan/src/icons.rs` are made for this project and share its license.
+- Everything in `data/icons/nnw/` and `data/icons/stock/` is from
+  [Phosphor Icons](https://phosphoricons.com/) 2.0.8, unchanged but for the
+  file names. MIT, `LICENSES/Phosphor-Icons.txt`.
 
-The NetNewsWire (macOS) appearance also serves these to the article pane (`viaduct-font://`), with Inter and Source Serif 4, as free stand-ins for the Mac fonts NetNewsWire's themes name; each family's license sits beside it in `data/fonts/<family>/`:
+No artwork from Apple, GNOME or NetNewsWire's app icon is included.
 
-- **Charis SIL** (Regular, Bold, Italic, Bold Italic; WOFF2 repackaged without changes): SIL International, based on Bitstream Charter by Matthew Carter. SIL Open Font License 1.1, Reserved Font Names "Charis" and "SIL". Stands in for Charter and Georgia.
-- **Lato** (Regular, Bold, Italic, Bold Italic; WOFF2 repackaged without changes): Łukasz Dziedzic. SIL Open Font License 1.1, Reserved Font Name "Lato". Stands in for Avenir.
-- **DejaVu Sans** (Book, Bold, Oblique, Bold Oblique; WOFF2 from Debian's fonts-dejavu-web) and **DejaVu Sans Mono** (Book, Bold; WOFF2 repackaged without changes): the DejaVu fonts team, from Bitstream Vera. Bitstream Vera license; DejaVu changes are public domain. Stand in for Verdana and Menlo.
-- **ModeSeven** (from NetNewsWire's NewsFax theme, which embeds it): Andrew Bulhak, freeware. Served from the bundle because the article pane's content policy refuses fonts embedded as data.
+## Rust crates
 
-Each family's OFL copyright notice travels with the upstream release; the license texts ship beside the fonts in the next packaging pass (OFL requires the notice accompany redistributions).
+`LICENSES/Rust-crates.md` lists every crate in the program with its license.
+Part of `wirespan/src/theme/portal.rs` is adapted from **vir-gtk**, the widget
+kit Viaduct shares with its sibling apps (MIT, `LICENSES/vir-gtk.txt`).
 
-## Other Components
-- **NetNewsWire Logic & Assets**: Portions of the architectural logic and design principles are derived from the [NetNewsWire repository](https://github.com/Ranchero-Software/NetNewsWire).
+The program also uses GTK 4, WebKitGTK, GStreamer and GLib from the system or
+the Flatpak runtime. They are under the LGPL and are not part of this project.
+
+## Pictures in the README
+
+The window shows made-up feeds. The photographs in them are free to use: the
+Hubble eXtreme Deep Field by NASA and the Falcon 9 with DSCOVR by SpaceX, both
+public domain; the espresso by Rachel Michetti for Pikolo Espresso Bar and
+Chelsea the cat by Stéfan van der Walt, both CC0.
