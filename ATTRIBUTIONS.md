@@ -11,9 +11,9 @@ file says whose. The full license texts are in `LICENSES/`, beside each font in
   contributors. The design, the way feeds are fetched, parsed and stored, and
   the article themes come from it. MIT, `LICENSES/NetNewsWire.txt`.
 - **Viaduct**, by [Brandon LaRocque](https://github.com/VirInvictus/Viaduct).
-  The port of NetNewsWire to Rust and GTK 4 that Wirespan began as a fork of,
-  on 22 December 2026. MIT, `LICENSES/Viaduct.txt`. Its changelog and roadmap
-  up to then are in `docs/viaduct/`.
+  The port of NetNewsWire to Rust and GTK 4 that Wirespan was originally based
+  on, up to version 4.5.0. MIT, `LICENSES/Viaduct.txt`. Its changelog and roadmap
+  up to that version are in `docs/viaduct/`.
 
 Wirespan is independent. Neither project makes, supports or endorses it.
 

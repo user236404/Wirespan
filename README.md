@@ -141,7 +141,7 @@ Press <kbd>Ctrl</kbd> <kbd>?</kbd> in the app for the full list.
 <table>
 <tr>
 <td width="50%" valign="top"><b><a href="https://github.com/Ranchero-Software/NetNewsWire">NetNewsWire</a></b><br>By Brent Simmons and contributors. The design, the way feeds are fetched and stored, and the article themes come from here. On a Mac, iPhone or iPad, <a href="https://netnewswire.com/">get the original</a>.</td>
-<td width="50%" valign="top"><b><a href="https://github.com/VirInvictus/Viaduct">Viaduct</a></b><br>By Brandon LaRocque. Viaduct first brought NetNewsWire’s ideas to Linux in Rust and GTK 4. Wirespan began as a fork of it and keeps its full history.</td>
+<td width="50%" valign="top"><b><a href="https://github.com/VirInvictus/Viaduct">Viaduct</a></b><br>By Brandon LaRocque. Viaduct first brought NetNewsWire’s ideas to Linux in Rust and GTK 4. Wirespan was originally based on it and now goes its own way.</td>
 </tr>
 </table>
 

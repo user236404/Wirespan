@@ -2,7 +2,7 @@
 
 ## 1.0.0 (not released yet)
 
-The first version under its own name. Wirespan began as a fork of
+The first version. Wirespan was originally based on
 [Viaduct](https://github.com/VirInvictus/Viaduct) 4.5.0; what came before is in
 [`docs/viaduct/changelog.md`](docs/viaduct/changelog.md).
 

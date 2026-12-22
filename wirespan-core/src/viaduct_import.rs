@@ -1,7 +1,7 @@
 // Copyright (c) 2026 user236404
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-//! Wirespan began as a fork of Viaduct, and people who read with that move
+//! Wirespan was originally based on Viaduct, and people who read with that move
 //! over with everything they had: the first start copies Viaduct's feeds,
 //! articles, stars and sync account. Viaduct's own files stay as they were.
 
