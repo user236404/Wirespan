@@ -1,0 +1,65 @@
+/* A video in the article, before it plays: its picture (or a black box)
+ * with a play button on it, linked to the video. The player that takes its
+ * place is drawn by `article_video.js` over the same box. The button is
+ * plain shapes: a `backdrop-filter` or an SVG picture on it held up the
+ * first article by half a second or more. */
+.viaduct-video {
+  display: block;
+  position: relative;
+  box-sizing: border-box;
+  width: min(100%, calc(80vh * var(--ratio, 1.7778)));
+  aspect-ratio: var(--ratio);
+  margin: 0 0 1em;
+  overflow: hidden;
+  background: #000;
+}
+.viaduct-video > a, .viaduct-video > a:hover {
+  display: block;
+  height: 100%;
+  border: 0 !important;
+  background: none !important;
+  text-decoration: none !important;
+}
+.viaduct-video > a > img {
+  display: block;
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+/* With a known shape the picture fits the box; otherwise it makes it. */
+.viaduct-video[style*="--ratio"] > a,
+.viaduct-video[style*="--ratio"] > a > img {
+  position: absolute;
+  inset: 0;
+  height: 100% !important;
+  object-fit: contain;
+}
+.viaduct-video[data-player] > a > img { object-fit: cover; }
+.viaduct-video > a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 64px;
+  height: 64px;
+  margin: auto;
+  border-radius: 50%;
+  background: rgba(40, 40, 40, 0.7);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.18);
+}
+.viaduct-video > a::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 30px;
+  height: 30px;
+  margin: auto;
+  background: #fff;
+  clip-path: path("M8.75 5.75v18.5c0 1.25 1.25 1.88 2.25 1.25l14.38-9.25c1-.63 1-2 0-2.63L11 4.5C10 3.88 8.75 4.63 8.75 5.75z");
+}
+.viaduct-video > a:hover::after { background-color: rgba(75, 75, 75, 0.75); }
+@media print { .viaduct-video > a::before, .viaduct-video > a::after { display: none; } }

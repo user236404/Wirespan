@@ -263,7 +263,7 @@ fn general(settings: &gio::Settings, parent: &ViaductWindow) -> gtk::Widget {
             dialog::video_mode_index_to_nick,
         ),
     );
-    pane.help("For YouTube and Vimeo videos in articles.");
+    pane.help("For videos in articles.");
     pane.widget()
 }
 

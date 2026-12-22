@@ -29,8 +29,8 @@
 //!   `ui/article_renderer.rs::THEMES` with a `default` schema nick, which
 //!   `ui/preferences_dialog.rs` maps like the others).
 //!
-//! * `ui/article_pane_view.rs::present_video_dialog` →
-//!   [`glass::frame_video`] (the video window's glass frame).
+//! * `ui/article_video.rs::VideoWindow::open` → [`glass::frame_video`]
+//!   (the glass frame of a video popped out of its article).
 //!
 //! * `ui/article_renderer.rs::render_themed` → [`article::theme_css`]
 //!   and `lookup_bundled_font` → [`article::font`]: each article theme in

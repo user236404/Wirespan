@@ -12,10 +12,10 @@
 //! The per-renderer `WebContext` is the architectural improvement promised
 //! in `roadmap.md` Phase 18: `viaduct-img://` and `viaduct-font://` scheme
 //! handlers used to be registered globally on `WebContext::default()`,
-//! which leaked them into every other WebView in the process (the video
-//! playback dialog, future preview / multi-window WebViews). With this
+//! which leaked them into every other WebView in the process (a video's
+//! own window, future preview / multi-window WebViews). With this
 //! commit each `ArticleRenderer` owns its own context and registers the
-//! schemes only there. The video dialog continues to use the default
+//! schemes only there. A video's own window uses the default
 //! context — it doesn't need our schemes.
 //!
 //! NetNewsWire counterpart: the `ArticleRenderer` class in `Mac/Article`
@@ -29,7 +29,8 @@ use std::sync::Arc;
 use webkit6::prelude::WebViewExt;
 
 use crate::network::ImageCache;
-use crate::ui::article_renderer::{self, PageUpdate};
+use crate::ui::article_renderer::{self, PageUpdate, Scroll};
+use crate::ui::article_video;
 
 mod imp {
     use super::*;
@@ -55,6 +56,9 @@ mod imp {
         /// The draw that last loaded a page whole; `None` before the first
         /// and once that page is gone.
         pub loaded: Cell<Option<u32>>,
+        /// Whether the page may run a video player
+        /// (`article_video::unlock`).
+        pub unlocked: Cell<bool>,
         /// Called when a page updated in place has other text or styles.
         pub on_changed: OnceCell<Box<dyn Fn()>>,
     }
@@ -110,8 +114,8 @@ impl ArticleRenderer {
         let imp = self.imp();
 
         // Per-renderer WebContext. Default `WebContext::default()` is
-        // shared with the video-dialog WebView (in
-        // `ArticlePaneView::present_video_dialog`); registering schemes
+        // shared with the video window's WebView (in
+        // `article_video::VideoWindow`); registering schemes
         // there used to leak our handlers into the embed iframe. With
         // a fresh context the handlers stay scoped to *this* renderer.
         let context = webkit6::WebContext::new();
@@ -130,9 +134,15 @@ impl ArticleRenderer {
         article_renderer::install_font_uri_scheme(&context);
 
         let network_session = webkit6::NetworkSession::new_ephemeral();
+        // A video starts, with sound, on the click that asked for it. The
+        // only players in the page are Viaduct's (`article_video.rs`).
+        let policies = webkit6::WebsitePolicies::builder()
+            .autoplay(webkit6::AutoplayPolicy::Allow)
+            .build();
         let web_view = webkit6::WebView::builder()
             .web_context(&context)
             .network_session(&network_session)
+            .website_policies(&policies)
             .vexpand(true)
             .hexpand(true)
             .build();
@@ -155,7 +165,8 @@ impl ArticleRenderer {
         article_renderer::install_link_interceptor(&web_view);
         article_renderer::install_hover_url_overlay(&web_view, &imp.url_overlay.get());
 
-        imp.overlay.set_child(Some(&web_view));
+        imp.overlay
+            .set_child(Some(&article_video::stage(&web_view)));
 
         let _ = imp.web_context.set(context);
         let _ = imp.web_view.set(web_view);
@@ -179,6 +190,7 @@ impl ArticleRenderer {
         view.connect_web_process_terminated(move |_, status| {
             if let Some(renderer) = weak.upgrade() {
                 renderer.imp().loaded.set(None);
+                renderer.stop_videos();
                 f(&renderer, status);
             }
         });
@@ -193,13 +205,17 @@ impl ArticleRenderer {
         theme: article_renderer::Theme,
         substitutions: article_renderer::ArticleSubstitutions,
         base_uri: Option<&str>,
-        scroll: article_renderer::Scroll,
+        scroll: Scroll,
     ) {
         let imp = self.imp();
         let Some(view) = imp.web_view.get() else {
             tracing::warn!("ArticleRenderer::render_themed before bootstrap");
             return;
         };
+        // The same article drawn again keeps its video playing.
+        if scroll == Scroll::ToTop {
+            self.stop_videos();
+        }
         let draw = imp.draws.get().wrapping_add(1);
         imp.draws.set(draw);
         // The link under the pointer belonged to the page as it was.
@@ -207,12 +223,11 @@ impl ArticleRenderer {
 
         let html = article_renderer::themed_page(theme, substitutions, base_uri, draw);
         let Some(loaded) = imp.loaded.get() else {
-            self.load_page(draw, &html, base_uri);
+            self.load_page(draw, &html);
             return;
         };
         let weak = self.downgrade();
         let page = html.clone();
-        let page_base = base_uri.map(str::to_owned);
         article_renderer::update_in_place(view, loaded, &html, base_uri, scroll, move |update| {
             let Some(renderer) = weak.upgrade() else {
                 return;
@@ -228,17 +243,80 @@ impl ArticleRenderer {
                     }
                 }
                 PageUpdate::Same => {}
-                PageUpdate::NotLoaded => renderer.load_page(draw, &page, page_base.as_deref()),
+                PageUpdate::NotLoaded => renderer.load_page(draw, &page),
             }
         });
     }
 
-    /// Load `html`, the page of draw number `draw`, whole.
-    fn load_page(&self, draw: u32, html: &str, base_uri: Option<&str>) {
+    /// Load `html`, the page of draw number `draw`, whole. It loads under
+    /// Viaduct's own address, which is what a video's player is told, and
+    /// not some article's; its `<base>` carries the article's for links.
+    fn load_page(&self, draw: u32, html: &str) {
         let imp = self.imp();
         if let Some(view) = imp.web_view.get() {
+            self.stop_videos();
             imp.loaded.set(Some(draw));
-            view.load_html(html, base_uri);
+            view.load_html(html, Some(&article_video::page_origin()));
+        }
+    }
+
+    /// Play the video linked to `href` where it stands in the article,
+    /// scrolling to it with `reveal`. `done` gets whether it is there.
+    pub fn play_video(
+        &self,
+        href: &str,
+        embed: bool,
+        reveal: bool,
+        done: impl FnOnce(bool) + 'static,
+    ) {
+        let imp = self.imp();
+        let Some(view) = imp.web_view.get() else {
+            return done(false);
+        };
+        article_video::unlock(view, embed);
+        let was_unlocked = imp.unlocked.replace(true);
+        let draw = imp.draws.get();
+        let play = serde_json::json!({ "name": "play", "href": href, "reveal": reveal });
+        article_video::command(
+            view,
+            &play,
+            glib::clone!(
+                #[weak(rename_to = renderer)]
+                self,
+                move |answer| {
+                    let playing = answer == "playing";
+                    if !playing && !was_unlocked && renderer.imp().draws.get() == draw {
+                        renderer.stop_videos();
+                    }
+                    done(playing);
+                }
+            ),
+        );
+    }
+
+    /// The video linked to `href` left its own window: it goes on from
+    /// there in the article, if it still stands there.
+    pub fn return_video(&self, href: &str, playback: &article_video::Playback) {
+        let imp = self.imp();
+        if let (Some(view), true) = (imp.web_view.get(), imp.unlocked.get()) {
+            let back = serde_json::json!({ "name": "popIn", "href": href, "state": playback });
+            article_video::command(view, &back, |_| {});
+        }
+    }
+
+    /// Stop the videos in the page and lock it down again.
+    fn stop_videos(&self) {
+        let imp = self.imp();
+        if let (Some(view), true) = (imp.web_view.get(), imp.unlocked.replace(false)) {
+            article_video::command(view, &serde_json::json!({ "name": "stop" }), |_| {});
+            article_video::lock(view);
+        }
+    }
+
+    /// Hear what the article's video players have to say.
+    pub fn connect_video_message(&self, f: impl Fn(article_video::Message) + 'static) {
+        if let Some(view) = self.imp().web_view.get() {
+            article_video::listen(view, f);
         }
     }
 
@@ -256,6 +334,7 @@ impl ArticleRenderer {
     /// still on the page.
     pub fn clear(&self) {
         let imp = self.imp();
+        self.stop_videos();
         if let (Some(view), Some(_)) = (imp.web_view.get(), imp.loaded.get()) {
             article_renderer::empty_page(view);
         }
@@ -267,6 +346,7 @@ impl ArticleRenderer {
     pub fn idle(&self) {
         let imp = self.imp();
         if let Some(view) = imp.web_view.get() {
+            self.stop_videos();
             // An update still on its way finds a newer draw and gives up.
             imp.draws.set(imp.draws.get().wrapping_add(1));
             imp.loaded.set(None);
@@ -529,6 +609,71 @@ mod tests {
             assert_eq!(run(&renderer, "document.body.innerHTML").await, "");
             show(&renderer, theme, second(), SECOND, Scroll::ToTop).await;
             assert_eq!(renderer.imp().loaded.get(), loaded);
+            window.destroy();
+        });
+    }
+
+    /// A video plays in the article through a redraw of it and ends with
+    /// it, and scripts are on only for as long.
+    #[gtk::test]
+    fn a_video_plays_until_its_article_goes() {
+        if gtk::Settings::default().is_none() {
+            return;
+        }
+        glib::MainContext::default().block_on(async {
+            // Nothing answers at the discard port.
+            const VIDEO: &str = "http://127.0.0.1:9/a.mp4";
+            const PLAYER: &str = "document.querySelector('.viaduct-video')\
+                ?.shadowRoot?.querySelector('.player')";
+            let play = async |renderer: &ArticleRenderer, href: &str| {
+                let (tell, told) = tokio::sync::oneshot::channel();
+                renderer.play_video(href, false, false, move |playing| {
+                    let _ = tell.send(playing);
+                });
+                told.await.expect("an answer")
+            };
+            let scripts = |renderer: &ArticleRenderer| {
+                let view = renderer.web_view().expect("bootstrapped");
+                webkit6::prelude::WebViewExt::settings(&view)
+                    .expect("a web view has them")
+                    .enables_javascript()
+            };
+
+            let (window, renderer) = renderer();
+            let theme = theme_by_id("default");
+            let with_video = || ArticleSubstitutions {
+                // Raw, as a feed has it: drawing it makes the picture.
+                body: format!(
+                    "<p>Text</p><video controls src=\"{VIDEO}\"></video><p>End of {FIRST}</p>"
+                ),
+                ..article("A video", FIRST, "")
+            };
+            show(&renderer, theme, with_video(), FIRST, Scroll::ToTop).await;
+            assert!(!play(&renderer, "http://127.0.0.1:9/other.mp4").await);
+            assert!(!scripts(&renderer), "nothing plays");
+
+            assert!(play(&renderer, VIDEO).await);
+            assert!(scripts(&renderer));
+            run(
+                &renderer,
+                &format!("Object.assign({PLAYER}, {{ kept: true }}); ''"),
+            )
+            .await;
+            let kept = format!("String({PLAYER}?.kept ?? 'gone')");
+            assert_eq!(run(&renderer, &kept).await, "true");
+
+            // The feed's icon arrives.
+            let mut with_icon = with_video();
+            with_icon.avatar_src = "data:image/gif;base64,R0lGODlhAgABAAAAACw=".to_owned();
+            show(&renderer, theme, with_icon, FIRST, Scroll::Keep).await;
+            assert_eq!(run(&renderer, &kept).await, "true");
+            assert!(scripts(&renderer));
+
+            // Another article, and back.
+            show(&renderer, theme, second(), SECOND, Scroll::ToTop).await;
+            assert!(!scripts(&renderer));
+            show(&renderer, theme, with_video(), FIRST, Scroll::ToTop).await;
+            assert_eq!(run(&renderer, &kept).await, "gone");
             window.destroy();
         });
     }

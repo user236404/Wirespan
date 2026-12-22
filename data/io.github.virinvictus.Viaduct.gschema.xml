@@ -166,14 +166,13 @@
 
     <key name="video-playback-mode" enum="io.github.virinvictus.Viaduct.VideoPlaybackMode">
       <default>"in-pane"</default>
-      <summary>How to play YouTube / Vimeo videos detected in articles</summary>
+      <summary>How to play the videos in articles</summary>
       <description>
-        "in-pane" opens the video inside a sandboxed playback dialog backed by
-        a fresh WebKit instance scoped to the embed origin (destroyed when the
-        dialog closes so memory is reclaimed). "external" hands the URL off to
-        the system default handler (xdg-open). "disabled" hides the play button
-        entirely. The article-pane WebView's lockdown profile is unchanged in
-        every mode — playback is opt-in and isolated.
+        "in-pane" plays a video where it stands in its article, with a button
+        that pops it out into a window of its own. "external" hands the URL
+        off to the system default handler (xdg-open). "disabled" hides the
+        play button in the toolbar. Nothing plays, and the article view stays
+        locked down, until a video's play button is clicked.
       </description>
     </key>
 

@@ -905,6 +905,7 @@ impl ViaductWindow {
                         .unwrap_or_default(),
                     date_published: article.date_published,
                     video: detected,
+                    lead_video: crate::network::video_thumbs::lead_video(&article),
                 },
             );
             // Adaptive layout (v1.5.5): when the inner split view is
