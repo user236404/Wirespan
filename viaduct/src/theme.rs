@@ -2,27 +2,9 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-use gtk::prelude::*;
+mod portal;
 
-pub fn system_is_dark() -> bool {
-    vir_gtk::portal::system_is_dark()
-}
-pub fn is_dark() -> bool {
-    vir_gtk::portal::is_dark()
-}
-pub fn connect_dark_changed<F>(owner: &impl IsA<gtk::glib::Object>, f: F)
-where
-    F: Fn(bool) + 'static,
-{
-    vir_gtk::portal::connect_dark_changed(owner, f)
-}
-
-pub fn init(settings: Option<gtk::gio::Settings>) {
-    // Positional args: (portal settings key, default_dark). The `false`
-    // is the recorded no-portal default = light (spec.md §12.3; the
-    // recorded divergence from the Colophon pilot, which degrades dark).
-    vir_gtk::portal::init(settings, Some("color-scheme"), false);
-}
+pub use portal::{connect_dark_changed, init, is_dark, system_is_dark};
 
 /// The app-owned sheet: Viaduct's deliberate overrides over vir-gtk's
 /// `base_css` plus its own classes, written against the `--c-*` custom
