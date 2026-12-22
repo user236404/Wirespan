@@ -38,11 +38,24 @@ pub enum ViaductError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    #[error("credentials error: {0}")]
-    Credentials(String),
+    #[error("the desktop's keyring failed: {0}")]
+    Keyring(Box<oo7::dbus::Error>),
 
-    #[error(transparent)]
-    Generic(#[from] anyhow::Error),
+    #[error("the background permission request failed: {0}")]
+    Background(Box<ashpd::Error>),
+}
+
+// Boxed: both are large, and every `Result` would carry their size.
+impl From<oo7::dbus::Error> for ViaductError {
+    fn from(err: oo7::dbus::Error) -> Self {
+        ViaductError::Keyring(Box::new(err))
+    }
+}
+
+impl From<ashpd::Error> for ViaductError {
+    fn from(err: ashpd::Error) -> Self {
+        ViaductError::Background(Box::new(err))
+    }
 }
 
 impl From<rusqlite::Error> for ViaductError {
@@ -68,13 +81,8 @@ pub enum NetworkError {
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 
-    /// Used by `feed_discovery::discover_feed` when the response carries
-    /// a `reqwest::Error` we want to surface verbatim (vs. the `Http`
-    /// branch, which is only used for the `From` impl). Same shape, but
-    /// the discoverer constructs it explicitly so the call site reads
-    /// as "discovery failed at the network layer," not "general HTTP."
-    #[error("reqwest error during feed discovery: {0}")]
-    Reqwest(reqwest::Error),
+    #[error("the response is larger than {limit_bytes} bytes")]
+    TooLarge { limit_bytes: usize },
 
     #[error("invalid url: {0}")]
     InvalidUrl(#[from] url::ParseError),
@@ -104,6 +112,10 @@ pub enum NetworkError {
     /// auth problems must not alias into it.
     #[error("authentication failed: {0}")]
     Auth(String),
+
+    /// A sync server kept sending more pages of a list without an end.
+    #[error("the server's article list never ends")]
+    EndlessList,
 
     /// `feed_discovery::discover_feed` exhausted both passes (URL
     /// didn't parse as a feed, no `<link rel="alternate">` in the HTML).

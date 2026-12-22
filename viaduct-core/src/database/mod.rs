@@ -7,7 +7,6 @@ pub mod articles;
 pub mod delegate;
 pub mod opml;
 pub mod settings;
+mod storage;
 pub mod sync;
-pub mod worker;
-
-pub use worker::{DbOp, read_channel, spawn_db_worker, spawn_read_workers, spawn_sync_worker};
+mod worker;

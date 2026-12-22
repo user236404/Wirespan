@@ -28,6 +28,8 @@ use std::io::Cursor;
 use std::time::Duration;
 use thiserror::Error;
 
+use super::article_renderer::limit_nesting;
+
 /// Runtime cap on input HTML size. Tuned for the peak-RSS budget — anything
 /// larger is usually an adtech-heavy page that wasn't going to extract well
 /// anyway.
@@ -37,17 +39,6 @@ pub const INPUT_SIZE_CAP: usize = 5 * 1024 * 1024;
 /// article in it". Avoids a network round-trip when the feed publisher has
 /// been generous with `<content:encoded>`.
 const FULL_TEXT_MIN: usize = 1024;
-
-/// Matches `ArticleExtractorState` in NNW. The UI button reflects this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReaderState {
-    Ready,
-    Processing,
-    Complete,
-    Failed,
-    #[allow(dead_code)]
-    Cancelled,
-}
 
 #[derive(Debug, Error)]
 pub enum ReaderError {
@@ -86,7 +77,8 @@ pub async fn extract(
     // `readability::extractor::extract` is CPU-bound (html5ever parse +
     // scoring tree walk). `spawn_blocking` keeps tokio worker threads free.
     let task = tokio::task::spawn_blocking(move || {
-        let mut reader = Cursor::new(html.into_bytes());
+        let html = limit_nesting(&html);
+        let mut reader = Cursor::new(html.as_bytes());
         readability::extractor::extract(&mut reader, &parsed_url)
     });
 
@@ -144,4 +136,26 @@ async fn fetch_article_html(url: &str) -> Result<String, ReaderError> {
         "reader_view: fetched"
     );
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page nested deeper than any real one. It must come back as an
+    /// answer: running out of stack would take the whole app down.
+    #[tokio::test]
+    async fn a_very_deeply_nested_page_does_not_crash() {
+        let depth = 100_000;
+        let html = format!(
+            "<html><body>{}<p>{}</p>{}</body></html>",
+            "<div>".repeat(depth),
+            "Words, and more words. ".repeat(100),
+            "</div>".repeat(depth)
+        );
+        let content = extract("https://example.com/a", Some(&html))
+            .await
+            .expect("extracted");
+        assert!(content.contains("Words, and more words."));
+    }
 }

@@ -57,6 +57,12 @@ fn answer(seen: &Seen) -> (u16, &'static str, String) {
             "application/json",
             r#"{"tags":[{"id":"user/-/state/com.google/starred"},{"id":"user/-/label/Tech","type":"folder","unread_count":1}]}"#.into(),
         ),
+        // Not what FreshRSS does: page after page with no end.
+        "/reader/api/0/stream/items/ids" if seen.target.contains("starred") => (
+            200,
+            "application/json",
+            r#"{"itemRefs":[{"id":"312840"}],"continuation":"312840"}"#.into(),
+        ),
         "/reader/api/0/stream/items/ids" => (
             200,
             "application/json",
@@ -165,7 +171,7 @@ async fn freshrss_login_subscriptions_and_first_articles() {
 
     // The first sync's article fetch: unread ids, then their contents.
     let unread = caller
-        .retrieve_item_ids(&auth, ItemIDType::Unread, None)
+        .retrieve_item_ids(&auth, ItemIDType::Unread)
         .await
         .expect("unread ids");
     assert_eq!(unread, vec!["312840".to_string()]);
@@ -245,4 +251,29 @@ async fn freshrss_api_url_typed_in_full_is_used_as_is() {
     let seen = log.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].target, "/api/greader.php/accounts/ClientLogin");
+}
+
+/// A server whose list never ends used to keep the sync going, and its
+/// memory growing, until Viaduct was closed.
+#[tokio::test]
+async fn an_endless_item_list_is_an_error() {
+    let (base, log) = freshrss().await;
+    let caller = ReaderAPICaller::with_endpoint(ReaderAPIVariant::FreshRSS, Some(&base));
+
+    let ids = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        caller.retrieve_item_ids(AUTH, ItemIDType::Starred),
+    )
+    .await
+    .expect("the sync goes on");
+    assert!(ids.is_err());
+
+    // Ids that can't be sent make no request at all.
+    let before = log.lock().unwrap().len();
+    let entries = caller
+        .retrieve_entries(AUTH, &["not-a-number".to_string()])
+        .await
+        .expect("nothing to fetch");
+    assert!(entries.is_empty());
+    assert_eq!(log.lock().unwrap().len(), before);
 }

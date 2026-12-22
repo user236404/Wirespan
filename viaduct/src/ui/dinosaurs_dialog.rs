@@ -25,7 +25,6 @@ use std::rc::Rc;
 use crate::models::Feed;
 use crate::ui::activity_dialog::status_page;
 use crate::ui::rows;
-use crate::ui::sidebar_view::display_name_for_feed;
 use crate::ui::window::ViaductWindow;
 
 /// NNW `DinosaursWindowController.savedMonthThreshold` default and
@@ -261,9 +260,10 @@ fn dinosaurs(
         .collect();
     rows.sort_by(|a, b| {
         a.newest.cmp(&b.newest).then_with(|| {
-            display_name_for_feed(&a.feed)
+            a.feed
+                .display_name()
                 .to_lowercase()
-                .cmp(&display_name_for_feed(&b.feed).to_lowercase())
+                .cmp(&b.feed.display_name().to_lowercase())
         })
     });
     rows
@@ -278,7 +278,7 @@ fn populate(list: &gtk::ListBox, rows: &[Dinosaur]) {
         date.add_css_class("dim-label");
         date.add_css_class("numeric");
         let list_row = rows::row(
-            &display_name_for_feed(&row.feed),
+            &row.feed.display_name(),
             Some(&row.feed.url),
             Some(date.upcast_ref()),
         );

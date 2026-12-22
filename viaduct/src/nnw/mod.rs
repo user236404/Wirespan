@@ -42,9 +42,7 @@
 //!   [`thumbnails`] can read Viaduct's image disk cache directly.
 //!
 //! [`toolbar`] and [`statusbar`] also rearrange Viaduct's own widgets
-//! (found by their template ids) rather than replace them, and use
-//! `ui/sidebar_view.rs::display_name_for_feed`, made `pub(crate)` for
-//! the window title.
+//! (found by their template ids) rather than replace them.
 
 pub mod accounts;
 pub mod arrows;

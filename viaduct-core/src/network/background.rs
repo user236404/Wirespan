@@ -10,10 +10,8 @@ pub async fn request_background_permission() -> Result<bool> {
         .reason("Viaduct needs to refresh feeds in the background to keep your news up to date.")
         .auto_start(true)
         .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("Background portal request failed: {}", e))?
-        .response()
-        .map_err(|e| anyhow::anyhow!("Background portal response failed: {}", e))?;
+        .await?
+        .response()?;
 
     Ok(response.run_in_background())
 }

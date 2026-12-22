@@ -16,11 +16,13 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use gtk::glib;
 use gtk::prelude::*;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use tracing_subscriber::{EnvFilter, fmt};
 use viaduct::database::accounts::Account;
-use viaduct::{database, fonts, icons, paths, ui};
+use viaduct::{fonts, icons, paths, ui};
+
+/// How long after the window opens `Account::maintain_storage` runs.
+const STORAGE_MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn main() -> glib::ExitCode {
     // v2.6.14: tune mimalloc's idle-page purge before its global heap
@@ -102,34 +104,6 @@ fn main() -> glib::ExitCode {
     // Debug-mode periodic memory ticker (no-op outside --debug).
     viaduct::spawn_debug_memory_ticker();
 
-    let (db_tx, db_rx) = mpsc::channel(256);
-    if let Err(e) = database::spawn_db_worker(db_rx) {
-        error!(?e, "Failed to spawn database worker; aborting");
-        return glib::ExitCode::FAILURE;
-    }
-
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    if let Err(e) = database::spawn_sync_worker(sync_rx) {
-        error!(?e, "Failed to spawn sync worker; aborting");
-        return glib::ExitCode::FAILURE;
-    }
-
-    // v2.8.0: read-only connection pool. The Sender goes to Account so READ
-    // ops bypass the single writer and run concurrently with it. The reader
-    // threads start *after* Account::new below, so they open onto an
-    // already-initialized, WAL-configured articles DB.
-    let (read_tx, read_rx) = database::read_channel();
-
-    let account = Arc::new(
-        viaduct::block_on_runtime(Account::new(db_tx, Some(read_tx), sync_tx))
-            .expect("Failed to initialize Account"),
-    );
-
-    if let Err(e) = database::spawn_read_workers(read_rx) {
-        error!(?e, "Failed to spawn read workers; aborting");
-        return glib::ExitCode::FAILURE;
-    }
-
     let app = gtk::Application::builder()
         .application_id(viaduct::preferences::APP_ID)
         // HANDLES_OPEN: the feed:/feeds: handler (desktop file MimeType)
@@ -138,6 +112,31 @@ fn main() -> glib::ExitCode {
         // routes the second invocation to the primary automatically).
         .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
         .build();
+
+    // Strip our own `--debug` flag from argv before handing it to GTK —
+    // GApplication parses argv itself and bails on unknown options.
+    // `init_tracing` already pulled the flag's intent into the global
+    // DEBUG_MODE atomic, so the filtered argv is fully equivalent.
+    let args: Vec<String> = std::env::args().filter(|a| a != "--debug").collect();
+
+    // Viaduct is already running (a second launch, or a feed link clicked
+    // in the browser): hand it the arguments and stop. This has to come
+    // before the databases, which the running instance has open; a second
+    // launch used to clean them up behind its back.
+    if let Err(err) = app.register(gtk::gio::Cancellable::NONE) {
+        warn!(?err, "couldn't register the application");
+    }
+    if app.is_remote() {
+        return app.run_with_args(&args);
+    }
+
+    let account = match viaduct::block_on_runtime(Account::open_signed_in()) {
+        Ok(account) => Arc::new(account),
+        Err(err) => {
+            error!(?err, "failed to open the account; aborting");
+            return glib::ExitCode::FAILURE;
+        }
+    };
 
     let account_for_activate = account.clone();
     app.connect_activate(move |app| build_ui(app, account_for_activate.clone()));
@@ -199,11 +198,6 @@ fn main() -> glib::ExitCode {
     // The unread count on the launcher icon (NetNewsWire's dock badge).
     viaduct::launcher::wire(&app);
 
-    // Strip our own `--debug` flag from argv before handing it to GTK —
-    // GApplication parses argv itself and bails on unknown options.
-    // `init_tracing` already pulled the flag's intent into the global
-    // DEBUG_MODE atomic, so the filtered argv is fully equivalent.
-    let args: Vec<String> = std::env::args().filter(|a| a != "--debug").collect();
     let exit = app.run_with_args(&args);
 
     // At-exit memory snapshot so every session has a record of its peak.
@@ -213,28 +207,7 @@ fn main() -> glib::ExitCode {
 }
 
 fn log_session_memory_summary() {
-    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
-        return;
-    };
-    let mut rss_kb = 0u64;
-    let mut hwm_kb = 0u64;
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
-            rss_kb = rest
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
-            hwm_kb = rest
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-        }
-    }
-    let rss_mb = rss_kb / 1024;
-    let peak_mb = hwm_kb / 1024;
+    let (rss_mb, peak_mb) = viaduct::read_memory_mb();
     let budget_mb = 600u64;
     if peak_mb > budget_mb {
         tracing::warn!(
@@ -369,9 +342,16 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
         viaduct::preferences::apply_color_scheme(&settings);
         viaduct::preferences::apply_fonts(&settings);
     }
-    let window = ui::window::ViaductWindow::new(app, account);
+    let window = ui::window::ViaductWindow::new(app, account.clone());
     viaduct::nnw::restore::apply_window_size(&window);
     viaduct::nnw::restore::apply_panes(&window);
     viaduct::nnw::warmup::schedule(&window);
     window.present();
+
+    // Compacting the databases and sweeping the caches can take seconds,
+    // so they wait until the window is up and its first lists are loaded.
+    viaduct::spawn_on_runtime(async move {
+        tokio::time::sleep(STORAGE_MAINTENANCE_DELAY).await;
+        account.maintain_storage().await;
+    });
 }

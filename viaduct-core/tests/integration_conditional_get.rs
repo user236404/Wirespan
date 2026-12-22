@@ -3,7 +3,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use viaduct_core::database::accounts::Account;
-use viaduct_core::database::worker::{spawn_db_worker, spawn_sync_worker};
+use viaduct_core::database::delegate::LocalAccountDelegate;
 use viaduct_core::models::{Feed, FeedSettings};
 use viaduct_core::network::fetcher::AccountRefresher;
 
@@ -65,29 +65,6 @@ async fn spawn_feed_server() -> std::io::Result<u16> {
     Ok(port)
 }
 
-fn blank_settings(feed_id: &str, url: &str) -> FeedSettings {
-    FeedSettings {
-        feed_id: feed_id.to_string(),
-        feed_url: url.to_string(),
-        home_page_url: None,
-        icon_url: None,
-        favicon_url: None,
-        edited_name: None,
-        content_hash: None,
-        last_modified: None,
-        etag: None,
-        date_created: None,
-        max_age: None,
-        authors_json: None,
-        folder_relationship_json: None,
-        last_check_date: None,
-        reader_view_always_enabled: false,
-        new_article_notifications_enabled: false,
-        last_response_code: None,
-        favicon_discovery_at: None,
-    }
-}
-
 fn feed_for(url: &str) -> Feed {
     Feed {
         id: url.to_string(),
@@ -105,12 +82,8 @@ fn feed_for(url: &str) -> Feed {
 async fn failed_parse_does_not_store_conditional_get() {
     redirect_xdg_to_tempdir();
 
-    let (db_tx, db_rx) = mpsc::channel(256);
-    spawn_db_worker(db_rx).expect("Failed to spawn db worker");
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    spawn_sync_worker(sync_rx).expect("Failed to spawn sync worker");
     let account = std::sync::Arc::new(
-        Account::new(db_tx, None, sync_tx)
+        Account::open(std::sync::Arc::new(LocalAccountDelegate))
             .await
             .expect("Failed to create account"),
     );
@@ -127,7 +100,7 @@ async fn failed_parse_does_not_store_conditional_get() {
     refresher
         .refresh_feeds(vec![(
             feed_for(&bad_url),
-            blank_settings(&bad_url, &bad_url),
+            FeedSettings::new(&feed_for(&bad_url)),
         )])
         .await;
 
@@ -149,7 +122,7 @@ async fn failed_parse_does_not_store_conditional_get() {
     refresher
         .refresh_feeds(vec![(
             feed_for(&good_url),
-            blank_settings(&good_url, &good_url),
+            FeedSettings::new(&feed_for(&good_url)),
         )])
         .await;
 
@@ -163,10 +136,11 @@ async fn failed_parse_does_not_store_conditional_get() {
     assert!(settings.date_created.is_some());
 
     let articles = account
-        .fetch_articles_by_feed(
-            good_url.clone(),
-            viaduct_core::database::articles::SortOrder::NewestFirst,
+        .fetch_articles(
+            viaduct_core::database::articles::ArticleSource::Feed(good_url.clone()),
+            Default::default(),
             0,
+            true,
         )
         .await
         .expect("fetch articles");

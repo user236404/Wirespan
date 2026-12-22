@@ -9,8 +9,7 @@
 //! `<abbr>`) while everything else is neutralized.
 //!
 //! A tag is allowed or disallowed by its name alone (the leading run
-//! of ASCII letters after any `/`); attributes are ignored, so
-//! `<abbr title="…">` is recognized as `abbr`.
+//! of ASCII letters after any `/`), so `<abbr title="…">` is `abbr`.
 //!
 //! Behavior per (allowed, for_html) combination:
 //! - allowed tag, for_html=true: tag preserved (`<b>Bold</b>`).
@@ -18,9 +17,17 @@
 //! - disallowed tag, for_html=true: tag escaped as `&lt;...&gt;`.
 //! - disallowed tag, for_html=false: tag preserved literally.
 //!
-//! Single pass over UTF-8 bytes; non-ASCII bytes pass through
-//! unchanged. An unclosed tag never gains a synthesized `>` (NNW
-//! issue #4742: a title like `<16s in UK…` must not grow one).
+//! The HTML form goes into the article page unescaped, so where upstream
+//! copies a tag through, it is rebuilt here: only [`SAFE_ATTRIBUTES`]
+//! survive, a `<` inside a tag is escaped too, and tags left open are
+//! closed. Otherwise `<x <iframe src=…>` put a real frame in the page,
+//! `<b style="position:fixed…">` could cover it, and a stray `<b>` made
+//! the whole article bold.
+//!
+//! An unclosed tag never gains a synthesized `>` (NNW issue #4742: a
+//! title like `<16s in UK…` must not grow one).
+
+use std::borrow::Cow;
 
 /// The NNW allowlist: inline, presentation-only tags.
 const ALLOWED_TAGS: &[&str] = &[
@@ -28,98 +35,105 @@ const ALLOWED_TAGS: &[&str] = &[
     "s", "samp", "small", "strong", "sub", "sup", "time", "u", "var",
 ];
 
-fn is_ascii_letter(b: u8) -> bool {
-    b.is_ascii_lowercase() || b.is_ascii_uppercase()
-}
-
-fn tag_is_allowed(name: &[u8]) -> bool {
-    // Exact byte match, matching NNW's Set<[UInt8]> lookup: the
-    // allowlist is lowercase and `<EM>` does not match it. Ported
-    // as-is rather than "fixed" to ASCII-case-insensitive.
-    ALLOWED_TAGS.iter().any(|t| t.as_bytes() == name)
-}
+/// Attributes an allowed tag keeps: they carry meaning (`<abbr title>`,
+/// `<bdo dir>`, `<time datetime>`) and can't style or load anything.
+const SAFE_ATTRIBUTES: &[&str] = &["title", "dir", "lang", "datetime"];
 
 /// Sanitize a title that may contain HTML. See the module docs for
 /// the behavior matrix.
 pub fn sanitized_title(title: &str, for_html: bool) -> String {
-    let utf8 = title.as_bytes();
-    let count = utf8.len();
-    let mut out: Vec<u8> = Vec::with_capacity(count);
-
-    const LT: u8 = b'<';
-    const GT: u8 = b'>';
-    const SLASH: u8 = b'/';
-    const LT_ENTITY: &[u8] = b"&lt;";
-    const GT_ENTITY: &[u8] = b"&gt;";
-
-    let mut i = 0;
-    while i < count {
-        let b = utf8[i];
-        if b != LT {
-            out.push(b);
-            i += 1;
+    let mut out = String::with_capacity(title.len());
+    // Allowed tags opened and not closed yet.
+    let mut open: Vec<&str> = Vec::new();
+    let mut rest = title;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let after = &rest[lt + 1..];
+        let (tag, closed) = match after.find('>') {
+            Some(gt) => (&after[..gt], true),
+            None => (after, false),
+        };
+        // Empty tag body: drop the `<`; a trailing `>` is literal text.
+        if tag.is_empty() {
+            rest = after;
             continue;
         }
+        rest = if closed { &after[tag.len() + 1..] } else { "" };
 
-        // Scan forward for `>` or end of input.
-        let mut j = i + 1;
-        while j < count && utf8[j] != GT {
-            j += 1;
-        }
-
-        // Empty tag body: emit nothing, skip the `<`, let the next
-        // iteration handle any trailing `>` as literal text.
-        let tag_start = i + 1;
-        let tag_end = j;
-        if tag_start == tag_end {
-            i += 1;
-            continue;
-        }
-
-        // Extract the tag name: skip a leading `/` (closing tags),
-        // then take the run of ASCII letters. Attributes are ignored.
-        let mut name_start = tag_start;
-        if name_start < tag_end && utf8[name_start] == SLASH {
-            name_start += 1;
-        }
-        let mut name_end = name_start;
-        while name_end < tag_end && is_ascii_letter(utf8[name_end]) {
-            name_end += 1;
-        }
-        let is_allowed = tag_is_allowed(&utf8[name_start..name_end]);
-
-        // Only emit a closing `>` if the input actually had one. An
-        // unclosed tag must not gain a synthesized `>` (NNW #4742).
-        let tag_was_closed = j < count;
-
-        if is_allowed {
-            if for_html {
-                out.push(LT);
-                out.extend_from_slice(&utf8[tag_start..tag_end]);
-                if tag_was_closed {
-                    out.push(GT);
+        let (closing, body) = match tag.strip_prefix('/') {
+            Some(body) => (true, body),
+            None => (false, tag),
+        };
+        let name_len = body
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(body.len());
+        let (name, attributes) = body.split_at(name_len);
+        // An exact match, as in NNW's lookup: `<EM>` is not allowed.
+        let allowed = ALLOWED_TAGS.contains(&name);
+        match (allowed, for_html) {
+            (true, false) => {}
+            (true, true) if closed && closing => {
+                // Close what was opened inside it first; a closing tag
+                // that never had an opening one goes.
+                if open.contains(&name) {
+                    while let Some(inner) = open.pop() {
+                        out.push_str(&format!("</{inner}>"));
+                        if inner == name {
+                            break;
+                        }
+                    }
                 }
             }
-        } else if for_html {
-            out.extend_from_slice(LT_ENTITY);
-            out.extend_from_slice(&utf8[tag_start..tag_end]);
-            if tag_was_closed {
-                out.extend_from_slice(GT_ENTITY);
+            (true, true) if closed => {
+                out.push('<');
+                out.push_str(name);
+                push_safe_attributes(attributes, &mut out);
+                out.push('>');
+                open.push(name);
             }
-        } else {
-            out.push(LT);
-            out.extend_from_slice(&utf8[tag_start..tag_end]);
-            if tag_was_closed {
-                out.push(GT);
+            (_, true) => {
+                out.push_str("&lt;");
+                out.push_str(&tag.replace('<', "&lt;"));
+                if closed {
+                    out.push_str("&gt;");
+                }
+            }
+            (false, false) => {
+                out.push('<');
+                out.push_str(tag);
+                if closed {
+                    out.push('>');
+                }
             }
         }
-
-        i = if tag_was_closed { j + 1 } else { count };
     }
+    out.push_str(rest);
+    for name in open.into_iter().rev() {
+        out.push_str(&format!("</{name}>"));
+    }
+    out
+}
 
-    // Byte-level surgery only ever copies whole input bytes or
-    // inserts ASCII entities, so the output is valid UTF-8.
-    String::from_utf8(out).expect("sanitized output is valid UTF-8")
+/// Append the `name="value"` pairs of a tag that [`SAFE_ATTRIBUTES`]
+/// names. Unquoted values and anything else that doesn't have that shape
+/// end the scan, so what follows them is dropped.
+fn push_safe_attributes(attributes: &str, out: &mut String) {
+    let mut rest = attributes.trim_start();
+    while let Some(eq) = rest.find('=') {
+        let name = rest[..eq].trim();
+        let value = rest[eq + 1..].trim_start();
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            return;
+        };
+        let Some(len) = value[1..].find(quote) else {
+            return;
+        };
+        if SAFE_ATTRIBUTES.contains(&name) {
+            let value = value[1..=len].replace('"', "&quot;").replace('<', "&lt;");
+            out.push_str(&format!(" {name}=\"{value}\""));
+        }
+        rest = value[len + 2..].trim_start();
+    }
 }
 
 /// HTML for a plain-text article body (NNW `d795983c9`,
@@ -232,6 +246,79 @@ pub fn plain_text_to_html(text: &str) -> String {
         paragraphs.push(format!("<p>{}</p>", paragraph_lines.join("<br>\n")));
     }
     paragraphs.join("\n")
+}
+
+/// Decode HTML character references: every named one HTML5 has, and
+/// numeric ones. One pass, so `&amp;lt;` reads `&lt;`. Anything that isn't
+/// a reference stays as it is.
+pub fn decode_entities(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        match entity_name(rest) {
+            Some(name) if push_entity(name, &mut out) => rest = &rest[name.len() + 1..],
+            _ => out.push('&'),
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// What is between a `&` and its `;`, if `text` (all after the `&`) starts
+/// with anything that could be a reference.
+fn entity_name(text: &str) -> Option<&str> {
+    /// `CounterClockwiseContourIntegral`, the longest name.
+    const MAX_NAME: usize = 31;
+
+    let end = text.bytes().take(MAX_NAME + 1).position(|b| b == b';')?;
+    Some(&text[..end])
+}
+
+/// Append the text `&name;` stands for. Appends nothing and returns false
+/// if there is no such reference.
+pub(crate) fn push_entity(name: &str, out: &mut String) -> bool {
+    if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => number.parse(),
+        };
+        match code.ok().and_then(char::from_u32) {
+            Some(c) => out.push(c),
+            None => return false,
+        }
+    } else {
+        match quick_xml::escape::resolve_html5_entity(name) {
+            Some(text) => out.push_str(text),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// `xml` with every `&` that doesn't start a reference written `&amp;`, so
+/// that a strict parser accepts it.
+pub(crate) fn escape_bare_ampersands(xml: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, _) in xml.match_indices('&') {
+        let valid =
+            entity_name(&xml[at + 1..]).is_some_and(|name| push_entity(name, &mut String::new()));
+        if !valid {
+            out.push_str(&xml[copied..=at]);
+            out.push_str("amp;");
+            copied = at + 1;
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(xml);
+    }
+    out.push_str(&xml[copied..]);
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -360,10 +447,53 @@ mod tests {
         // NNW #4742: `<16s in UK` must not grow a trailing `>`.
         assert_eq!(sanitized_title("<16s in UK", true), "&lt;16s in UK");
         assert_eq!(sanitized_title("<16s in UK", false), "<16s in UK");
-        // Unclosed allowed tag, for_html: preserved without a `>`.
-        assert_eq!(sanitized_title("before <em", true), "before <em");
+        // Unclosed allowed tag, for_html: escaped. Left as it was, it ran
+        // into the page's own markup after the title.
+        assert_eq!(sanitized_title("before <em", true), "before &lt;em");
         // Unclosed allowed tag, plain text: dropped entirely.
         assert_eq!(sanitized_title("before <em", false), "before ");
+    }
+
+    #[test]
+    fn a_title_cannot_carry_markup_past_the_allowlist() {
+        // A tag inside a tag: the browser would read it as a real one.
+        assert_eq!(
+            sanitized_title("<x <iframe src=\"https://evil.example\">", true),
+            "&lt;x &lt;iframe src=\"https://evil.example\"&gt;"
+        );
+        assert_eq!(
+            sanitized_title("<b <style>*{display:none}</style>", true),
+            "<b>*{display:none}&lt;/style&gt;</b>"
+        );
+        // Attributes that style, load or run something go.
+        assert_eq!(
+            sanitized_title(
+                "<b style=\"position:fixed;inset:0\" onclick='x()'>Hi</b>",
+                true
+            ),
+            "<b>Hi</b>"
+        );
+        assert_eq!(
+            sanitized_title("<abbr class=x title=\"HyperText\">HT</abbr>", true),
+            "<abbr>HT</abbr>"
+        );
+        assert_eq!(
+            sanitized_title("<abbr title='say \"<b>\"'>HT</abbr>", true),
+            "<abbr>\"'>HT</abbr>"
+        );
+    }
+
+    #[test]
+    fn tags_left_open_are_closed_in_order() {
+        assert_eq!(
+            sanitized_title("<b>All <i>of it", true),
+            "<b>All <i>of it</i></b>"
+        );
+        assert_eq!(
+            sanitized_title("<b>a<i>b</b>c</i>", true),
+            "<b>a<i>b</i></b>c"
+        );
+        assert_eq!(sanitized_title("done</b>", true), "done");
     }
 
     #[test]
@@ -394,5 +524,39 @@ mod tests {
             sanitized_title("Curiosité <em>déçue</em>", false),
             "Curiosité déçue"
         );
+    }
+
+    #[test]
+    fn entities_decode_once() {
+        assert_eq!(decode_entities("Tom &amp; Jerry"), "Tom & Jerry");
+        assert_eq!(decode_entities("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+        assert_eq!(decode_entities("&#39;&#x2014;&eacute;&zwj;"), "'—é\u{200d}");
+        // quick-xml before 0.43 had these and 442 others wrong.
+        assert_eq!(decode_entities("&alpha;&Scaron;"), "αŠ");
+        assert_eq!(
+            decode_entities("AT&T; &nope; &#xD800; & &"),
+            "AT&T; &nope; &#xD800; & &"
+        );
+    }
+
+    /// The search for the `;` must not cut a multi-byte character in two.
+    #[test]
+    fn a_bare_ampersand_before_other_alphabets_is_fine() {
+        for n in 0..40 {
+            let text = format!("&{}ééé — 日本語", "x".repeat(n));
+            assert_eq!(decode_entities(&text), text);
+        }
+    }
+
+    #[test]
+    fn only_bare_ampersands_are_escaped() {
+        assert_eq!(
+            escape_bare_ampersands("?a=1&b=2&amp;c=3 &#8212; R&D &eacute;"),
+            "?a=1&amp;b=2&amp;c=3 &#8212; R&amp;D &eacute;"
+        );
+        assert!(matches!(
+            escape_bare_ampersands("a &lt; b"),
+            Cow::Borrowed(_)
+        ));
     }
 }

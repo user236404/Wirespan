@@ -12,7 +12,10 @@
 // arrives as explicit parameters — the delegate owns the version state.
 
 use crate::error::{NetworkError, Result, ViaductError};
-use crate::network::http::{build_api_client, read_error_body_excerpt, sensitive_header};
+use crate::network::http::{
+    build_api_client, read_error_body_excerpt, retry_after_secs, sensitive_header,
+};
+use crate::network::inoreader::SYNC_DEFAULT_RETRY_AFTER_SECS;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use url::Url;
@@ -140,23 +143,6 @@ pub fn normalized_endpoint_url(text: &str) -> Option<Url> {
         return None;
     }
     Some(url)
-}
-
-/// The keyring server key: host, port, and path, so accounts on one
-/// host don't share credentials (upstream `MinifluxAPICaller.server`).
-/// Ours is single-account today, but the shape is recorded so a future
-/// multi-endpoint split keeps it.
-pub fn server_key(endpoint: &Url) -> String {
-    let mut server = endpoint.host_str().unwrap_or_default().to_string();
-    if let Some(port) = endpoint.port() {
-        server.push_str(&format!(":{port}"));
-    }
-    let mut path = endpoint.path().to_string();
-    while path.ends_with('/') {
-        path.pop();
-    }
-    server.push_str(&path);
-    server
 }
 
 // --- Version (MinifluxVersion) ---
@@ -638,17 +624,6 @@ impl MinifluxAPICaller {
         Ok(decoded.feed_id)
     }
 
-    pub async fn retrieve_feed(
-        &self,
-        endpoint: &Url,
-        credentials: &MinifluxCredentials,
-        feed_id: i64,
-    ) -> Result<MinifluxFeed> {
-        let url = api_url(endpoint, &format!("feeds/{feed_id}"), &[])?;
-        let request = credentials.apply(self.client.get(url));
-        self.decode(request.send().await.map_err(http_err)?).await
-    }
-
     pub async fn rename_feed(
         &self,
         endpoint: &Url,
@@ -714,19 +689,6 @@ impl MinifluxAPICaller {
             query.push(("published_after".to_string(), ts.to_string()));
         }
         let url = api_url(endpoint, "entries", &query)?;
-        let request = credentials.apply(self.client.get(url));
-        self.decode(request.send().await.map_err(http_err)?).await
-    }
-
-    pub async fn retrieve_feed_entries(
-        &self,
-        endpoint: &Url,
-        credentials: &MinifluxCredentials,
-        feed_id: i64,
-        offset: usize,
-    ) -> Result<MinifluxEntriesResponse> {
-        let query = entries_page_query(offset);
-        let url = api_url(endpoint, &format!("feeds/{feed_id}/entries"), &query)?;
         let request = credentials.apply(self.client.get(url));
         self.decode(request.send().await.map_err(http_err)?).await
     }
@@ -1092,16 +1054,8 @@ fn http_err(e: reqwest::Error) -> ViaductError {
 async fn status_error(resp: reqwest::Response) -> ViaductError {
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        // The sync-side Retry-After default (one hour on a missing or
-        // unusable header) matches what the Inoreader delegate arms.
-        let retry_after = resp
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(3600);
         ViaductError::Network(NetworkError::RateLimited {
-            retry_after_secs: retry_after,
+            retry_after_secs: retry_after_secs(resp.headers(), SYNC_DEFAULT_RETRY_AFTER_SECS),
         })
     } else {
         let response_body = read_error_body_excerpt(resp).await;
@@ -1163,14 +1117,6 @@ mod tests {
             MinifluxVersion::new(&[2, 3]).compare(&MinifluxVersion::new(&[2, 3, 0]))
                 == std::cmp::Ordering::Equal
         );
-    }
-
-    #[test]
-    fn server_key_carries_host_port_and_path() {
-        let endpoint = normalized_endpoint_url("http://box:8080/rss").unwrap();
-        assert_eq!(server_key(&endpoint), "box:8080/rss");
-        let bare = normalized_endpoint_url("miniflux.example").unwrap();
-        assert_eq!(server_key(&bare), "miniflux.example");
     }
 
     #[test]

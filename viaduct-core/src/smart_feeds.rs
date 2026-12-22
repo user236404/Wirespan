@@ -17,6 +17,7 @@
 //! `delete_smart_feed`.
 
 use chrono::{DateTime, Utc};
+use rusqlite::types::Value;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -89,161 +90,82 @@ pub fn load(path: &Path) -> Result<SmartFeedsFile> {
     }
 }
 
-/// Atomic write: serialize to a sibling temp file, fsync, rename.
-/// Same approach the OPML writer uses.
-pub fn save(path: &Path, file: &SmartFeedsFile) -> Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        ViaductError::Parse(crate::error::ParseError::Malformed(
-            "smart-feeds.json has no parent dir".to_string(),
-        ))
-    })?;
-    let tmp_path = parent.join(format!(".smart-feeds.json.tmp.{}", std::process::id()));
+/// Change the stored list as one step: load it, let `edit` change the
+/// feeds, and save if it says it did. The lock keeps two edits made at the
+/// same time from each writing back a list without the other's change.
+/// Returns what `edit` returned.
+pub fn update(path: &Path, edit: impl FnOnce(&mut Vec<SmartFeed>) -> bool) -> Result<bool> {
+    static EDIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = EDIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut file = load(path)?;
+    let changed = edit(&mut file.feeds);
+    if changed {
+        save(path, &file)?;
+    }
+    Ok(changed)
+}
+
+fn save(path: &Path, file: &SmartFeedsFile) -> Result<()> {
     let json = serde_json::to_vec_pretty(file).map_err(|e| {
         ViaductError::Parse(crate::error::ParseError::Malformed(format!(
             "serialise smart-feeds.json: {e}"
         )))
     })?;
-    std::fs::write(&tmp_path, &json).map_err(|e| {
-        ViaductError::Parse(crate::error::ParseError::Malformed(format!(
-            "write smart-feeds.json tmp: {e}"
-        )))
-    })?;
-    std::fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        ViaductError::Parse(crate::error::ParseError::Malformed(format!(
-            "rename smart-feeds.json: {e}"
-        )))
-    })?;
+    crate::files::write_atomically(path, &json)?;
     Ok(())
 }
 
-/// SQL fragment + bind value for a single condition. The aggregator
-/// joins fragments with `AND`. The query expects `articles` aliased
-/// as `a` and `statuses` LEFT JOINed as `s`.
-pub fn condition_sql(c: &Condition) -> (String, Vec<rusqlite::types::Value>) {
-    use rusqlite::types::Value;
+/// The `WHERE` filter for `rules` and the values it binds, one per `?`.
+/// The query has `articles` as `a` and `statuses` left-joined as `s`, on a
+/// connection with `text_contains` (`database::articles`). No rules match
+/// every article.
+pub(crate) fn build_where(rules: &SmartFeedRules) -> (String, Vec<Value>) {
+    let (filters, values): (Vec<&str>, Vec<Option<Value>>) =
+        rules.conditions.iter().map(condition_sql).unzip();
+    let filter = if filters.is_empty() {
+        "1".to_string()
+    } else {
+        filters.join(" AND ")
+    };
+    (filter, values.into_iter().flatten().collect())
+}
 
-    match c {
+fn condition_sql(condition: &Condition) -> (&'static str, Option<Value>) {
+    // A number of days no date can hold means "always".
+    let days_ago = |days: i64| {
+        chrono::Duration::try_days(days)
+            .and_then(|days| Utc::now().checked_sub_signed(days))
+            .map_or(i64::MIN, |date| date.timestamp())
+            .into()
+    };
+    match condition {
         Condition::TitleContains { value } => (
-            "LOWER(COALESCE(a.title, '')) LIKE ?1".to_string(),
-            vec![Value::Text(like_pattern(value))],
+            "text_contains(?, a.title)",
+            Some(Value::Text(value.clone())),
         ),
         Condition::BodyContains { value } => (
-            "(LOWER(COALESCE(a.content_html, '')) LIKE ?1 \
-              OR LOWER(COALESCE(a.content_text, '')) LIKE ?1 \
-              OR LOWER(COALESCE(a.summary, '')) LIKE ?1)"
-                .to_string(),
-            vec![Value::Text(like_pattern(value))],
+            "text_contains(?, a.content_text, a.summary)",
+            Some(Value::Text(value.clone())),
         ),
         Condition::AuthorContains { value } => (
-            "EXISTS (SELECT 1 FROM authorsLookup al \
-              JOIN authors au ON au.author_id = al.author_id \
-              WHERE al.article_id = a.article_id \
-              AND LOWER(COALESCE(au.name, '')) LIKE ?1)"
-                .to_string(),
-            vec![Value::Text(like_pattern(value))],
+            "EXISTS (SELECT 1 FROM json_each(a.authors)
+              WHERE text_contains(?, json_extract(value, '$.name')))",
+            Some(Value::Text(value.clone())),
         ),
-        Condition::FeedIs { feed_id } => (
-            "a.feed_id = ?1".to_string(),
-            vec![Value::Text(feed_id.clone())],
+        Condition::FeedIs { feed_id } => ("a.feed_id = ?", Some(Value::Text(feed_id.clone()))),
+        Condition::Read { read: true } => ("COALESCE(s.read, 0) = 1", None),
+        Condition::Read { read: false } => ("COALESCE(s.read, 0) = 0", None),
+        Condition::Starred { starred: true } => ("COALESCE(s.starred, 0) = 1", None),
+        Condition::Starred { starred: false } => ("COALESCE(s.starred, 0) = 0", None),
+        Condition::NewerThanDays { days } => (
+            "COALESCE(a.date_published, a.date_modified) >= ?",
+            Some(days_ago(*days)),
         ),
-        Condition::Read { read } => (
-            if *read {
-                "COALESCE(s.read, 0) = 1".to_string()
-            } else {
-                "COALESCE(s.read, 0) = 0".to_string()
-            },
-            Vec::new(),
+        Condition::OlderThanDays { days } => (
+            "COALESCE(a.date_published, a.date_modified) < ?",
+            Some(days_ago(*days)),
         ),
-        Condition::Starred { starred } => (
-            if *starred {
-                "COALESCE(s.starred, 0) = 1".to_string()
-            } else {
-                "COALESCE(s.starred, 0) = 0".to_string()
-            },
-            Vec::new(),
-        ),
-        Condition::NewerThanDays { days } => {
-            let cutoff = Utc::now() - chrono::Duration::days(*days);
-            (
-                "COALESCE(a.date_published, a.date_modified) >= ?1".to_string(),
-                vec![Value::Integer(cutoff.timestamp())],
-            )
-        }
-        Condition::OlderThanDays { days } => {
-            let cutoff = Utc::now() - chrono::Duration::days(*days);
-            (
-                "COALESCE(a.date_published, a.date_modified) < ?1".to_string(),
-                vec![Value::Integer(cutoff.timestamp())],
-            )
-        }
     }
-}
-
-fn like_pattern(needle: &str) -> String {
-    let mut escaped = String::with_capacity(needle.len() + 2);
-    escaped.push('%');
-    for ch in needle.chars() {
-        if ch == '%' || ch == '_' || ch == '\\' {
-            escaped.push('\\');
-        }
-        for c in ch.to_lowercase() {
-            escaped.push(c);
-        }
-    }
-    escaped.push('%');
-    escaped
-}
-
-/// Build the full WHERE clause + parameter bag for a SmartFeedRules.
-/// Each condition compiles to a fragment; fragments AND together.
-/// Empty rules → `1=1` no-op (returns everything).
-pub fn build_where(rules: &SmartFeedRules) -> (String, Vec<rusqlite::types::Value>) {
-    if rules.conditions.is_empty() {
-        return ("1=1".to_string(), Vec::new());
-    }
-    let mut clauses = Vec::with_capacity(rules.conditions.len());
-    let mut params: Vec<rusqlite::types::Value> = Vec::new();
-    for c in &rules.conditions {
-        let (mut frag, mut bind) = condition_sql(c);
-        renumber(&mut frag, params.len());
-        clauses.push(format!("({frag})"));
-        params.append(&mut bind);
-    }
-    (clauses.join(" AND "), params)
-}
-
-/// Shift `?N` placeholders inside `frag` so they continue from `offset`.
-/// Each condition's `condition_sql` returns fragments numbered from `?1`;
-/// after concatenation, we need globally-unique numbers. Simple linear
-/// scan over the bytes — placeholder names cap at single digit (`?1` /
-/// `?2`) by construction.
-fn renumber(frag: &mut String, offset: usize) {
-    if offset == 0 {
-        return;
-    }
-    let mut out = String::with_capacity(frag.len());
-    let bytes = frag.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'?' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            out.push('?');
-            let mut end = i + 1;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            let n: usize = std::str::from_utf8(&bytes[i + 1..end])
-                .unwrap()
-                .parse()
-                .unwrap();
-            out.push_str(&(n + offset).to_string());
-            i = end;
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    *frag = out;
 }
 
 #[cfg(test)]
@@ -323,68 +245,26 @@ mod tests {
     }
 
     #[test]
-    fn condition_sql_title_contains() {
-        let (sql, params) = condition_sql(&Condition::TitleContains {
-            value: "Hello".to_string(),
-        });
-        assert!(sql.contains("a.title"));
-        assert_eq!(params.len(), 1);
-        match &params[0] {
-            rusqlite::types::Value::Text(s) => {
-                assert!(s.contains("hello"));
-                assert!(s.starts_with('%'));
-                assert!(s.ends_with('%'));
-            }
-            _ => panic!("expected Text param"),
-        }
-    }
-
-    #[test]
-    fn build_where_renumbers_placeholders() {
+    fn every_placeholder_has_a_value() {
+        let text = || "a".to_string();
         let rules = SmartFeedRules {
             conditions: vec![
-                Condition::TitleContains {
-                    value: "a".to_string(),
-                },
-                Condition::AuthorContains {
-                    value: "b".to_string(),
-                },
-            ],
-        };
-        let (sql, params) = build_where(&rules);
-        // Two placeholders, ?1 and ?2, never duplicated.
-        assert!(sql.contains("?1"));
-        assert!(sql.contains("?2"));
-        assert!(!sql.contains("?3"));
-        assert_eq!(params.len(), 2);
-    }
-
-    #[test]
-    fn build_where_status_only_no_params() {
-        let rules = SmartFeedRules {
-            conditions: vec![
+                Condition::TitleContains { value: text() },
+                Condition::BodyContains { value: text() },
+                Condition::AuthorContains { value: text() },
+                Condition::FeedIs { feed_id: text() },
                 Condition::Read { read: false },
                 Condition::Starred { starred: true },
+                Condition::NewerThanDays { days: 7 },
+                Condition::OlderThanDays { days: i64::MAX },
             ],
         };
-        let (sql, params) = build_where(&rules);
-        assert!(params.is_empty());
-        assert!(sql.contains("s.read"));
-        assert!(sql.contains("s.starred"));
-        assert!(sql.contains(" AND "));
-    }
-
-    #[test]
-    fn empty_rules_match_all() {
-        let (sql, params) = build_where(&SmartFeedRules::default());
-        assert_eq!(sql, "1=1");
-        assert!(params.is_empty());
-    }
-
-    #[test]
-    fn like_pattern_escapes_special_chars() {
-        let p = like_pattern("100%_done");
-        assert!(p.contains("\\%"));
-        assert!(p.contains("\\_"));
+        let (filter, values) = build_where(&rules);
+        assert_eq!(filter.matches('?').count(), values.len());
+        assert_eq!(values.last(), Some(&Value::Integer(i64::MIN)));
+        assert_eq!(
+            build_where(&SmartFeedRules::default()),
+            ("1".into(), vec![])
+        );
     }
 }

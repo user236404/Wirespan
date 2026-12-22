@@ -15,6 +15,7 @@ use gtk::prelude::*;
 
 use crate::database::accounts::{RemoteLogin, stored_remote_login};
 use crate::network::inoreader::{ReaderAPICaller, ReaderAPIVariant};
+use crate::paths::AccountKind;
 use crate::ui::rows;
 use crate::ui::window::ViaductWindow;
 
@@ -239,14 +240,19 @@ pub fn present(parent: &ViaductWindow, variant: ReaderAPIVariant) {
                     server_changed,
                 }) => {
                     if server_changed {
-                        forget_server_state(&account, variant).await;
+                        // Its item ids and fetch history aren't the old
+                        // server's, so the account starts over with it.
+                        let kind = AccountKind::for_reader_api(variant);
+                        if let Err(e) = account.forget_server_state(kind).await {
+                            tracing::warn!(?e, "couldn't reset the sync markers");
+                        }
                     }
                     let parent = window
                         .transient_for()
                         .and_then(|p| p.downcast::<ViaductWindow>().ok());
                     window.close();
                     if let Some(parent) = parent {
-                        parent.show_toast_public(&signed_in_message(
+                        parent.show_toast(&signed_in_message(
                             variant,
                             account.reader_api_variant() == Some(variant),
                             active.as_ref(),
@@ -306,27 +312,6 @@ async fn sign_in_and_store(
     SignInOutcome::Stored {
         active: stored_remote_login().await,
         server_changed,
-    }
-}
-
-/// A different FreshRSS server: its item ids and fetch history aren't
-/// the old server's, so its sync markers start over.
-async fn forget_server_state(
-    account: &crate::database::accounts::Account,
-    variant: ReaderAPIVariant,
-) {
-    use crate::database::delegate::{ReaderAPIMarker, reader_api_key};
-    for marker in [
-        ReaderAPIMarker::SubscriptionsCget,
-        ReaderAPIMarker::TagsCget,
-        ReaderAPIMarker::LastArticleFetch,
-    ] {
-        let key = reader_api_key(variant, marker);
-        for key in [format!("{key}-etag"), format!("{key}-last-modified"), key] {
-            if let Err(e) = account.db_info_set(&key, "").await {
-                tracing::warn!(?e, key, "couldn't reset a sync marker");
-            }
-        }
     }
 }
 

@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
 use crate::error::{NetworkError, Result, ViaductError};
+use crate::network::http::retry_after_secs;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -157,11 +158,6 @@ impl ReaderAPIVariant {
             Self::BazQux => "bazqux",
             Self::TheOldReader => "theoldreader",
         }
-    }
-
-    /// The variant stored under `id`, the inverse of [`Self::keyring_id`].
-    pub fn from_keyring_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|v| v.keyring_id() == id)
     }
 
     /// Whether requests carry Inoreader's `AppId`/`AppKey` pair. Only
@@ -397,12 +393,18 @@ impl ReaderAPIEndpoints {
     }
 }
 
+/// Which item ids to ask the server for.
 pub enum ItemIDType {
     Unread,
     Starred,
-    AllForAccount,
-    AllForFeed,
+    /// Everything newer than a time in Unix seconds, the Reader API's `ot`
+    /// (NNW's `allForAccount` fetch since the last article fetch).
+    AllSince(i64),
 }
+
+/// How many pages of 1,000 item ids to read before giving up on a server
+/// that never stops handing out more.
+const MAX_ITEM_ID_PAGES: usize = 1000;
 
 /// Inoreader's per-zone API usage, reported on most responses. Zone 1 is
 /// reads. Port of NNW `ReaderAPIUsageLimits` (`2cd0e1781`).
@@ -482,7 +484,7 @@ fn parse_usage_limits(
     }
     let reset_after = header_i64(headers, usage_limit_header::RESET_AFTER)
         .unwrap_or(DEFAULT_USAGE_LIMITS_RESET_AFTER_SECS)
-        .max(0);
+        .clamp(0, DEFAULT_USAGE_LIMITS_RESET_AFTER_SECS);
     Some(ReaderAPIUsageLimits {
         zone1_usage,
         zone1_limit,
@@ -495,19 +497,7 @@ fn parse_usage_limits(
 /// (`fafd5bd80`). Deliberately longer than the feed fetcher's 10-minute
 /// 429 cooldown (`c9bd65b1f`): this quota is shared per application, not
 /// per feed, so backing off harder is the point.
-pub(crate) const SYNC_DEFAULT_RETRY_AFTER_SECS: i64 = 60 * 60;
-
-/// Parsed `Retry-After` for the sync pause; the 1-hour default applies
-/// when the header is absent, unparseable, or non-positive. (An HTTP-date
-/// form is legal but not parsed, matching the feed fetcher's handling.)
-fn sync_retry_after_secs(headers: &reqwest::header::HeaderMap) -> u64 {
-    headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .filter(|secs| *secs > 0)
-        .unwrap_or(SYNC_DEFAULT_RETRY_AFTER_SECS) as u64
-}
+pub(crate) const SYNC_DEFAULT_RETRY_AFTER_SECS: u64 = 60 * 60;
 
 /// Map a non-success response onto the error type, preserving a real 429's
 /// identity and parsed Retry-After so the sync delegate can arm its pause.
@@ -521,7 +511,7 @@ async fn status_error(resp: reqwest::Response) -> ViaductError {
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         ViaductError::Network(NetworkError::RateLimited {
-            retry_after_secs: sync_retry_after_secs(resp.headers()),
+            retry_after_secs: retry_after_secs(resp.headers(), SYNC_DEFAULT_RETRY_AFTER_SECS),
         })
     } else {
         let response_body = crate::network::http::read_error_body_excerpt(resp).await;
@@ -1085,12 +1075,23 @@ impl ReaderAPICaller {
         Ok(())
     }
 
+    /// The `i=` form fields naming `article_ids`, without the ones that
+    /// can't be encoded.
+    fn item_id_parameters(&self, article_ids: &[String]) -> Vec<(String, String)> {
+        article_ids
+            .iter()
+            .filter_map(|id| item_id_parameter(self.variant, id))
+            .map(|param| ("i".to_string(), param))
+            .collect()
+    }
+
     pub async fn retrieve_entries(
         &self,
         auth_token: &str,
         article_ids: &[String],
     ) -> Result<Vec<ReaderAPIEntry>> {
-        if article_ids.is_empty() {
+        let ids = self.item_id_parameters(article_ids);
+        if ids.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -1102,14 +1103,7 @@ impl ReaderAPICaller {
                     ("T".to_string(), token),
                     ("output".to_string(), "json".to_string()),
                 ];
-
-                for id in article_ids {
-                    // Inoreader (and others) often want hex IDs for some reason in these calls.
-                    // NNW converts decimal IDs to hex.
-                    if let Some(param) = item_id_parameter(self.variant, id) {
-                        params.push(("i".to_string(), param));
-                    }
-                }
+                params.extend(ids.iter().cloned());
 
                 let request = self
                     .client
@@ -1136,40 +1130,17 @@ impl ReaderAPICaller {
         &self,
         auth_token: &str,
         request_type: ItemIDType,
-        feed_id: Option<&str>,
-    ) -> Result<Vec<String>> {
-        self.retrieve_item_ids_since(auth_token, request_type, feed_id, None)
-            .await
-    }
-
-    /// [`Self::retrieve_item_ids`] limited to items newer than `since`
-    /// (Unix seconds, the Reader API's `ot`), for the all-items lists
-    /// (NNW's `allForAccount` fetch since the last article fetch).
-    pub async fn retrieve_item_ids_since(
-        &self,
-        auth_token: &str,
-        request_type: ItemIDType,
-        feed_id: Option<&str>,
-        since: Option<i64>,
     ) -> Result<Vec<String>> {
         let mut results = Vec::new();
         let mut continuation: Option<String> = None;
 
-        loop {
+        for _ in 0..MAX_ITEM_ID_PAGES {
             let mut query = vec![("n", "1000".to_string()), ("output", "json".to_string())];
 
             match request_type {
-                ItemIDType::AllForAccount => {
+                ItemIDType::AllSince(since) => {
                     query.push(("s", "user/-/state/com.google/reading-list".to_string()));
-                }
-                ItemIDType::AllForFeed => {
-                    if let Some(fid) = feed_id {
-                        query.push(("s", fid.to_string()));
-                    } else {
-                        return Err(ViaductError::Network(NetworkError::RateLimited {
-                            retry_after_secs: 0,
-                        }));
-                    }
+                    query.push(("ot", since.to_string()));
                 }
                 ItemIDType::Unread => {
                     query.push(("s", "user/-/state/com.google/reading-list".to_string()));
@@ -1180,14 +1151,6 @@ impl ReaderAPICaller {
                 }
             }
 
-            if let Some(since) = since
-                && matches!(
-                    request_type,
-                    ItemIDType::AllForAccount | ItemIDType::AllForFeed
-                )
-            {
-                query.push(("ot", since.to_string()));
-            }
             if let Some(c) = &continuation {
                 query.push(("c", c.clone()));
             }
@@ -1216,17 +1179,21 @@ impl ReaderAPICaller {
                 .await
                 .map_err(|e| ViaductError::Network(NetworkError::Http(e)))?;
 
-            for reference in wrapper.item_refs {
-                results.push(reference.item_id);
-            }
+            let page_is_empty = wrapper.item_refs.is_empty();
+            results.extend(wrapper.item_refs.into_iter().map(|item| item.item_id));
 
-            continuation = wrapper.continuation;
-            if continuation.is_none() {
+            if wrapper.continuation.is_none() || page_is_empty {
+                return Ok(results);
+            }
+            if wrapper.continuation == continuation {
                 break;
             }
+            continuation = wrapper.continuation;
         }
 
-        Ok(results)
+        // A list cut short is no use: the caller would mark every article
+        // missing from it as read.
+        Err(NetworkError::EndlessList.into())
     }
 
     pub async fn update_state_to_entries(
@@ -1236,7 +1203,8 @@ impl ReaderAPICaller {
         state: &str,
         add: bool,
     ) -> Result<()> {
-        if article_ids.is_empty() {
+        let ids = self.item_id_parameters(article_ids);
+        if ids.is_empty() {
             return Ok(());
         }
 
@@ -1250,12 +1218,7 @@ impl ReaderAPICaller {
                     ("T".to_string(), token),
                     (action.to_string(), state.to_string()),
                 ];
-
-                for id in article_ids {
-                    if let Some(param) = item_id_parameter(self.variant, id) {
-                        params.push(("i".to_string(), param));
-                    }
-                }
+                params.extend(ids.iter().cloned());
 
                 let request = self
                     .client
@@ -1463,26 +1426,21 @@ mod tests {
         headers
     }
 
-    /// NNW `fafd5bd80`: a 429 without a usable `Retry-After` still arms
-    /// the pause, for one hour, not the feed fetcher's 10 minutes.
+    /// An absurd reset time must not overflow the date it is added to; the
+    /// limits are daily, so a day is the longest it can mean.
     #[test]
-    fn sync_retry_after_defaults_to_one_hour_when_unusable() {
-        assert_eq!(
-            sync_retry_after_secs(&headers_from(&[("Retry-After", "120")])),
-            120
-        );
-        assert_eq!(
-            sync_retry_after_secs(&headers_from(&[])),
-            SYNC_DEFAULT_RETRY_AFTER_SECS as u64
-        );
-        assert_eq!(
-            sync_retry_after_secs(&headers_from(&[("Retry-After", "-5")])),
-            SYNC_DEFAULT_RETRY_AFTER_SECS as u64
-        );
-        assert_eq!(
-            sync_retry_after_secs(&headers_from(&[("Retry-After", " 90 ")])),
-            90
-        );
+    fn usage_limits_reset_within_a_day() {
+        let now = chrono::Utc::now();
+        let limits = parse_usage_limits(
+            &headers_from(&[
+                ("X-Reader-Zone1-Usage", "1"),
+                ("X-Reader-Zone1-Limit", "100"),
+                ("X-Reader-Limits-Reset-After", "9223372036854775807"),
+            ]),
+            now,
+        )
+        .expect("limits");
+        assert_eq!(limits.reset_at, now + chrono::Duration::days(1));
     }
 
     /// NNW `2cd0e1781`: the Zone 1 triple parses into the usage struct,
@@ -1683,17 +1641,6 @@ mod tests {
             join_endpoint(&inoreader, ReaderAPIEndpoints::Token.path()).as_str(),
             "https://www.inoreader.com/reader/api/0/token"
         );
-    }
-
-    #[test]
-    fn keyring_ids_round_trip() {
-        for variant in ReaderAPIVariant::ALL {
-            assert_eq!(
-                ReaderAPIVariant::from_keyring_id(variant.keyring_id()),
-                Some(variant)
-            );
-        }
-        assert_eq!(ReaderAPIVariant::from_keyring_id("miniflux"), None);
     }
 
     #[test]

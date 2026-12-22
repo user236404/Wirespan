@@ -19,6 +19,7 @@
 use url::Url;
 
 use crate::models::{Article, Attachment};
+use crate::text::decode_entities;
 
 /// `SignificantImageFilter.minimumDimension`: narrower or shorter images
 /// aren't thumbnails.
@@ -538,7 +539,7 @@ fn attributes(html: &str, start: usize) -> (Vec<(String, String)>, usize) {
                     let end = html[value_start..]
                         .find(quote as char)
                         .map_or(html.len(), |e| value_start + e);
-                    value = decode_entities(&html[value_start..end]);
+                    value = decode_entities(&html[value_start..end]).into_owned();
                     i = (end + 1).min(html.len());
                 }
                 _ => {
@@ -546,7 +547,7 @@ fn attributes(html: &str, start: usize) -> (Vec<(String, String)>, usize) {
                     while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
                         i += 1;
                     }
-                    value = decode_entities(&html[value_start..i]);
+                    value = decode_entities(&html[value_start..i]).into_owned();
                 }
             }
         }
@@ -554,50 +555,6 @@ fn attributes(html: &str, start: usize) -> (Vec<(String, String)>, usize) {
             attributes.push((name, value));
         }
     }
-}
-
-/// The character references attribute values use in practice.
-fn decode_entities(s: &str) -> String {
-    if !s.contains('&') {
-        return s.to_owned();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        rest = &rest[amp..];
-        let Some(semi) = rest[..rest.len().min(12)].find(';') else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let entity = &rest[1..semi];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            _ => entity
-                .strip_prefix("#x")
-                .or_else(|| entity.strip_prefix("#X"))
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .or_else(|| entity.strip_prefix('#').and_then(|d| d.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        match decoded {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[semi + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 #[cfg(test)]

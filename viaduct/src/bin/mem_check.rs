@@ -23,7 +23,7 @@
 //!   cumulative leak in the readability extractor (`html5ever` DOM allocs
 //!   plus scoring tree walks are the riskiest path for the 600 MB bar).
 //! - **post-background-cycle** — Phase 17: drops the in-memory image LRUs
-//!   via `ImageCache::clear_memory_now` and reports the RSS delta. The
+//!   via `ImageCache::clear_memory` and reports the RSS delta. The
 //!   full GUI hide-cycle (idling the WebView, compacting the timeline
 //!   `ListStore`) needs interactive QA — this validates the headless
 //!   piece that lives in `viaduct-core`.
@@ -42,9 +42,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
 use viaduct::database::accounts::Account;
-use viaduct::database::{self};
+use viaduct::database::delegate::LocalAccountDelegate;
 use viaduct::models::{Author, ParsedItem};
 use viaduct::network::cache::ImageCache;
 
@@ -80,15 +79,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     redirect_xdg(&tmp);
     viaduct::paths::ensure_dirs()?;
 
-    let (db_tx, db_rx) = mpsc::channel(256);
-    database::spawn_db_worker(db_rx)?;
-
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    database::spawn_sync_worker(sync_rx)?;
-
-    // No read pool here: the harness is write-heavy and reads fall back to
-    // the writer (the pre-pool path), which is all this benchmark needs.
-    let account = Arc::new(Account::new(db_tx, None, sync_tx).await?);
+    let account = Account::open(Arc::new(LocalAccountDelegate)).await?;
 
     let baseline = read_vm_hwm_mb().unwrap_or(0);
     println!(
@@ -130,7 +121,6 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let cache = ImageCache::new(
         viaduct::paths::favicon_cache_dir()?,
         viaduct::paths::image_cache_dir()?,
-        viaduct::paths::video_thumb_cache_dir()?,
     );
     let mut handles = Vec::with_capacity(FAVICONS_TO_WARM + IMAGES_TO_WARM);
     for i in 0..FAVICONS_TO_WARM {
@@ -204,7 +194,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     // ListStore) needs interactive QA — those are GTK-side widgets we
     // can't construct from a headless bin. This checkpoint validates
     // the one piece of the chain that lives in `viaduct-core`.
-    cache.clear_memory_now().await;
+    cache.clear_memory();
     // Give the allocator a moment to release pages back to the OS.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 

@@ -107,20 +107,9 @@ pub fn effective_media_user_agent() -> String {
         .unwrap_or_else(user_agent)
 }
 
-/// Builds the baseline client. Used by the feed fetcher; the cache and
-/// Reader View construct via similar paths in their own modules so they
-/// can apply per-subsystem timeouts.
+/// Builds the baseline client, for the feed fetcher and the image cache.
 pub fn build_default_client() -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .user_agent(user_agent())
-        .use_rustls_tls()
-        .gzip(true)
-        .brotli(true)
-        .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
-        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .build()
+    client_builder().build()
 }
 
 /// Client for a sync service's API (Miniflux, Inoreader). Same baseline
@@ -173,6 +162,25 @@ pub fn client_builder() -> reqwest::ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT)
 }
 
+/// Longest pause a server's `Retry-After` can earn it. The header can hold
+/// any number: one past what a date can express used to panic the download,
+/// and a merely absurd one would silence the host for good.
+const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// Seconds to leave a host alone after a 429: its `Retry-After`, or
+/// `default` when that is missing, not a number, or not positive (NNW
+/// `createHTTPResponse429`). An HTTP date is legal there but, as upstream,
+/// not parsed.
+pub fn retry_after_secs(headers: &reqwest::header::HeaderMap, default: u64) -> u64 {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(default)
+        .min(MAX_RETRY_AFTER_SECS)
+}
+
 /// Stream a response body under a hard byte cap. Returns the bytes read
 /// plus whether the cap truncated the body; callers decide whether
 /// truncation is acceptable (head-scans accept a prefix, body consumers
@@ -222,32 +230,12 @@ const EXCERPT_MAX_CHARS: usize = 500;
 
 /// Port of NNW `String.collapsingWhitespace` (RSCore): runs of whitespace
 /// collapse to a single space, and leading / trailing whitespace
-/// disappears. Byte-level like upstream's implementation — the bytes it
-/// treats as whitespace (space, 0x09..=0x0D) never occur inside a
-/// multi-byte UTF-8 sequence, so non-ASCII passes through untouched.
+/// disappears. Like upstream, only ASCII whitespace counts.
 fn collapsing_whitespace(s: &str) -> String {
-    fn is_ws(b: u8) -> bool {
-        b == b' ' || (0x09..=0x0D).contains(&b)
-    }
-    let mut out = Vec::with_capacity(s.len());
-    let mut saw_non_space = false;
-    let mut pending_space = false;
-    for &b in s.as_bytes() {
-        if is_ws(b) {
-            if saw_non_space {
-                pending_space = true;
-            }
-            continue;
-        }
-        if pending_space {
-            out.push(b' ');
-            pending_space = false;
-        }
-        saw_non_space = true;
-        out.push(b);
-    }
-    // Trailing `pending_space` is discarded — the trim-trailing half.
-    String::from_utf8(out).expect("byte-level whitespace pass preserves UTF-8")
+    s.split([' ', '\t', '\n', '\u{0b}', '\u{0c}', '\r'])
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Port of NNW `49dbebf67` `responseBodyForError`: a trimmed,
@@ -314,6 +302,26 @@ mod tests {
 
         // Restore for any parallel test asserting on the fallback.
         set_browser_user_agent(None);
+    }
+
+    #[test]
+    fn retry_after_falls_back_and_is_capped() {
+        let secs = |value: &str| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(reqwest::header::RETRY_AFTER, value.parse().unwrap());
+            retry_after_secs(&headers, 600)
+        };
+        assert_eq!(
+            retry_after_secs(&reqwest::header::HeaderMap::new(), 600),
+            600
+        );
+        assert_eq!(secs("120"), 120);
+        assert_eq!(secs(" 90 "), 90);
+        for unusable in ["soon", "0", "-5", "Wed, 21 Oct 2026 07:28:00 GMT"] {
+            assert_eq!(secs(unusable), 600, "{unusable}");
+        }
+        assert_eq!(secs("9223372036854775807"), MAX_RETRY_AFTER_SECS);
+        assert_eq!(secs("18446744073709551615"), MAX_RETRY_AFTER_SECS);
     }
 
     #[test]

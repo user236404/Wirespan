@@ -5,13 +5,12 @@
 //! to a sync account silently dropped feeds that existed only locally.
 
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use viaduct_core::database::accounts::Account;
 use viaduct_core::database::delegate::{
-    AccountDelegate, LocalAccountDelegate, MinifluxAccountDelegate,
+    AccountDelegate, LocalAccountDelegate, MinifluxAccountDelegate, ReaderAPIAccountDelegate,
 };
-use viaduct_core::database::worker::{spawn_db_worker, spawn_sync_worker};
-use viaduct_core::paths::{AccountKind, account_opml_path, opml_path};
+use viaduct_core::network::inoreader::ReaderAPIVariant;
+use viaduct_core::paths::{AccountKind, account_opml_path};
 
 fn redirect_xdg_to_tempdir() {
     let ts = std::time::SystemTime::now()
@@ -29,31 +28,20 @@ fn redirect_xdg_to_tempdir() {
 }
 
 async fn account(delegate: Arc<dyn AccountDelegate>) -> Arc<Account> {
-    let (db_tx, db_rx) = mpsc::channel(256);
-    spawn_db_worker(db_rx).expect("db worker");
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    spawn_sync_worker(sync_rx).expect("sync worker");
-    Arc::new(
-        Account::new_with_delegate(db_tx, None, sync_tx, delegate)
-            .await
-            .expect("account"),
-    )
+    Arc::new(Account::open(delegate).await.expect("account"))
 }
 
 #[tokio::test]
 async fn sync_accounts_leave_local_subscriptions_alone() {
     redirect_xdg_to_tempdir();
-    assert_eq!(
-        account_opml_path(AccountKind::Local).unwrap(),
-        opml_path().unwrap()
-    );
 
     let local = account(Arc::new(LocalAccountDelegate)).await;
     local
         .add_feed("https://local.example/feed".into(), None, None, None)
         .await
         .unwrap();
-    let local_xml = std::fs::read_to_string(opml_path().unwrap()).unwrap();
+    let local_xml =
+        std::fs::read_to_string(account_opml_path(AccountKind::Local).unwrap()).unwrap();
 
     // A Miniflux account that never synced starts with an empty list of
     // its own and doesn't touch local.opml.
@@ -67,7 +55,7 @@ async fn sync_accounts_leave_local_subscriptions_alone() {
             .is_empty()
     );
     assert_eq!(
-        std::fs::read_to_string(opml_path().unwrap()).unwrap(),
+        std::fs::read_to_string(account_opml_path(AccountKind::Local).unwrap()).unwrap(),
         local_xml
     );
     assert!(!account_opml_path(AccountKind::Miniflux).unwrap().exists());
@@ -78,9 +66,10 @@ async fn sync_accounts_leave_local_subscriptions_alone() {
         .db_info_set("sync-cget-subscriptions-etag", "\"abc\"")
         .await
         .unwrap();
-    let inoreader = account(Arc::new(
-        viaduct_core::database::delegate::InoreaderAccountDelegate::new(),
-    ))
+    let inoreader = account(Arc::new(ReaderAPIAccountDelegate::for_variant(
+        ReaderAPIVariant::Inoreader,
+        None,
+    )))
     .await;
     let feeds = inoreader.load_opml().await.unwrap().standalone_feeds;
     assert_eq!(feeds.len(), 1);

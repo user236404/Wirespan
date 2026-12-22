@@ -20,7 +20,9 @@ use vir_gtk::widgets::{Alert, Appearance};
 
 use super::settings::Pane;
 use crate::database::accounts::{Account, RemoteLogin, stored_remote_login};
+use crate::database::delegate::MINIFLUX_ENDPOINT_KEY;
 use crate::network::inoreader::ReaderAPIVariant;
+use crate::paths::AccountKind;
 use crate::ui::window::ViaductWindow;
 
 /// Which backend the running account is, as far as signing out goes.
@@ -101,7 +103,7 @@ async fn details(kind: Kind, account: std::sync::Arc<Account>) -> Details {
     }
     let stored = match kind {
         Kind::Miniflux => account
-            .db_info_get("miniflux-endpoint")
+            .db_info_get_for(AccountKind::Miniflux, MINIFLUX_ENDPOINT_KEY)
             .await
             .ok()
             .flatten(),

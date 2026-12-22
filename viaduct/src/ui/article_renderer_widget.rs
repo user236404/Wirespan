@@ -400,7 +400,6 @@ mod tests {
         renderer.bootstrap(Arc::new(ImageCache::new(
             dir.join("favicons"),
             dir.join("images"),
-            dir.join("thumbs"),
         )));
         // A script of its own keeps the world, and what it knows of the
         // page's elements, from one call to the next.

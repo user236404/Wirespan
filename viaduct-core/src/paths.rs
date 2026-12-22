@@ -6,6 +6,7 @@ use std::env;
 use std::path::PathBuf;
 
 use crate::error::{Result, ViaductError};
+use crate::network::inoreader::ReaderAPIVariant;
 
 const APP_DIR: &str = "viaduct";
 
@@ -31,11 +32,6 @@ pub fn inoreader_app_config_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("inoreader.json"))
 }
 
-/// The local account's subscription list.
-pub fn opml_path() -> Result<PathBuf> {
-    Ok(data_dir()?.join("local.opml"))
-}
-
 /// The subscription list for one account kind: `local.opml` for the local
 /// account, `inoreader.opml` / `miniflux.opml` / `freshrss.opml` /
 /// `bazqux.opml` / `theoldreader.opml` for the sync accounts. Each
@@ -43,17 +39,11 @@ pub fn opml_path() -> Result<PathBuf> {
 /// server-authoritative: sharing `local.opml` meant signing in to a sync
 /// account replaced the local subscriptions with the server's list.
 pub fn account_opml_path(kind: AccountKind) -> Result<PathBuf> {
-    Ok(match kind {
-        AccountKind::Local => opml_path()?,
-        AccountKind::Inoreader => data_dir()?.join("inoreader.opml"),
-        AccountKind::Miniflux => data_dir()?.join("miniflux.opml"),
-        AccountKind::FreshRSS => data_dir()?.join("freshrss.opml"),
-        AccountKind::BazQux => data_dir()?.join("bazqux.opml"),
-        AccountKind::TheOldReader => data_dir()?.join("theoldreader.opml"),
-    })
+    Ok(data_dir()?.join(format!("{}.opml", kind.file_stem())))
 }
 
-/// Which backend an account syncs with; picks its subscription file.
+/// Which backend an account syncs with; picks its subscription file and
+/// its databases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountKind {
     Local,
@@ -66,8 +56,7 @@ pub enum AccountKind {
 
 impl AccountKind {
     /// The kind of a Reader API account.
-    pub fn for_reader_api(variant: crate::network::inoreader::ReaderAPIVariant) -> Self {
-        use crate::network::inoreader::ReaderAPIVariant;
+    pub fn for_reader_api(variant: ReaderAPIVariant) -> Self {
         match variant {
             ReaderAPIVariant::Inoreader => Self::Inoreader,
             ReaderAPIVariant::FreshRSS => Self::FreshRSS,
@@ -75,6 +64,45 @@ impl AccountKind {
             ReaderAPIVariant::TheOldReader => Self::TheOldReader,
         }
     }
+
+    /// The Reader API service behind this kind, or `None` for the local
+    /// and Miniflux accounts.
+    pub fn reader_api_variant(self) -> Option<ReaderAPIVariant> {
+        match self {
+            Self::Local | Self::Miniflux => None,
+            Self::Inoreader => Some(ReaderAPIVariant::Inoreader),
+            Self::FreshRSS => Some(ReaderAPIVariant::FreshRSS),
+            Self::BazQux => Some(ReaderAPIVariant::BazQux),
+            Self::TheOldReader => Some(ReaderAPIVariant::TheOldReader),
+        }
+    }
+
+    /// The name this kind's files carry.
+    fn file_stem(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Inoreader => "inoreader",
+            Self::Miniflux => "miniflux",
+            Self::FreshRSS => "freshrss",
+            Self::BazQux => "bazqux",
+            Self::TheOldReader => "theoldreader",
+        }
+    }
+}
+
+/// The folder holding one account's databases: the data folder itself for
+/// the local account, `accounts/<service>/` for a sync account.
+///
+/// Every account used to share one set of databases, though the start-up
+/// clean-up, the unread and starred reconcile and the queue of status
+/// changes each assume that everything in them belongs to the active
+/// account. Signing in to a sync account deleted the local account's
+/// articles and stars.
+pub fn account_dir(kind: AccountKind) -> Result<PathBuf> {
+    Ok(match kind {
+        AccountKind::Local => data_dir()?,
+        kind => data_dir()?.join("accounts").join(kind.file_stem()),
+    })
 }
 
 /// v2.7.0 — JSON store for user-defined Smart Feeds. Sits beside the
@@ -84,16 +112,16 @@ pub fn smart_feeds_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("smart-feeds.json"))
 }
 
-pub fn articles_db_path() -> Result<PathBuf> {
-    Ok(data_dir()?.join("articles.sqlite"))
+pub fn articles_db_path(kind: AccountKind) -> Result<PathBuf> {
+    Ok(account_dir(kind)?.join("articles.sqlite"))
 }
 
-pub fn feed_settings_db_path() -> Result<PathBuf> {
-    Ok(data_dir()?.join("feed-settings.sqlite"))
+pub fn feed_settings_db_path(kind: AccountKind) -> Result<PathBuf> {
+    Ok(account_dir(kind)?.join("feed-settings.sqlite"))
 }
 
-pub fn sync_db_path() -> Result<PathBuf> {
-    Ok(data_dir()?.join("sync.sqlite"))
+pub fn sync_db_path(kind: AccountKind) -> Result<PathBuf> {
+    Ok(account_dir(kind)?.join("sync.sqlite"))
 }
 
 pub fn favicon_cache_dir() -> Result<PathBuf> {
@@ -102,10 +130,6 @@ pub fn favicon_cache_dir() -> Result<PathBuf> {
 
 pub fn image_cache_dir() -> Result<PathBuf> {
     Ok(cache_dir()?.join("images"))
-}
-
-pub fn video_thumb_cache_dir() -> Result<PathBuf> {
-    Ok(cache_dir()?.join("video-thumbs"))
 }
 
 pub fn fonts_dir() -> Result<PathBuf> {
@@ -128,7 +152,6 @@ pub fn ensure_dirs() -> Result<()> {
         config_dir()?,
         favicon_cache_dir()?,
         image_cache_dir()?,
-        video_thumb_cache_dir()?,
         fonts_dir()?,
     ] {
         std::fs::create_dir_all(&dir).map_err(|source| ViaductError::CreateDir {
@@ -187,6 +210,25 @@ mod tests {
             assert_eq!(
                 cache_dir().unwrap(),
                 PathBuf::from("/tmp/xdg-cache/viaduct")
+            );
+        });
+    }
+
+    #[test]
+    fn sync_accounts_keep_their_databases_apart() {
+        with_env(&[("XDG_DATA_HOME", Some("/tmp/xdg-data"))], || {
+            // The local account's files stay where they have always been.
+            assert_eq!(
+                articles_db_path(AccountKind::Local).unwrap(),
+                PathBuf::from("/tmp/xdg-data/viaduct/articles.sqlite")
+            );
+            assert_eq!(
+                account_opml_path(AccountKind::Local).unwrap(),
+                PathBuf::from("/tmp/xdg-data/viaduct/local.opml")
+            );
+            assert_eq!(
+                sync_db_path(AccountKind::FreshRSS).unwrap(),
+                PathBuf::from("/tmp/xdg-data/viaduct/accounts/freshrss/sync.sqlite")
             );
         });
     }

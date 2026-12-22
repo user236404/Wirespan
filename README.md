@@ -135,7 +135,7 @@ Viaduct supports local and Inoreader accounts because those are the two I can ex
 
 - **Cargo workspace** with two crates: `viaduct-core` (headless: database, network, parser, models, errors, paths, runtime helpers, with no GTK deps) and `viaduct` (binary: GTK4 + WebKit UI, no libadwaita). The split makes architectural boundaries a *compile error*, not a code-review rule.
 - **Network + data layers** isolated from the UI thread via `tokio` multi-thread runtime. The GTK thread reads in-memory models and posts commands down `mpsc` channels; it never blocks on SQLite or the network.
-- **Three databases.** `articles.sqlite` (with FTS5 virtual table), `feed-settings.sqlite` (per-feed cache, conditional-GET state), `sync.sqlite` (Inoreader sync state). All in WAL mode. OPML on disk is the source of truth for the feed/folder hierarchy, *not* SQL, matching NetNewsWire exactly.
+- **Three databases per account.** `articles.sqlite` (with FTS5 virtual table), `feed-settings.sqlite` (per-feed cache, conditional-GET state), `sync.sqlite` (status changes waiting to be sent). Each account has its own set, so signing in to a sync account leaves the local one untouched. All in WAL mode. OPML on disk is the source of truth for the feed/folder hierarchy, *not* SQL, matching NetNewsWire exactly.
 - **Single neutered WebKit instance** for the article pane, with all images routed through a custom `viaduct-img://` URI scheme so the WebView never reaches the public internet directly.
 
 Detailed design notes live in `spec.md`. Contributor / agent rules live in `CLAUDE.md`. Per-release changelog lives in `patchnotes.md`. Unchecked roadmap items live in `roadmap.md`.

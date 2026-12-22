@@ -49,7 +49,7 @@ impl ViaductWindow {
         range
             .filter_map(|i| store.item(i).and_downcast::<ArticleNode>())
             .filter(|node| !node.is_read())
-            .filter_map(|node| node.article().map(|a| a.article_id))
+            .filter_map(|node| node.article().map(|a| a.article_id.clone()))
             .collect()
     }
 

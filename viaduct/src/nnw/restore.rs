@@ -193,7 +193,7 @@ impl State {
             .get()
             .current_article_node()
             .and_then(|node| node.article())
-            .map(|article| article.article_id)
+            .map(|article| article.article_id.clone())
             .unwrap_or_default();
 
         sidebar.remember_collapsed_folders();

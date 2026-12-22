@@ -214,15 +214,21 @@ impl TimelineView {
                 let account = account.clone();
                 let weak_for_result = view.downgrade();
                 glib::spawn_future_local(async move {
-                    match account
+                    let results = account
                         .search_articles_with_snippets(fts_query, feed_filter)
-                        .await
-                    {
+                        .await;
+                    let Some(view) = weak_for_result.upgrade() else {
+                        return;
+                    };
+                    // Typed on, or cleared, while this search ran: its
+                    // results would replace the newer ones.
+                    if view.imp().search_entry.text() != query {
+                        return;
+                    }
+                    match results {
                         Ok(results) => {
-                            if let Some(view) = weak_for_result.upgrade() {
-                                view.populate_with_snippets(results);
-                                view.refresh_statuses(account.clone());
-                            }
+                            view.populate_with_snippets(results);
+                            view.refresh_statuses(account.clone());
                         }
                         Err(e) => tracing::warn!(?e, "FTS5 search failed"),
                     }
@@ -359,7 +365,7 @@ impl TimelineView {
             let Some(article) = node.article() else {
                 continue;
             };
-            ids.push(article.article_id);
+            ids.push(article.article_id.clone());
             nodes.push(node.clone());
         }
         if ids.is_empty() {
@@ -383,12 +389,6 @@ impl TimelineView {
             }
             done();
         });
-    }
-
-    /// Whether the search bar is currently revealed. Bound to the
-    /// sidebar's `search_btn`'s `active` property.
-    pub fn search_active(&self) -> bool {
-        self.imp().search_bar.is_search_mode()
     }
 
     /// Whether the timeline shows search results, even none. Mark All as

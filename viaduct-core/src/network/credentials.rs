@@ -2,66 +2,64 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
+//! Logins in the desktop's keyring (the Secret Service).
+
 use crate::error::Result;
-use oo7::dbus::Service;
+use oo7::dbus::{Collection, Service};
+use std::collections::HashSet;
 
 pub struct Credentials {
     pub username: String,
     pub password: Option<String>,
 }
 
+const APPLICATION: (&str, &str) = ("application", "viaduct");
+const ACCOUNT_ID: &str = "account-id";
+
+/// How the desktop lists an entry, and where its user name is kept.
+const LABEL_PREFIX: &str = "viaduct: ";
+
+async fn keyring() -> Result<Collection> {
+    Ok(Service::new().await?.default_collection().await?)
+}
+
+/// The keyring, unlocked. It is locked after an automatic login to the
+/// desktop, for one; the desktop then asks for its password.
+async fn unlocked_keyring() -> Result<Collection> {
+    let keyring = keyring().await?;
+    if keyring.is_locked().await? {
+        keyring.unlock(None).await?;
+    }
+    Ok(keyring)
+}
+
+/// Store a login, replacing the one there is. Without a password there is
+/// nothing to store.
 pub async fn store_credentials(account_id: &str, creds: &Credentials) -> Result<()> {
-    let service = Service::new()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to connect to Secret Service: {}", e))?;
-    let collection = service
-        .default_collection()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to open default collection: {}", e))?;
-
-    let mut attributes = std::collections::HashMap::new();
-    attributes.insert("account-id", account_id);
-    attributes.insert("application", "viaduct");
-
     if let Some(password) = &creds.password {
-        collection
+        unlocked_keyring()
+            .await?
             .create_item(
-                &format!("viaduct: {}", creds.username),
-                &attributes,
+                &format!("{LABEL_PREFIX}{}", creds.username),
+                &[(ACCOUNT_ID, account_id), APPLICATION],
                 password.as_bytes(),
                 true,
                 None,
             )
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to store secret: {}", e))?;
+            .await?;
     }
-
     Ok(())
 }
 
 /// Remove every stored secret for `account_id`. Used when a login of
 /// another kind replaces it, so the two can't both be on file.
 pub async fn delete_credentials(account_id: &str) -> Result<()> {
-    let service = Service::new()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to connect to Secret Service: {}", e))?;
-    let collection = service
-        .default_collection()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to open default collection: {}", e))?;
-
-    let mut attributes = std::collections::HashMap::new();
-    attributes.insert("account-id", account_id);
-    attributes.insert("application", "viaduct");
-
-    let items = collection
-        .search_items(&attributes)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to search secrets: {}", e))?;
+    let items = unlocked_keyring()
+        .await?
+        .search_items(&[(ACCOUNT_ID, account_id), APPLICATION])
+        .await?;
     for item in items {
-        item.delete(None)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to delete secret: {}", e))?;
+        item.delete(None).await?;
     }
     Ok(())
 }
@@ -69,70 +67,34 @@ pub async fn delete_credentials(account_id: &str) -> Result<()> {
 /// The account ids Viaduct has a login stored under, from one search of
 /// the keyring. Each `fetch_credentials` opens its own Secret Service
 /// session; checking six possible logins that way at launch meant six
-/// sessions, one after another, before the window could appear.
-pub async fn stored_account_ids() -> Result<std::collections::HashSet<String>> {
-    let service = Service::new()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to connect to Secret Service: {}", e))?;
-    let collection = service
-        .default_collection()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to open default collection: {}", e))?;
-    let mut attributes = std::collections::HashMap::new();
-    attributes.insert("application", "viaduct");
-    let items = collection
-        .search_items(&attributes)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to search secrets: {}", e))?;
-    let mut ids = std::collections::HashSet::new();
-    for item in items {
-        let attributes = item
-            .attributes()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to read secret attributes: {}", e))?;
-        if let Some(id) = attributes.get("account-id") {
-            ids.insert(id.clone());
+/// sessions, one after another, before the window could appear. Doesn't
+/// need the keyring unlocked, so it never asks for a password.
+pub async fn stored_account_ids() -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    for item in keyring().await?.search_items(&[APPLICATION]).await? {
+        if let Some(id) = item.attributes().await?.remove(ACCOUNT_ID) {
+            ids.insert(id);
         }
     }
     Ok(ids)
 }
 
 pub async fn fetch_credentials(account_id: &str) -> Result<Option<Credentials>> {
-    let service = Service::new()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to connect to Secret Service: {}", e))?;
-    let collection = service
-        .default_collection()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to open default collection: {}", e))?;
-
-    let mut attributes = std::collections::HashMap::new();
-    attributes.insert("account-id", account_id);
-    attributes.insert("application", "viaduct");
-
-    let items = collection
-        .search_items(&attributes)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to search secrets: {}", e))?;
-    if let Some(item) = items.first() {
-        let secret = item
-            .secret()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to fetch secret: {}", e))?;
-        let password = String::from_utf8(secret.to_vec()).ok();
-        let label = item
-            .label()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to fetch label: {}", e))?;
-        let username = label
-            .strip_prefix("viaduct: ")
+    let items = unlocked_keyring()
+        .await?
+        .search_items(&[(ACCOUNT_ID, account_id), APPLICATION])
+        .await?;
+    let Some(item) = items.first() else {
+        return Ok(None);
+    };
+    let label = item.label().await?;
+    Ok(Some(Credentials {
+        username: label
+            .strip_prefix(LABEL_PREFIX)
             .unwrap_or(&label)
-            .to_string();
-
-        return Ok(Some(Credentials { username, password }));
-    }
-
-    Ok(None)
+            .to_string(),
+        password: String::from_utf8(item.secret().await?.to_vec()).ok(),
+    }))
 }
 
 /// The keyring id a self-hosted account's server address is kept under,

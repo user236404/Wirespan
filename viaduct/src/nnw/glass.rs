@@ -1101,16 +1101,6 @@ fn keep_copy(original: PathBuf, settings: gio::Settings) {
     });
 }
 
-/// The Preferences row for the glass's picture: the desktop's wallpaper,
-/// or one chosen here.
-pub fn wallpaper_row(settings: &gio::Settings) -> gtk::ListBoxRow {
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let (row, subtitle) =
-        crate::ui::rows::action_row("Glass picture", None, Some(buttons.upcast_ref()));
-    wallpaper_picker(settings, &buttons, &subtitle);
-    row
-}
-
 /// The glass picture's controls: "Use Desktop's" (while a chosen picture
 /// is in use) and "Choose…", added to `buttons`, with `status` kept
 /// saying which picture the glass shows.

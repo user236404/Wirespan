@@ -11,29 +11,27 @@ authors = ["Brandon LaRocque"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
-rusqlite = { version = "0.32", features = ["bundled", "time", "url"] }
+rusqlite = { version = "0.44", features = ["bundled", "collation", "functions"] }
 # default-features off: reqwest's default `default-tls` pulls in native-tls,
 # i.e. OpenSSL, even though every client uses rustls. `charset` and `http2`
 # are the remaining defaults, kept.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "charset", "http2"] }
 # escape-html buys the full HTML5 named-entity table, our stand-in for NNW's
-# RSParser XMLEntities. Without it unescape() resolves only the five predefined
-# XML entities and returns Err on anything else, and the parser's
-# `let Ok(text) = e.unescape() else { continue }` then drops the text outright:
-# an item titled "Tom &mdash; Jerry" parsed to no title at all.
-quick-xml = { version = "0.36", features = ["serialize", "escape-html"] }
+# RSParser XMLEntities (`text::decode_entities`). Before 0.43 that table had
+# 444 entities wrong (`&alpha;`), and before 0.41 a start tag with very many
+# attributes took minutes (RUSTSEC-2026-0194).
+quick-xml = { version = "0.43", features = ["serialize", "escape-html"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ammonia = "4.0"
 crossbeam-channel = "0.5"
-anyhow = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
 chrono = { version = "0.4", features = ["serde"] }
 md-5 = "0.10"
-lru = "0.17.0"
+lru = "0.19"
 # default-features off: the default `reqwest` feature (reqwest 0.11 with
 # blocking + native-tls/OpenSSL) only backs `extractor::scrape`, which we
 # don't use; `extractor::extract` works on the HTML we already fetched.

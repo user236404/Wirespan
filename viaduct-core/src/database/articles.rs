@@ -4,12 +4,15 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use md5::{Digest, Md5};
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::oneshot;
 
-use crate::error::{DatabaseError, Result};
+use crate::error::Result;
 use crate::models::{Article, ArticleChanges, ArticleStatus, Attachment, Author, ParsedItem};
+use crate::parser::html::{MAX_CONTENT_TEXT_CHARS, strip_html_to_text};
+use crate::smart_feeds::{self, SmartFeedRules};
 
 /// NNW's `ArticleStatus.staleIntervalInSeconds` — articles older than ~6 months default to read.
 const STALE_INTERVAL_DAYS: i64 = 180;
@@ -20,13 +23,12 @@ const STALE_INTERVAL_DAYS: i64 = 180;
 /// from GSettings instead.
 pub const DEFAULT_RETENTION_DAYS: i64 = 30;
 
-/// Row cap on the timeline-feeding queries (`FetchByFeed`, `FetchByFeeds`,
-/// `FetchUnread`, `FetchStarred`, `FetchToday`). Without it a folder
-/// aggregate or an archive-hoarding feed materialized every row's full
-/// `content_html` in one splice: hundreds of MB of RAM for a browse that
-/// only ever shows the newest handful. 1000 newest is far past any
+/// Row cap on the timeline queries (`ArticlesDbOp::Fetch`). Without it a
+/// folder aggregate or an archive-hoarding feed materialized every row's
+/// full `content_html` in one splice: hundreds of MB of RAM for a browse
+/// that only ever shows the newest handful. 1000 newest is far past any
 /// reading session; unread badges and mark-read paths are separate
-/// queries and stay exact. `0` means unlimited (the mark-read callers).
+/// queries and stay exact. `0` means unlimited.
 pub const TIMELINE_FETCH_LIMIT: i64 = 1000;
 
 /// ` LIMIT n` suffix for the timeline queries; `limit <= 0` appends
@@ -39,40 +41,22 @@ fn limit_clause(limit: i64) -> String {
     }
 }
 
-/// v2.6.22: timeline sort direction. Drives the `ORDER BY` clause on
-/// every timeline-feeding query (`FetchByFeed`, `FetchByFeeds`,
-/// `FetchUnread`, `FetchStarred`, `FetchToday`). Search results
-/// continue to sort by FTS5 `rank` regardless; relevance order is
-/// always more useful than chronological for a search hit list.
+/// The timeline's order, the `ORDER BY` of every timeline query. (Search
+/// results sort by FTS5 `rank` regardless.)
 ///
-/// v2.8.1: sorts on a **logical date** `COALESCE(date_published,
-/// date_modified)` rather than `date_published` alone, porting the key
-/// idea of NNW's `ArticleSorter` rewrite (NNW uses `datePublished ??
-/// dateModified ?? dateArrived`). Atom entries that carry only
-/// `<updated>` (no `<published>`) now sort by their modified date
-/// instead of clustering at the NULL end of the list. We keep `rowid`
-/// as the tiebreaker (arrival order) rather than NNW's `articleID`
-/// hash order, which is more meaningful for a local-only store.
+/// The dates are the article's **logical date**, `COALESCE(date_published,
+/// date_modified)`: Atom entries with only `<updated>` sort by it instead
+/// of clustering at the NULL end. Port of NNW's `ArticleSorter`
+/// (`datePublished ?? dateModified ?? dateArrived`), with `rowid`
+/// (arrival order) as the tiebreaker rather than NNW's `articleID` hash.
 ///
-/// v4.1.0: the title variants port NNW `70c3ec809` ("Sort by the
-/// displayed title text so untitled articles sort by their body
-/// excerpt") as a SQL-level sort key: the trimmed `title`, falling
-/// back to a 300-character `content_text` excerpt, then `summary`,
-/// compared case-insensitively (`COLLATE NOCASE`). The excerpt tier
-/// reads plain text derived from the HTML body at ingest
-/// (`parser::html::strip_html_to_text`), the twin of upstream's
-/// at-sort-time `strippingHTML` — without the ingest derivation the
-/// tier is empty for RSS, whose items only ever carried `content_html`.
-/// Divergences from upstream, accepted at the "SQL level where
-/// practical" call: `NOCASE` folds ASCII case only (no locale-aware or
-/// diacritic-insensitive collation exists in SQLite), entities stay as
-/// the feed wrote them rather than being decoded after the strip, and
-/// collation is byte-level `NOCASE` rather than locale-aware. Title
-/// ties break newest-first-then-rowid in *both* directions, matching
-/// upstream's hardcoded `.orderedDescending` date tiebreak. The
-/// timeline cap applies in sort order (the first/last N titles), the
-/// same shape `OldestFirst` has always had: the cap follows the
-/// `ORDER BY`, it never re-scopes the visible set by date.
+/// The titles are NNW `70c3ec809` ("Sort by the displayed title text so
+/// untitled articles sort by their body excerpt"): the trimmed title,
+/// else the first 300 characters of the plain text, else the summary,
+/// compared by [`compare_titles`]. An article with none of them sorts as
+/// NULL. Equal titles go newest first in *both* directions, upstream's
+/// hardcoded `.orderedDescending`. The timeline cap follows the `ORDER
+/// BY`: the first or last N titles, not a set chosen by date.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SortOrder {
     #[default]
@@ -82,99 +66,178 @@ pub enum SortOrder {
     TitleDescending,
 }
 
-/// v4.1.0 (NNW `70c3ec809`): the title sort key. The displayed title,
-/// falling back to the body excerpt (`content_text`, capped at 300
-/// characters like upstream's `truncatedSummary`), then `summary`.
-/// `NULLIF(TRIM(...), '')` makes whitespace-only and empty values fall
-/// through to the next source, so only an article with no title and no
-/// readable text sorts as NULL. The `COLLATE NOCASE` rides the whole
-/// expression: it is the collation SQLite uses to compare the key.
-///
-/// `TRIM` here takes an explicit charset — the six ASCII whitespace
-/// characters — because one-argument `TRIM` strips only spaces, while
-/// the Rust twin of this key (`title_sort_key`, used by the
-/// `fetch_by_feeds` merge) trims the same six on both ends: keeping
-/// the two sets identical is what makes a feed view and a folder view
-/// order the same article identically (for case and trim; digit runs
-/// diverge, see `title_sort_key`). Trim also runs *before* the
-/// 300-character cut on both sides.
-///
-/// Macros rather than consts because `concat!` only composes literals,
-/// and every rendered clause must stay a `&'static str`.
-macro_rules! title_sort_key {
-    ($p:literal) => {
-        concat!(
-            "COALESCE(NULLIF(TRIM(",
-            $p,
-            "title, ' \t\n\u{0b}\u{0c}\r'), ''), NULLIF(SUBSTR(TRIM(",
-            $p,
-            "content_text, ' \t\n\u{0b}\u{0c}\r'), 1, 300), ''), NULLIF(TRIM(",
-            $p,
-            "summary, ' \t\n\u{0b}\u{0c}\r'), '')) COLLATE NOCASE"
-        )
-    };
-}
-
-/// The full `ORDER BY` tail for a title sort: the key in `$dir`, then
-/// upstream's hardcoded tiebreak — logical date newest-first (both
-/// directions), then rowid — so equal titles stay deterministic.
-macro_rules! title_order_clause {
-    ($p:literal, $dir:literal) => {
-        concat!(
-            "ORDER BY ",
-            title_sort_key!($p),
-            " ",
-            $dir,
-            ", COALESCE(",
-            $p,
-            "date_published, ",
-            $p,
-            "date_modified) DESC, ",
-            $p,
-            "rowid DESC"
-        )
-    };
-}
-
 impl SortOrder {
-    /// Render to the SQL `ORDER BY` tail. Includes the `rowid`
-    /// secondary key so two articles with the same logical date still
-    /// have a deterministic order. Title sorts tie on the logical date
-    /// newest-first in both directions (upstream `70c3ec809` hardcodes
-    /// `.orderedDescending` for the title tiebreak), then rowid.
-    pub fn order_by_clause(&self) -> &'static str {
+    /// The `ORDER BY` for a query with `articles` aliased as `a`.
+    fn order_by_clause(self) -> String {
+        const DATE: &str = "COALESCE(a.date_published, a.date_modified)";
+        let title = |direction: &str| {
+            // One-argument TRIM strips spaces only; these are ASCII's six
+            // whitespace characters. Trimmed before the cut.
+            let trimmed = |column: &str| format!("TRIM(a.{column}, ' \t\n\u{0b}\u{0c}\r')");
+            format!(
+                "ORDER BY COALESCE(NULLIF({}, ''), NULLIF(SUBSTR({}, 1, 300), ''), NULLIF({}, '')) \
+                 COLLATE displayed_title {direction}, {DATE} DESC, a.rowid DESC",
+                trimmed("title"),
+                trimmed("content_text"),
+                trimmed("summary"),
+            )
+        };
         match self {
-            SortOrder::NewestFirst => {
-                "ORDER BY COALESCE(date_published, date_modified) DESC, rowid DESC"
-            }
-            SortOrder::OldestFirst => {
-                "ORDER BY COALESCE(date_published, date_modified) ASC, rowid ASC"
-            }
-            SortOrder::TitleAscending => title_order_clause!("", "ASC"),
-            SortOrder::TitleDescending => title_order_clause!("", "DESC"),
+            SortOrder::NewestFirst => format!("ORDER BY {DATE} DESC, a.rowid DESC"),
+            SortOrder::OldestFirst => format!("ORDER BY {DATE} ASC, a.rowid ASC"),
+            SortOrder::TitleAscending => title("ASC"),
+            SortOrder::TitleDescending => title("DESC"),
         }
+    }
+}
+
+/// Order two titles as NNW's `localizedStandardCompare` does (`2dcb8641f`):
+/// case doesn't matter, and numbers compare as numbers ("Chapter 2" before
+/// "Chapter 10"). The SQL collation `displayed_title`. Unlike upstream it
+/// knows no locale, so accented letters sort after `z`.
+fn compare_titles(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    /// Take a run of digits, without its leading zeros.
+    fn number(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) -> String {
+        let mut digits = String::new();
+        while let Some(c) = chars.next_if(char::is_ascii_digit) {
+            if c != '0' || !digits.is_empty() {
+                digits.push(c);
+            }
+        }
+        digits
     }
 
-    /// Same as `order_by_clause` but with the `a.` table alias used by
-    /// the smart-feed JOIN queries.
-    pub fn order_by_clause_aliased(&self) -> &'static str {
-        match self {
-            SortOrder::NewestFirst => {
-                "ORDER BY COALESCE(a.date_published, a.date_modified) DESC, a.rowid DESC"
+    let mut a = a.chars().flat_map(char::to_lowercase).peekable();
+    let mut b = b.chars().flat_map(char::to_lowercase).peekable();
+    loop {
+        let order = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let (x, y) = (number(&mut a), number(&mut b));
+                x.len().cmp(&y.len()).then_with(|| x.cmp(&y))
             }
-            SortOrder::OldestFirst => {
-                "ORDER BY COALESCE(a.date_published, a.date_modified) ASC, a.rowid ASC"
-            }
-            SortOrder::TitleAscending => title_order_clause!("a.", "ASC"),
-            SortOrder::TitleDescending => title_order_clause!("a.", "DESC"),
+            (None, None) => return Ordering::Equal,
+            _ => a.next().cmp(&b.next()),
+        };
+        if order != Ordering::Equal {
+            return order;
         }
     }
+}
+
+/// The SQL function `text_contains(needle, text, …)`: whether any of the
+/// texts has `needle` in it, ignoring case. `LIKE` only ignores the case of
+/// ASCII letters, so a rule for "Élection" never matched "élection".
+fn text_contains(ctx: &mut rusqlite::functions::Context) -> rusqlite::Result<bool> {
+    let needle = ctx.get_or_create_aux(
+        0,
+        |v| -> std::result::Result<_, rusqlite::types::FromSqlError> {
+            Ok(v.as_str()?.to_lowercase())
+        },
+    )?;
+    for i in 1..ctx.len() {
+        if let Some(text) = ctx.get_raw(i).as_str_or_null()?
+            && contains_ignoring_case(text, &needle)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `needle` is lowercase. An ASCII one is compared in place, since this
+/// runs over the text of every article.
+fn contains_ignoring_case(text: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        true
+    } else if needle.is_ascii() {
+        text.as_bytes()
+            .windows(needle.len())
+            .any(|part| part.eq_ignore_ascii_case(needle.as_bytes()))
+    } else {
+        text.to_lowercase().contains(needle)
+    }
+}
+
+/// Add the functions and collations the queries here use. Every connection
+/// needs them, the read-only ones too.
+pub(crate) fn register_functions(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "text_contains",
+        -1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        text_contains,
+    )?;
+    conn.create_collation("displayed_title", compare_titles)?;
+    Ok(())
+}
+
+/// The articles behind one row of the sidebar.
+#[derive(Debug, Clone)]
+pub enum ArticleSource {
+    Feed(String),
+    /// A folder's feeds, by feed id.
+    Feeds(Vec<String>),
+    Today,
+    Unread,
+    Starred,
+    /// A Smart Feed the user made.
+    Rules(SmartFeedRules),
+}
+
+impl ArticleSource {
+    /// `FROM … WHERE …` for these articles, with `articles` as `a` and
+    /// `statuses` as `s`, and the values it binds.
+    ///
+    /// All Unread and Starred spell their filter so that SQLite can use
+    /// the partial indexes on it. Elsewhere an article without a status
+    /// row counts (NNW: it is unread), so the join keeps it.
+    fn sql(&self) -> (String, Vec<Value>) {
+        let (join, filter, values) = match self {
+            Self::Feed(id) => ("LEFT", "a.feed_id = ?".into(), vec![id.clone().into()]),
+            Self::Feeds(ids) => (
+                "LEFT",
+                format!("a.feed_id IN ({})", placeholders(ids.len())),
+                ids.iter().map(|id| id.clone().into()).collect(),
+            ),
+            Self::Today => {
+                let start = local_midnight_utc_seconds();
+                (
+                    "INNER",
+                    TODAY_FILTER.into(),
+                    vec![start.into(), start.into()],
+                )
+            }
+            Self::Unread => ("INNER", "s.read = 0".into(), Vec::new()),
+            Self::Starred => ("INNER", "s.starred = 1".into(), Vec::new()),
+            Self::Rules(rules) => {
+                let (filter, values) = smart_feeds::build_where(rules);
+                ("LEFT", filter, values)
+            }
+        };
+        (
+            format!(
+                "FROM articles a {join} JOIN statuses s ON s.article_id = a.article_id \
+                 WHERE ({filter})"
+            ),
+            values,
+        )
+    }
+}
+
+/// Added to an [`ArticleSource::sql`] for its unread articles only.
+const AND_UNREAD: &str = " AND COALESCE(s.read, 0) = 0";
+
+/// `?, ?, …` for an `IN` list of `count` values.
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
 }
 
 pub enum ArticlesDbOp {
-    BatchInsert(Vec<Article>, oneshot::Sender<Result<()>>),
     /// Remote-sync article upsert (NNW `updateAsync(feedIDsAndItems:defaultRead:)`).
-    /// Upserts each article and its authors, inserts a default status row
+    /// Upserts each article, inserts a default status row
     /// (`INSERT OR IGNORE`) with `read = default_read` so subsequent status
     /// sync can apply the server's true state, and returns per-feed counts of
     /// articles that were newly inserted (not already in `articles`).
@@ -192,50 +255,30 @@ pub enum ArticlesDbOp {
     /// their orphaned statuses. Returns the articles removed.
     DeleteNonDecimalArticles(Vec<String>, oneshot::Sender<Result<usize>>),
     UpsertStatuses(Vec<ArticleStatus>, oneshot::Sender<Result<()>>),
-    FetchByFeed(
-        String,
-        SortOrder,
-        i64,
-        oneshot::Sender<Result<Vec<Article>>>,
-    ),
-    /// Read-filtered variant of `FetchByFeed` backing the timeline's
-    /// "Show read articles" toggle. `include_read = false` hides articles
-    /// whose status row marks them read; a missing status row counts as
-    /// unread, per NNW's `defaultReadFilterType` semantics.
-    FetchByFeedFiltered(
-        String,
-        SortOrder,
-        i64,
-        bool,
-        oneshot::Sender<Result<Vec<Article>>>,
-    ),
-    /// Bulk variant of `FetchByFeed`. One SQL query with an `IN (?, ?, …)`
-    /// clause replaces the previous N-round-trip fan-out used by folder
-    /// aggregate views. Empty input is a no-op.
-    FetchByFeeds(
-        Vec<String>,
-        SortOrder,
-        i64,
-        oneshot::Sender<Result<Vec<Article>>>,
-    ),
-    /// Read-filtered variant of `FetchByFeeds`; see `FetchByFeedFiltered`.
-    FetchByFeedsFiltered(
-        Vec<String>,
-        SortOrder,
-        i64,
-        bool,
-        oneshot::Sender<Result<Vec<Article>>>,
-    ),
+    /// A timeline: whole articles, ordered and capped at `limit` rows (`0`
+    /// = all). `include_read = false` leaves out the ones marked read.
+    Fetch {
+        source: ArticleSource,
+        sort: SortOrder,
+        limit: i64,
+        include_read: bool,
+        reply: oneshot::Sender<Result<Vec<Article>>>,
+    },
+    /// The ids of a source's unread articles, with `older_than` only those
+    /// whose logical date is before it (undated ones are left out then).
+    FetchUnreadIds {
+        source: ArticleSource,
+        older_than: Option<DateTime<Utc>>,
+        reply: oneshot::Sender<Result<Vec<String>>>,
+    },
+    /// How many of a source's articles are unread.
+    CountUnread(ArticleSource, oneshot::Sender<Result<i64>>),
     FetchByArticleId(String, oneshot::Sender<Result<Option<Article>>>),
-    FetchUnread(SortOrder, i64, oneshot::Sender<Result<Vec<Article>>>),
-    FetchStarred(SortOrder, i64, oneshot::Sender<Result<Vec<Article>>>),
     FetchUnreadArticleIds(oneshot::Sender<Result<HashSet<String>>>),
     FetchStarredArticleIds(oneshot::Sender<Result<HashSet<String>>>),
     UpdateStatusesRead(Vec<String>, bool, oneshot::Sender<Result<()>>),
     UpdateStatusesStarred(Vec<String>, bool, oneshot::Sender<Result<()>>),
     FetchMissingArticleIds(oneshot::Sender<Result<Vec<String>>>),
-    FetchToday(SortOrder, i64, oneshot::Sender<Result<Vec<Article>>>),
-    Search(String, oneshot::Sender<Result<Vec<Article>>>),
     SearchWithSnippets(
         String,
         Option<String>, // optional feed_id filter
@@ -263,19 +306,6 @@ pub enum ArticlesDbOp {
     /// timeline-fetch queries; Starred narrows to starred-and-unread (NNW
     /// `BuiltinSmartFeed.unreadCount`).
     SmartFeedCounts(oneshot::Sender<Result<SmartFeedCounts>>),
-    /// v2.7.0 — fetch articles matching a user-defined Smart Feed's
-    /// rule list. The rules are AND-combined; the SQL builder lives
-    /// in `crate::smart_feeds::build_where`.
-    FetchSmartFeed(
-        crate::smart_feeds::SmartFeedRules,
-        SortOrder,
-        oneshot::Sender<Result<Vec<Article>>>,
-    ),
-    /// Unread articles matching a user-defined Smart Feed, for its badge.
-    CountSmartFeedUnread(
-        crate::smart_feeds::SmartFeedRules,
-        oneshot::Sender<Result<i64>>,
-    ),
     UpdateFeed {
         feed_id: String,
         items: Vec<ParsedItem>,
@@ -295,15 +325,13 @@ pub enum ArticlesDbOp {
         retention_days: i64,
         reply: oneshot::Sender<Result<usize>>,
     },
-    /// Port of NNW `deleteOrphanedAuthorsLookupRows` (issue #5232 fix).
-    /// Sweeps `authorsLookup` rows whose article no longer exists, then
-    /// drops `authors` rows no longer referenced by any lookup. Catches
-    /// the slow leak where an author table accumulates rows from
-    /// long-deleted articles. Runs once at startup as part of
-    /// `cleanup_at_startup`. Returns the count of orphan author rows
-    /// removed (lookup rows are typically caught by the delete trigger;
-    /// this op is the safety net for any that escaped).
-    DeleteOrphanedAuthors(oneshot::Sender<Result<usize>>),
+    /// Derive the plain text of up to 200 articles past `after` (a rowid)
+    /// that have none. Replies with the last rowid looked at, or `None`
+    /// when there are no more.
+    FillMissingText {
+        after: i64,
+        reply: oneshot::Sender<Result<Option<i64>>>,
+    },
     /// Run `VACUUM` on the connection. Worker-thread-only; never call from
     /// inside another transaction.
     Vacuum(oneshot::Sender<Result<()>>),
@@ -348,7 +376,7 @@ pub fn article_id_for(feed_id: &str, unique_id: &str) -> String {
     format!("{:x}", h.finalize())
 }
 
-fn parsed_to_article(p: &ParsedItem, feed_id: &str) -> Article {
+fn parsed_to_article(p: ParsedItem, feed_id: &str) -> Article {
     // Truncate dates to second precision to match the DB's integer storage —
     // otherwise every refresh flags every article as "updated" on the round-trip.
     let trunc = |d: Option<chrono::DateTime<Utc>>| {
@@ -357,17 +385,17 @@ fn parsed_to_article(p: &ParsedItem, feed_id: &str) -> Article {
     Article {
         article_id: article_id_for(feed_id, &p.id),
         feed_id: feed_id.to_string(),
-        title: p.title.clone(),
-        content_html: p.content_html.clone(),
-        content_text: p.content_text.clone(),
-        url: p.url.clone(),
-        external_url: p.external_url.clone(),
-        summary: p.summary.clone(),
-        image_url: p.image_url.clone(),
+        title: p.title,
+        content_html: p.content_html,
+        content_text: p.content_text,
+        url: p.url,
+        external_url: p.external_url,
+        summary: p.summary,
+        image_url: p.image_url,
         date_published: trunc(p.date_published),
         date_modified: trunc(p.date_modified),
-        authors: p.authors.clone(),
-        attachments: p.attachments.clone(),
+        authors: p.authors,
+        attachments: p.attachments,
     }
 }
 
@@ -400,12 +428,37 @@ const ARTICLE_UPSERT_SQL: &str = "INSERT INTO articles (
         authors = excluded.authors,
         attachments = excluded.attachments";
 
+/// Run `stmt`, a prepared [`ARTICLE_UPSERT_SQL`], for one article.
+fn write_article(stmt: &mut rusqlite::Statement, a: &Article) -> Result<()> {
+    fn json(value: &impl serde::Serialize) -> rusqlite::Result<String> {
+        serde_json::to_string(value)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    }
+    stmt.execute(params![
+        a.article_id,
+        a.feed_id,
+        a.title,
+        a.content_html,
+        a.content_text,
+        a.url,
+        a.external_url,
+        a.summary,
+        a.image_url,
+        a.date_published.map(|d| d.timestamp()),
+        a.date_modified.map(|d| d.timestamp()),
+        json(&a.authors)?,
+        json(&a.attachments)?,
+    ])?;
+    Ok(())
+}
+
 /// `db_info` key recording that the search index was rebuilt after the
 /// `INSERT OR REPLACE` corruption fix. Databases written before it may hold
 /// index entries for rows that no longer exist.
 const SEARCH_REBUILT_KEY: &str = "search-index-rebuilt-v1";
 
 pub(crate) fn setup_schema(conn: &Connection) -> Result<()> {
+    register_functions(conn)?;
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -453,26 +506,12 @@ pub(crate) fn setup_schema(conn: &Connection) -> Result<()> {
             date_arrived INTEGER NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS authors (
-            author_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT,
-            url TEXT,
-            avatar_url TEXT,
-            email TEXT,
-            UNIQUE(name, url, email)
-        );
-
-        CREATE TABLE IF NOT EXISTS authorsLookup (
-            article_id TEXT NOT NULL,
-            author_id INTEGER NOT NULL,
-            PRIMARY KEY(article_id, author_id)
-        );
-
-        -- Speeds up the delete-trigger and the orphan-cleanup sweep, both of
-        -- which scan authorsLookup by article_id. Mirrors NNW's
-        -- `authorsLookup_articleID` index added alongside issue #5232.
-        CREATE INDEX IF NOT EXISTS authorsLookup_article_id_idx
-            ON authorsLookup (article_id);
+        -- Authors are in `articles.authors`. Only sync accounts ever filled
+        -- these two tables as well, so searching them found nothing in a
+        -- local account.
+        DROP TRIGGER IF EXISTS articles_ad_lookup;
+        DROP TABLE IF EXISTS authorsLookup;
+        DROP TABLE IF EXISTS authors;
 
         -- v4.0.5 (NNW 19930aa3c): the Today queries (`fetch_today` /
         -- `smart_feed_counts`) OR two date windows across the articles ↔
@@ -538,14 +577,6 @@ pub(crate) fn setup_schema(conn: &Connection) -> Result<()> {
             VALUES (new.rowid, new.article_id, new.title, new.content_text);
         END;
 
-        -- NNW cleans authorsLookup explicitly inside removeArticles. We get the
-        -- same effect via a delete-cascade trigger so callers don't have to
-        -- remember it. Status rows are deliberately NOT cascaded — NNW keeps
-        -- them around in case the article reappears (idempotent feeds).
-        CREATE TRIGGER IF NOT EXISTS articles_ad_lookup AFTER DELETE ON articles BEGIN
-            DELETE FROM authorsLookup WHERE article_id = old.article_id;
-        END;
-
         -- Per-database key/value metadata. Port of NNW `RSDatabaseInfoTable`
         -- (4c85c907f). Currently holds `last_vacuum_date` (unix seconds) so
         -- `cleanup_at_startup` can throttle the full VACUUM (see
@@ -579,10 +610,6 @@ pub(crate) fn setup_schema(conn: &Connection) -> Result<()> {
 
 pub(crate) fn handle_op(conn: &mut Connection, op: ArticlesDbOp) {
     match op {
-        ArticlesDbOp::BatchInsert(articles, tx) => {
-            let res = batch_insert(conn, articles);
-            let _ = tx.send(res);
-        }
         ArticlesDbOp::UpsertSyncedArticles {
             articles,
             default_read,
@@ -603,32 +630,27 @@ pub(crate) fn handle_op(conn: &mut Connection, op: ArticlesDbOp) {
             let res = upsert_statuses(conn, statuses);
             let _ = tx.send(res);
         }
-        ArticlesDbOp::FetchByFeed(feed_id, sort, limit, tx) => {
-            let res = fetch_by_feed(conn, &feed_id, sort, limit, true);
-            let _ = tx.send(res);
+        ArticlesDbOp::Fetch {
+            source,
+            sort,
+            limit,
+            include_read,
+            reply,
+        } => {
+            let _ = reply.send(fetch(conn, &source, sort, limit, include_read));
         }
-        ArticlesDbOp::FetchByFeedFiltered(feed_id, sort, limit, include_read, tx) => {
-            let res = fetch_by_feed(conn, &feed_id, sort, limit, include_read);
-            let _ = tx.send(res);
+        ArticlesDbOp::FetchUnreadIds {
+            source,
+            older_than,
+            reply,
+        } => {
+            let _ = reply.send(fetch_unread_ids(conn, &source, older_than));
         }
-        ArticlesDbOp::FetchByFeeds(feed_ids, sort, limit, tx) => {
-            let res = fetch_by_feeds(conn, &feed_ids, sort, limit, true);
-            let _ = tx.send(res);
-        }
-        ArticlesDbOp::FetchByFeedsFiltered(feed_ids, sort, limit, include_read, tx) => {
-            let res = fetch_by_feeds(conn, &feed_ids, sort, limit, include_read);
-            let _ = tx.send(res);
+        ArticlesDbOp::CountUnread(source, tx) => {
+            let _ = tx.send(count_unread(conn, &source));
         }
         ArticlesDbOp::FetchByArticleId(article_id, tx) => {
             let res = fetch_by_article_id(conn, &article_id);
-            let _ = tx.send(res);
-        }
-        ArticlesDbOp::FetchUnread(sort, limit, tx) => {
-            let res = fetch_unread(conn, sort, limit);
-            let _ = tx.send(res);
-        }
-        ArticlesDbOp::FetchStarred(sort, limit, tx) => {
-            let res = fetch_starred(conn, sort, limit);
             let _ = tx.send(res);
         }
         ArticlesDbOp::FetchUnreadArticleIds(tx) => {
@@ -649,22 +671,6 @@ pub(crate) fn handle_op(conn: &mut Connection, op: ArticlesDbOp) {
         }
         ArticlesDbOp::FetchMissingArticleIds(tx) => {
             let res = fetch_missing_article_ids(conn);
-            let _ = tx.send(res);
-        }
-        ArticlesDbOp::FetchToday(sort, limit, tx) => {
-            let res = fetch_today(conn, sort, limit);
-            let _ = tx.send(res);
-        }
-        ArticlesDbOp::CountSmartFeedUnread(rules, tx) => {
-            let res = count_smart_feed_unread(conn, &rules);
-            let _ = tx.send(res);
-        }
-        ArticlesDbOp::FetchSmartFeed(rules, sort, tx) => {
-            let res = fetch_smart_feed(conn, &rules, sort);
-            let _ = tx.send(res);
-        }
-        ArticlesDbOp::Search(query, tx) => {
-            let res = search(conn, &query);
             let _ = tx.send(res);
         }
         ArticlesDbOp::SearchWithSnippets(query, feed_filter, tx) => {
@@ -712,9 +718,8 @@ pub(crate) fn handle_op(conn: &mut Connection, op: ArticlesDbOp) {
             let res = delete_old_statuses(conn, retention_days);
             let _ = reply.send(res);
         }
-        ArticlesDbOp::DeleteOrphanedAuthors(tx) => {
-            let res = delete_orphaned_authors(conn);
-            let _ = tx.send(res);
+        ArticlesDbOp::FillMissingText { after, reply } => {
+            let _ = reply.send(fill_missing_text(conn, after));
         }
         ArticlesDbOp::Vacuum(tx) => {
             let res = vacuum(conn);
@@ -739,157 +744,68 @@ pub(crate) fn handle_op(conn: &mut Connection, op: ArticlesDbOp) {
     }
 }
 
-fn batch_insert(conn: &mut Connection, articles: Vec<Article>) -> Result<()> {
-    let tx = conn.transaction()?;
-    {
-        let mut article_stmt = tx.prepare_cached(ARTICLE_UPSERT_SQL)?;
-
-        let mut author_stmt = tx.prepare_cached(
-            "INSERT OR IGNORE INTO authors (name, url, avatar_url, email) VALUES (?, ?, ?, ?)",
-        )?;
-
-        let mut author_id_stmt = tx.prepare_cached(
-            "SELECT author_id FROM authors WHERE COALESCE(name, '') = COALESCE(?, '') 
-             AND COALESCE(url, '') = COALESCE(?, '') 
-             AND COALESCE(email, '') = COALESCE(?, '')",
-        )?;
-
-        let mut lookup_stmt = tx.prepare_cached(
-            "INSERT OR IGNORE INTO authorsLookup (article_id, author_id) VALUES (?, ?)",
-        )?;
-
-        for article in articles {
-            let authors_json = serde_json::to_string(&article.authors)
-                .map_err(|e| DatabaseError::Migration(e.to_string()))?;
-            let attachments_json = serde_json::to_string(&article.attachments)
-                .map_err(|e| DatabaseError::Migration(e.to_string()))?;
-
-            article_stmt.execute(params![
-                article.article_id,
-                article.feed_id,
-                article.title,
-                article.content_html,
-                article.content_text,
-                article.url,
-                article.external_url,
-                article.summary,
-                article.image_url,
-                article.date_published.map(|d| d.timestamp()),
-                article.date_modified.map(|d| d.timestamp()),
-                authors_json,
-                attachments_json,
-            ])?;
-
-            for author in &article.authors {
-                author_stmt.execute(params![
-                    author.name,
-                    author.url,
-                    author.avatar_url,
-                    author.email,
-                ])?;
-
-                let author_id: i64 = author_id_stmt
-                    .query_row(params![author.name, author.url, author.email,], |row| {
-                        row.get(0)
-                    })?;
-
-                lookup_stmt.execute(params![article.article_id, author_id])?;
-            }
-        }
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 fn upsert_synced_articles(
     conn: &mut Connection,
     articles: Vec<Article>,
     default_read: bool,
 ) -> Result<HashMap<String, usize>> {
-    if articles.is_empty() {
-        return Ok(HashMap::new());
-    }
     let now = Utc::now().timestamp();
-    let default_read_int: i64 = if default_read { 1 } else { 0 };
     let mut per_feed_new: HashMap<String, usize> = HashMap::new();
 
     let tx = conn.transaction()?;
     {
-        let mut exists_stmt =
-            tx.prepare_cached("SELECT 1 FROM articles WHERE article_id = ?1 LIMIT 1")?;
-
+        let mut exists_stmt = tx.prepare_cached("SELECT 1 FROM articles WHERE article_id = ?1")?;
         let mut article_stmt = tx.prepare_cached(ARTICLE_UPSERT_SQL)?;
-
         let mut status_stmt = tx.prepare_cached(
             "INSERT OR IGNORE INTO statuses (article_id, read, starred, date_arrived)
              VALUES (?1, ?2, 0, ?3)",
         )?;
 
-        let mut author_stmt = tx.prepare_cached(
-            "INSERT OR IGNORE INTO authors (name, url, avatar_url, email) VALUES (?, ?, ?, ?)",
-        )?;
-
-        let mut author_id_stmt = tx.prepare_cached(
-            "SELECT author_id FROM authors WHERE COALESCE(name, '') = COALESCE(?, '') 
-             AND COALESCE(url, '') = COALESCE(?, '') 
-             AND COALESCE(email, '') = COALESCE(?, '')",
-        )?;
-
-        let mut lookup_stmt = tx.prepare_cached(
-            "INSERT OR IGNORE INTO authorsLookup (article_id, author_id) VALUES (?, ?)",
-        )?;
-
-        for article in articles {
-            let existed: bool = exists_stmt
-                .query_row(params![&article.article_id], |_| Ok(()))
-                .optional()?
-                .is_some();
-            if !existed {
-                *per_feed_new.entry(article.feed_id.clone()).or_insert(0) += 1;
+        for mut article in articles {
+            if !exists_stmt.exists([&article.article_id])? {
+                *per_feed_new.entry(article.feed_id.clone()).or_default() += 1;
             }
-
-            let authors_json = serde_json::to_string(&article.authors)
-                .map_err(|e| DatabaseError::Migration(e.to_string()))?;
-            let attachments_json = serde_json::to_string(&article.attachments)
-                .map_err(|e| DatabaseError::Migration(e.to_string()))?;
-
-            article_stmt.execute(params![
-                article.article_id,
-                article.feed_id,
-                article.title,
-                article.content_html,
-                article.content_text,
-                article.url,
-                article.external_url,
-                article.summary,
-                article.image_url,
-                article.date_published.map(|d| d.timestamp()),
-                article.date_modified.map(|d| d.timestamp()),
-                authors_json,
-                attachments_json,
-            ])?;
-
-            status_stmt.execute(params![article.article_id, default_read_int, now])?;
-
-            for author in &article.authors {
-                author_stmt.execute(params![
-                    author.name,
-                    author.url,
-                    author.avatar_url,
-                    author.email,
-                ])?;
-
-                let author_id: i64 = author_id_stmt
-                    .query_row(params![author.name, author.url, author.email,], |row| {
-                        row.get(0)
-                    })?;
-
-                lookup_stmt.execute(params![article.article_id, author_id])?;
+            // The servers send only HTML. Without its plain text, search
+            // and Smart Feeds saw nothing but the titles.
+            if article.content_text.is_none() {
+                article.content_text = plain_text(article.content_html.as_deref());
             }
+            write_article(&mut article_stmt, &article)?;
+            status_stmt.execute(params![article.article_id, default_read, now])?;
         }
     }
     tx.commit()?;
     Ok(per_feed_new)
+}
+
+/// The plain text of an HTML body, `None` if it has no text.
+fn plain_text(html: Option<&str>) -> Option<String> {
+    Some(strip_html_to_text(html?, MAX_CONTENT_TEXT_CHARS)).filter(|text| !text.is_empty())
+}
+
+/// See `ArticlesDbOp::FillMissingText`.
+fn fill_missing_text(conn: &mut Connection, after: i64) -> Result<Option<i64>> {
+    let tx = conn.transaction()?;
+    let mut last = None;
+    {
+        let mut select = tx.prepare_cached(
+            "SELECT rowid, content_html FROM articles
+             WHERE rowid > ?1 AND content_text IS NULL AND content_html IS NOT NULL
+             ORDER BY rowid LIMIT 200",
+        )?;
+        let mut update =
+            tx.prepare_cached("UPDATE articles SET content_text = ?2 WHERE rowid = ?1")?;
+        let mut rows = select.query([after])?;
+        while let Some(row) = rows.next()? {
+            let rowid: i64 = row.get(0)?;
+            last = Some(rowid);
+            if let Some(text) = plain_text(row.get_ref(1)?.as_str().ok()) {
+                update.execute(params![rowid, text])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(last)
 }
 
 /// See `ArticlesDbOp::DeleteNonDecimalArticles`. Sync-service ids are
@@ -902,7 +818,7 @@ fn delete_non_decimal_articles(conn: &mut Connection, feed_ids: &[String]) -> Re
     let tx = conn.transaction()?;
     let mut removed = 0;
     for chunk in feed_ids.chunks(CHUNK) {
-        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let placeholders = placeholders(chunk.len());
         let sql = format!(
             "DELETE FROM articles
              WHERE (ltrim(article_id, '-') GLOB '*[^0-9]*' OR article_id = '')
@@ -930,7 +846,7 @@ fn delete_statuses(conn: &mut Connection, ids: &[String]) -> Result<usize> {
     let tx = conn.transaction()?;
     let mut removed = 0;
     for chunk in ids.chunks(CHUNK) {
-        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let placeholders = placeholders(chunk.len());
         let sql = format!("DELETE FROM statuses WHERE article_id IN ({placeholders})");
         removed += tx.execute(&sql, rusqlite::params_from_iter(chunk))?;
     }
@@ -959,33 +875,6 @@ fn upsert_statuses(conn: &mut Connection, statuses: Vec<ArticleStatus>) -> Resul
     }
     tx.commit()?;
     Ok(())
-}
-
-/// Mark-as-read rows for `articles` that carry each article's existing
-/// star over from `current` (a missing row means never starred). Needed
-/// because `upsert_statuses` overwrites every column on conflict: a
-/// mark-read built with a hardcoded `starred: false` silently unstars
-/// the feed.
-pub fn mark_read_statuses(
-    articles: Vec<Article>,
-    current: &HashMap<String, (bool, bool)>,
-) -> Vec<ArticleStatus> {
-    let now = Utc::now();
-    articles
-        .into_iter()
-        .map(|a| {
-            let starred = current
-                .get(&a.article_id)
-                .map(|(_, starred)| *starred)
-                .unwrap_or(false);
-            ArticleStatus {
-                article_id: a.article_id,
-                read: true,
-                starred,
-                date_arrived: now,
-            }
-        })
-        .collect()
 }
 
 fn row_to_article(row: &rusqlite::Row) -> rusqlite::Result<Article> {
@@ -1073,196 +962,52 @@ fn fetch_ordered<P: rusqlite::Params>(
     Ok(articles)
 }
 
-fn fetch_by_feed(
+/// See `ArticlesDbOp::Fetch`.
+fn fetch(
     conn: &mut Connection,
-    feed_id: &str,
+    source: &ArticleSource,
     sort: SortOrder,
     limit: i64,
     include_read: bool,
 ) -> Result<Vec<Article>> {
-    // The read filter is a correlated subquery on the statuses PK (one
-    // index seek per row, single-table — the multi-index-OR lesson), not a
-    // join, so the existing SELECT * shape and row mapper stay untouched.
-    // Missing status rows read as unread (COALESCE 0), matching NNW.
-    let read_filter = if include_read {
-        ""
-    } else {
-        " AND COALESCE((SELECT read FROM statuses WHERE statuses.article_id = articles.article_id), 0) = 0 "
-    };
+    let (from, values) = source.sql();
     let sql = format!(
-        "SELECT rowid FROM articles WHERE feed_id = ? {read_filter}{}{}",
+        "SELECT a.rowid {from}{} {}{}",
+        if include_read { "" } else { AND_UNREAD },
         sort.order_by_clause(),
         limit_clause(limit)
     );
-    fetch_ordered(conn, &sql, [feed_id])
+    fetch_ordered(conn, &sql, rusqlite::params_from_iter(values))
 }
 
-/// Bulk variant of `fetch_by_feed` — `WHERE feed_id IN (?, ?, ?)`. Used
-/// for folder-aggregate views (NNW's "show all articles from feeds in
-/// this folder") which previously fanned out N sequential single-feed
-/// queries through the worker mpsc. For a folder with 50 feeds that
-/// was 50 round-trips of channel-send, `blocking_recv`, SQLite plan,
-/// and reply-send. With the IN clause it's one round-trip and one
-/// SQLite query plan.
-///
-/// Chunks at 500 IDs (SQLite's default `SQLITE_LIMIT_VARIABLE_NUMBER`
-/// is 999; we leave headroom). Empty input is a no-op.
-fn fetch_by_feeds(
+/// See `ArticlesDbOp::FetchUnreadIds`.
+fn fetch_unread_ids(
     conn: &mut Connection,
-    feed_ids: &[String],
-    sort: SortOrder,
-    limit: i64,
-    include_read: bool,
-) -> Result<Vec<Article>> {
-    if feed_ids.is_empty() {
-        return Ok(Vec::new());
+    source: &ArticleSource,
+    older_than: Option<DateTime<Utc>>,
+) -> Result<Vec<String>> {
+    let (from, mut values) = source.sql();
+    let mut sql = format!("SELECT a.article_id {from}{AND_UNREAD}");
+    if let Some(date) = older_than {
+        sql.push_str(" AND COALESCE(a.date_published, a.date_modified) < ?");
+        values.push(date.timestamp().into());
     }
-    let read_filter = if include_read {
-        ""
-    } else {
-        " AND COALESCE((SELECT read FROM statuses WHERE statuses.article_id = articles.article_id), 0) = 0 "
-    };
-    let mut articles: Vec<Article> = Vec::new();
-    let tx = conn.transaction()?;
-    for chunk in feed_ids.chunks(500) {
-        let placeholders: String = std::iter::repeat_n("?", chunk.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT rowid FROM articles WHERE feed_id IN ({placeholders}){read_filter}{}{}",
-            sort.order_by_clause(),
-            limit_clause(limit)
-        );
-        let rowids = query_rowids(&tx, &sql, rusqlite::params_from_iter(chunk))?;
-        articles.extend(articles_by_rowid(&tx, &rowids)?);
-    }
-    tx.commit()?;
-    // Per-chunk results are each individually sorted (and each capped at
-    // `limit`, so a 50-feed folder yields at most 50 × limit rows before
-    // the merge); chunks need a final merge-sort pass so the aggregate
-    // view honours the global sort order, then one truncate to the cap.
-    // Comparator branches on `sort` since `Reverse` only flips for
-    // newest-first. Keyed on the same logical date as the SQL ORDER BY
-    // (v2.8.1): `date_published`, falling back to `date_modified`.
-    // v4.1.0: title sorts merge on the Rust twin of the SQL title key;
-    // the stable sort keeps SQL chunk order for exact ties, which is
-    // already title-then-date-then-rowid within each chunk.
-    // `sort_by_cached_key` because the title key allocates (trim +
-    // lowercase + String); computing it once per element keeps the
-    // merge O(n log n) comparisons over precomputed keys.
-    match sort {
-        SortOrder::NewestFirst => {
-            articles.sort_by_key(|a| std::cmp::Reverse(a.date_published.or(a.date_modified)))
-        }
-        SortOrder::OldestFirst => articles.sort_by_key(|a| a.date_published.or(a.date_modified)),
-        SortOrder::TitleAscending => articles.sort_by_cached_key(|a| {
-            (
-                title_sort_key(a),
-                std::cmp::Reverse(a.date_published.or(a.date_modified)),
-            )
-        }),
-        SortOrder::TitleDescending => articles.sort_by_cached_key(|a| {
-            (
-                std::cmp::Reverse(title_sort_key(a)),
-                std::cmp::Reverse(a.date_published.or(a.date_modified)),
-            )
-        }),
-    }
-    if limit > 0 {
-        articles.truncate(limit as usize);
-    }
-    Ok(articles)
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let ids = stmt.query_map(rusqlite::params_from_iter(values), |row| row.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
-/// v4.1.0: Rust twin of the SQL title sort key (`title_sort_key!`),
-/// used by the `fetch_by_feeds` merge where the comparison happens in
-/// memory. Same source precedence — trimmed `title`, `content_text`
-/// excerpt capped at 300 chars, `summary`, then the empty string — with
-/// `to_lowercase()` standing in for `COLLATE NOCASE` (Unicode-full
-/// here, ASCII-only in SQLite; the merge re-sorts globally, so the
-/// fold width only ever decides which of two case-variant equal keys
-/// stays in SQL chunk order). The trim set is the same six ASCII
-/// whitespace characters the SQL `TRIM(x, …)` charset names: keeping
-/// the two identical is what makes a feed view and a folder view order
-/// the same article identically.
-fn title_sort_key(a: &Article) -> String {
-    fn trim6(s: &str) -> &str {
-        s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r'))
-    }
-    fn nonempty(s: &str) -> Option<&str> {
-        let trimmed = trim6(s);
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        }
-    }
-    fn excerpt(s: &str) -> String {
-        let trimmed = trim6(s);
-        match trimmed.char_indices().nth(300) {
-            Some((idx, _)) => trimmed[..idx].to_string(),
-            None => trimmed.to_string(),
-        }
-    }
-    let key = a
-        .title
-        .as_deref()
-        .and_then(nonempty)
-        .map(str::to_string)
-        .or_else(|| a.content_text.as_deref().and_then(nonempty).map(excerpt))
-        .or_else(|| a.summary.as_deref().and_then(nonempty).map(str::to_string))
-        .unwrap_or_default();
-    // NNW `2dcb8641f` (localizedStandardCompare): numbers compare
-    // numerically, not lexicographically, so "Chapter 2" sorts before
-    // "Chapter 10". The Rust twin pads runs of digits with leading
-    // zeroes to a fixed width so a byte comparison reproduces numeric
-    // order; the SQL side stays COLLATE NOCASE (no locale-aware
-    // collation in SQLite), a recorded divergence.
-    let mut folded = String::with_capacity(key.len());
-    let mut digit_run = String::new();
-    for c in key.to_lowercase().chars() {
-        if c.is_ascii_digit() {
-            digit_run.push(c);
-        } else {
-            if !digit_run.is_empty() {
-                folded.push_str(&format!("{:0>10}", digit_run));
-                digit_run.clear();
-            }
-            folded.push(c);
-        }
-    }
-    if !digit_run.is_empty() {
-        folded.push_str(&format!("{:0>10}", digit_run));
-    }
-    folded
+/// See `ArticlesDbOp::CountUnread`.
+fn count_unread(conn: &Connection, source: &ArticleSource) -> Result<i64> {
+    let (from, values) = source.sql();
+    let mut stmt = conn.prepare_cached(&format!("SELECT COUNT(*) {from}{AND_UNREAD}"))?;
+    Ok(stmt.query_row(rusqlite::params_from_iter(values), |row| row.get(0))?)
 }
 
 fn fetch_by_article_id(conn: &mut Connection, article_id: &str) -> Result<Option<Article>> {
     let mut stmt = conn.prepare_cached("SELECT * FROM articles WHERE article_id = ?")?;
     let article = stmt.query_row([article_id], row_to_article).optional()?;
     Ok(article)
-}
-
-fn fetch_unread(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
-    let sql = format!(
-        "SELECT a.rowid FROM articles a \
-         INNER JOIN statuses s ON a.article_id = s.article_id \
-         WHERE s.read = 0 {}{}",
-        sort.order_by_clause_aliased(),
-        limit_clause(limit)
-    );
-    fetch_ordered(conn, &sql, [])
-}
-
-fn fetch_starred(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
-    let sql = format!(
-        "SELECT a.rowid FROM articles a \
-         INNER JOIN statuses s ON a.article_id = s.article_id \
-         WHERE s.starred = 1 {}{}",
-        sort.order_by_clause_aliased(),
-        limit_clause(limit)
-    );
-    fetch_ordered(conn, &sql, [])
 }
 
 /// Collect every `article_id` whose status row matches `where_clause`.
@@ -1367,8 +1112,7 @@ fn local_midnight_utc_seconds() -> i64 {
     }
 }
 
-/// The "Today" window filter shared by `fetch_today` and
-/// `smart_feed_counts`. An article is "today" when EITHER its arrival OR
+/// What "Today" shows and counts ([`ArticleSource::Today`]). An article is "today" when EITHER its arrival OR
 /// its publication timestamp falls on/after the local-midnight cutoff —
 /// a wider union than NNW's `datePublished > ? or (datePublished is
 /// null and dateArrived > ?)` fallback shape; that divergence predates
@@ -1386,88 +1130,8 @@ fn local_midnight_utc_seconds() -> i64 {
 /// branch). `statuses.article_id` is the PK and the join is INNER, so
 /// `a.article_id IN (today's arrivals)` is exactly `s.date_arrived >=
 /// ?` on the joined row — same rows, seeks instead of scans.
-fn today_window_where() -> &'static str {
-    "(a.article_id IN (SELECT article_id FROM statuses WHERE date_arrived >= ?) \
-     OR a.date_published >= ?)"
-}
-
-fn fetch_today(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
-    let today_start = local_midnight_utc_seconds();
-    let sql = format!(
-        "SELECT a.rowid FROM articles a \
-         INNER JOIN statuses s ON a.article_id = s.article_id \
-         WHERE {} {}{}",
-        today_window_where(),
-        sort.order_by_clause_aliased(),
-        limit_clause(limit)
-    );
-    let articles = fetch_ordered(conn, &sql, [today_start, today_start])?;
-    // v2.6.1: log the window + result count so a user reporting "Today
-    // doesn't show today's articles" can confirm what `today_start`
-    // actually resolved to. Run with `RUST_LOG=viaduct=debug` to surface.
-    tracing::debug!(
-        today_start_unix_seconds = today_start,
-        today_start_local = %chrono::DateTime::from_timestamp(today_start, 0)
-            .map(|d| d.with_timezone(&chrono::Local).to_rfc3339())
-            .unwrap_or_default(),
-        result_count = articles.len(),
-        "fetch_today"
-    );
-    Ok(articles)
-}
-
-/// v2.7.0 — execute a Smart Feed's rules against the articles store.
-/// Compiles `rules` into a WHERE clause via `smart_feeds::build_where`,
-/// LEFT-JOINs `statuses` so missing-status rows behave as unread/unstarred
-/// (matches `UnreadCountsByFeed` semantics), and orders by the supplied
-/// `SortOrder`.
-fn fetch_smart_feed(
-    conn: &mut Connection,
-    rules: &crate::smart_feeds::SmartFeedRules,
-    sort: SortOrder,
-) -> Result<Vec<Article>> {
-    let (where_clause, params) = crate::smart_feeds::build_where(rules);
-    let sql = format!(
-        "SELECT a.rowid FROM articles a \
-         LEFT JOIN statuses s ON a.article_id = s.article_id \
-         WHERE {where_clause} {}",
-        sort.order_by_clause_aliased()
-    );
-    let bind_params: Vec<&dyn rusqlite::ToSql> =
-        params.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
-    fetch_ordered(conn, &sql, rusqlite::params_from_iter(bind_params))
-}
-
-/// Unread articles matching `rules` (a missing status row counts as unread).
-fn count_smart_feed_unread(
-    conn: &mut Connection,
-    rules: &crate::smart_feeds::SmartFeedRules,
-) -> Result<i64> {
-    let (where_clause, params) = crate::smart_feeds::build_where(rules);
-    let sql = format!(
-        "SELECT COUNT(*) FROM articles a \
-         LEFT JOIN statuses s ON a.article_id = s.article_id \
-         WHERE ({where_clause}) AND COALESCE(s.read, 0) = 0"
-    );
-    let bind_params: Vec<&dyn rusqlite::ToSql> =
-        params.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
-    Ok(conn.query_row(&sql, rusqlite::params_from_iter(bind_params), |r| r.get(0))?)
-}
-
-fn search(conn: &mut Connection, query: &str) -> Result<Vec<Article>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.* FROM articles a
-         INNER JOIN search s ON a.rowid = s.rowid
-         WHERE search MATCH ?
-         ORDER BY rank",
-    )?;
-    let rows = stmt.query_map([query], row_to_article)?;
-    let mut articles = Vec::new();
-    for row in rows {
-        articles.push(row?);
-    }
-    Ok(articles)
-}
+const TODAY_FILTER: &str = "a.article_id IN (SELECT article_id FROM statuses WHERE date_arrived >= ?) \
+     OR a.date_published >= ?";
 
 /// Search + FTS5 `snippet()` fragment, best 1,000 matches (the timeline's
 /// own cap, `TIMELINE_FETCH_LIMIT`). Unlimited, the first typed letter
@@ -1483,42 +1147,18 @@ fn search_with_snippets(
     query: &str,
     feed_filter: Option<&str>,
 ) -> Result<Vec<(Article, String)>> {
-    let sql = if feed_filter.is_some() {
+    let mut stmt = conn.prepare_cached(
         "SELECT a.*, snippet(search, -1, '', '', '…', 10) AS snip
          FROM search
          INNER JOIN articles a ON a.rowid = search.rowid
-         WHERE search MATCH ?1 AND a.feed_id = ?2
+         WHERE search MATCH ?1 AND (?2 IS NULL OR a.feed_id = ?2)
          ORDER BY rank
-         LIMIT 1000"
-    } else {
-        "SELECT a.*, snippet(search, -1, '', '', '…', 10) AS snip
-         FROM search
-         INNER JOIN articles a ON a.rowid = search.rowid
-         WHERE search MATCH ?1
-         ORDER BY rank
-         LIMIT 1000"
-    };
-
-    let mut stmt = conn.prepare(sql)?;
-    let mapper = |row: &rusqlite::Row| -> rusqlite::Result<(Article, String)> {
-        let article = row_to_article(row)?;
-        let snip: String = row.get("snip")?;
-        Ok((article, snip))
-    };
-
-    let mut out = Vec::new();
-    if let Some(feed_id) = feed_filter {
-        let rows = stmt.query_map(rusqlite::params![query, feed_id], mapper)?;
-        for row in rows {
-            out.push(row?);
-        }
-    } else {
-        let rows = stmt.query_map([query], mapper)?;
-        for row in rows {
-            out.push(row?);
-        }
-    }
-    Ok(out)
+         LIMIT 1000",
+    )?;
+    let hits = stmt.query_map(params![query, feed_filter], |row| {
+        Ok((row_to_article(row)?, row.get("snip")?))
+    })?;
+    Ok(hits.collect::<rusqlite::Result<_>>()?)
 }
 
 fn fetch_statuses_by_ids(
@@ -1532,7 +1172,7 @@ fn fetch_statuses_by_ids(
     const CHUNK: usize = 500;
     let mut out = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(CHUNK) {
-        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let placeholders = placeholders(chunk.len());
         let sql = format!(
             "SELECT article_id, read, starred FROM statuses WHERE article_id IN ({})",
             placeholders
@@ -1552,25 +1192,15 @@ fn fetch_statuses_by_ids(
     Ok(out)
 }
 
-/// Per-feed unread totals for the sidebar. Articles without a `statuses`
-/// row are treated as unread (NNW semantics: a missing status implies the
-/// article was just inserted and hasn't been seen yet) — the LEFT JOIN +
-/// COALESCE handles that without a separate insert path.
+/// The counts of [`unread_counts_by_feed`] for just these feeds, one at a
+/// time so that each is a seek on `articles_feed_id_idx`.
 fn unread_counts_for_feeds(
     conn: &mut Connection,
     feed_ids: &[String],
 ) -> Result<HashMap<String, i64>> {
-    // Same semantics as `unread_counts_by_feed`, one feed at a time so each
-    // count is a seek on `articles_feed_id_idx`.
-    let mut stmt = conn.prepare_cached(
-        "SELECT COUNT(*)
-         FROM articles a
-         LEFT JOIN statuses s ON a.article_id = s.article_id
-         WHERE a.feed_id = ?1 AND COALESCE(s.read, 0) = 0",
-    )?;
     let mut out = HashMap::new();
     for feed_id in feed_ids {
-        let count: i64 = stmt.query_row([feed_id], |row| row.get(0))?;
+        let count = count_unread(conn, &ArticleSource::Feed(feed_id.clone()))?;
         if count > 0 {
             out.insert(feed_id.clone(), count);
         }
@@ -1578,6 +1208,10 @@ fn unread_counts_for_feeds(
     Ok(out)
 }
 
+/// Per-feed unread totals for the sidebar. Articles without a `statuses`
+/// row are treated as unread (NNW semantics: a missing status implies the
+/// article was just inserted and hasn't been seen yet) — the LEFT JOIN +
+/// COALESCE handles that without a separate insert path.
 fn unread_counts_by_feed(conn: &mut Connection) -> Result<HashMap<String, i64>> {
     let mut stmt = conn.prepare_cached(
         "SELECT a.feed_id, COUNT(*)
@@ -1625,59 +1259,15 @@ fn latest_article_dates_by_feed(conn: &mut Connection) -> Result<HashMap<String,
     Ok(out)
 }
 
-/// Counts for the three Smart Feed rows. Today and All Unread mirror the
-/// existing `fetch_today` / `fetch_unread` queries; Starred narrows to
-/// starred AND unread to match NNW's `BuiltinSmartFeed.unreadCount`.
+/// The badges of the three built-in Smart Feeds: the unread articles in
+/// each, so that a badge always agrees with the list it opens. (Starred
+/// counts starred and unread, NNW `BuiltinSmartFeed.unreadCount`.) A status
+/// whose article is gone doesn't count.
 fn smart_feed_counts(conn: &mut Connection) -> Result<SmartFeedCounts> {
-    // v2.6.1: was previously `.and_utc()` here while `fetch_today` did
-    // the correct local→UTC conversion — the badge count spanned a
-    // window starting 4–5 hours before the actual local midnight, so
-    // the count and the click-result disagreed.
-    let today_start = local_midnight_utc_seconds();
-
-    let today_unread: i64 = conn.query_row(
-        &format!(
-            "SELECT COUNT(*)
-             FROM articles a
-             INNER JOIN statuses s ON a.article_id = s.article_id
-             WHERE s.read = 0 AND {}",
-            today_window_where()
-        ),
-        params![today_start, today_start],
-        |row| row.get(0),
-    )?;
-
-    // v2.6.2: INNER JOIN against articles so **orphan status rows**
-    // (status preserved when an article is deleted by retention or a
-    // feed-removal sweep — NNW behaviour, see `articles_ad_lookup`
-    // trigger comment) don't bloat the count. `fetch_unread` /
-    // `fetch_starred` join the same way, so the badge count matches
-    // the click result. Pre-v2.6.2 the bare `COUNT(*) FROM statuses`
-    // counted orphans, producing the user-visible bug "Mark All as
-    // Read leaves the All Unread badge at 1" when an orphan
-    // unread-status existed.
-    let all_unread: i64 = conn.query_row(
-        "SELECT COUNT(*)
-         FROM articles a
-         INNER JOIN statuses s ON a.article_id = s.article_id
-         WHERE s.read = 0",
-        [],
-        |row| row.get(0),
-    )?;
-
-    let starred_unread: i64 = conn.query_row(
-        "SELECT COUNT(*)
-         FROM articles a
-         INNER JOIN statuses s ON a.article_id = s.article_id
-         WHERE s.starred = 1 AND s.read = 0",
-        [],
-        |row| row.get(0),
-    )?;
-
     Ok(SmartFeedCounts {
-        today_unread,
-        all_unread,
-        starred_unread,
+        today_unread: count_unread(conn, &ArticleSource::Today)?,
+        all_unread: count_unread(conn, &ArticleSource::Unread)?,
+        starred_unread: count_unread(conn, &ArticleSource::Starred)?,
     })
 }
 
@@ -1701,11 +1291,19 @@ fn update_feed(
         return Ok(ArticleChanges::default());
     }
 
-    // 1. Map to Articles keyed by article_id.
-    let mut incoming: HashMap<String, Article> = HashMap::with_capacity(items.len());
-    for p in &items {
-        let a = parsed_to_article(p, feed_id);
-        incoming.insert(a.article_id.clone(), a);
+    // 1. Map to Articles, in the feed's order. An id that comes twice
+    //    keeps the last item, as in upstream's dictionary.
+    let mut incoming: Vec<Article> = Vec::with_capacity(items.len());
+    let mut positions: HashMap<String, usize> = HashMap::with_capacity(items.len());
+    for item in items {
+        let article = parsed_to_article(item, feed_id);
+        match positions.get(&article.article_id) {
+            Some(&at) => incoming[at] = article,
+            None => {
+                positions.insert(article.article_id.clone(), incoming.len());
+                incoming.push(article);
+            }
+        }
     }
 
     // 2. The stored copies of the incoming articles, to diff against.
@@ -1714,10 +1312,10 @@ fn update_feed(
     //    a feed that keeps its archive load all of it to compare a few
     //    dozen items.
     let existing: HashMap<String, Article> = {
-        let ids: Vec<&String> = incoming.keys().collect();
+        let ids: Vec<&String> = positions.keys().collect();
         let mut map = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(500) {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let placeholders = placeholders(chunk.len());
             let sql = format!(
                 "SELECT * FROM articles WHERE feed_id = ? AND article_id IN ({placeholders})"
             );
@@ -1737,10 +1335,10 @@ fn update_feed(
     // 3. Diff.
     let mut new_articles: Vec<Article> = Vec::new();
     let mut updated_articles: Vec<Article> = Vec::new();
-    for (id, inc) in &incoming {
-        match existing.get(id) {
-            None => new_articles.push(inc.clone()),
-            Some(cur) if cur != inc => updated_articles.push(inc.clone()),
+    for article in incoming {
+        match existing.get(&article.article_id) {
+            None => new_articles.push(article),
+            Some(stored) if *stored != article => updated_articles.push(article),
             _ => {}
         }
     }
@@ -1767,7 +1365,7 @@ fn update_feed(
         })?;
         for row in rows {
             let (id, starred, date_arrived) = row?;
-            if incoming.contains_key(&id) {
+            if positions.contains_key(&id) {
                 continue;
             }
             if let (Some(0), Some(date_arrived)) = (starred, date_arrived)
@@ -1796,26 +1394,10 @@ fn update_feed(
         )?;
         let mut delete_stmt = tx.prepare_cached("DELETE FROM articles WHERE article_id = ?")?;
 
-        for a in new_articles.iter().chain(updated_articles.iter()) {
-            let authors_json = serde_json::to_string(&a.authors)
-                .map_err(|e| DatabaseError::Migration(e.to_string()))?;
-            let attachments_json = serde_json::to_string(&a.attachments)
-                .map_err(|e| DatabaseError::Migration(e.to_string()))?;
-            article_stmt.execute(params![
-                a.article_id,
-                a.feed_id,
-                a.title,
-                a.content_html,
-                a.content_text,
-                a.url,
-                a.external_url,
-                a.summary,
-                a.image_url,
-                a.date_published.map(|d| d.timestamp()),
-                a.date_modified.map(|d| d.timestamp()),
-                authors_json,
-                attachments_json,
-            ])?;
+        // The feed's first item last, so that it gets the highest rowid:
+        // that is what orders articles without a date, newest first.
+        for article in new_articles.iter().rev().chain(&updated_articles) {
+            write_article(&mut article_stmt, article)?;
         }
 
         for a in &new_articles {
@@ -1837,15 +1419,13 @@ fn update_feed(
         new_articles,
         updated_articles,
         deleted_article_ids: deleted_ids,
-        statuses: Vec::new(),
     })
 }
 
 /// Port of NNW `ArticlesTable.deleteArticlesNotInSubscribedToFeedIDs`.
 /// Empty input is a no-op (NNW: `if feedIDs.isEmpty { return }`) so a
 /// transient OPML-load failure can't blow away the user's article history.
-/// The `articles_ad` and `articles_ad_lookup` triggers cascade FTS5 +
-/// authorsLookup cleanup automatically.
+/// The `articles_ad` trigger takes the rows out of the search index.
 fn delete_articles_not_in_feeds(conn: &mut Connection, feed_ids: &[String]) -> Result<usize> {
     if feed_ids.is_empty() {
         return Ok(0);
@@ -1862,7 +1442,7 @@ fn delete_articles_not_in_feeds(conn: &mut Connection, feed_ids: &[String]) -> R
 /// article row at each launch (the whole database, 275 MB for 30,000
 /// articles) to look at one column, and left it all in memory.
 fn delete_not_in_feeds_sql(feeds: usize) -> String {
-    let placeholders = vec!["?"; feeds].join(", ");
+    let placeholders = placeholders(feeds);
     format!(
         "DELETE FROM articles WHERE rowid IN \
          (SELECT rowid FROM articles WHERE feed_id NOT IN ({placeholders}))"
@@ -1937,7 +1517,7 @@ fn last_vacuum_date(conn: &Connection) -> Result<Option<i64>> {
 }
 
 /// Read a generic `db_info` value. `None` when the row is absent.
-fn db_info_get(conn: &Connection, key: &str) -> Result<Option<String>> {
+pub(crate) fn db_info_get(conn: &Connection, key: &str) -> Result<Option<String>> {
     let value: Option<String> = conn
         .query_row(
             "SELECT value FROM db_info WHERE key = ?1",
@@ -1949,7 +1529,7 @@ fn db_info_get(conn: &Connection, key: &str) -> Result<Option<String>> {
 }
 
 /// Upsert a generic `db_info` value.
-fn db_info_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
+pub(crate) fn db_info_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO db_info (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1967,27 +1547,6 @@ fn checkpoint(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-/// Port of NNW `deleteOrphanedAuthorsLookupRows` (issue #5232 fix). Wrapped
-/// in a single transaction. The `articles_ad_lookup` delete-trigger handles
-/// the live case where an article is deleted, but transactions that bypass
-/// the trigger (or pre-trigger DBs from older builds) can leave dangling
-/// rows. Returns the count of orphan author rows removed.
-fn delete_orphaned_authors(conn: &mut Connection) -> Result<usize> {
-    let tx = conn.transaction()?;
-    tx.execute(
-        "DELETE FROM authorsLookup
-             WHERE article_id NOT IN (SELECT article_id FROM articles)",
-        [],
-    )?;
-    let removed = tx.execute(
-        "DELETE FROM authors
-             WHERE author_id NOT IN (SELECT DISTINCT author_id FROM authorsLookup)",
-        [],
-    )?;
-    tx.commit()?;
-    Ok(removed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1996,6 +1555,52 @@ mod tests {
         let conn = Connection::open_in_memory().expect("open in-memory");
         setup_schema(&conn).expect("schema");
         conn
+    }
+
+    fn fetch_by_feed(
+        conn: &mut Connection,
+        feed_id: &str,
+        sort: SortOrder,
+        limit: i64,
+        include_read: bool,
+    ) -> Result<Vec<Article>> {
+        let source = ArticleSource::Feed(feed_id.to_string());
+        fetch(conn, &source, sort, limit, include_read)
+    }
+
+    fn fetch_by_feeds(
+        conn: &mut Connection,
+        feed_ids: &[String],
+        sort: SortOrder,
+        limit: i64,
+    ) -> Result<Vec<Article>> {
+        let source = ArticleSource::Feeds(feed_ids.to_vec());
+        fetch(conn, &source, sort, limit, true)
+    }
+
+    fn fetch_unread(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
+        fetch(conn, &ArticleSource::Unread, sort, limit, true)
+    }
+
+    fn fetch_starred(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
+        fetch(conn, &ArticleSource::Starred, sort, limit, true)
+    }
+
+    fn fetch_today(conn: &mut Connection, sort: SortOrder, limit: i64) -> Result<Vec<Article>> {
+        fetch(conn, &ArticleSource::Today, sort, limit, true)
+    }
+
+    fn search(conn: &mut Connection, query: &str) -> Result<Vec<Article>> {
+        let hits = search_with_snippets(conn, query, None)?;
+        Ok(hits.into_iter().map(|(article, _)| article).collect())
+    }
+
+    /// Articles alone, without status rows.
+    fn insert_articles(conn: &Connection, articles: Vec<Article>) {
+        let mut stmt = conn.prepare(ARTICLE_UPSERT_SQL).unwrap();
+        for article in &articles {
+            write_article(&mut stmt, article).unwrap();
+        }
     }
 
     /// `local_midnight_utc_seconds()` must agree with a manual
@@ -2306,68 +1911,6 @@ mod tests {
         );
     }
 
-    /// v3.9.0 regression: "Mark Feed/Folder as Read" used to build its
-    /// status rows with `starred: false` hardcoded, and since
-    /// `upsert_statuses` overwrites the column on conflict, marking a
-    /// feed or folder read silently unstarred every starred article in
-    /// it. `mark_read_statuses` must carry the existing star through,
-    /// and articles with no status row yet star as false.
-    #[test]
-    fn mark_read_statuses_preserves_existing_stars() {
-        let mut conn = in_memory();
-        let feed_id = "https://example.com/feed";
-        update_feed(
-            &mut conn,
-            feed_id,
-            vec![item("a", "First", "body1"), item("b", "Second", "body2")],
-            false,
-            DEFAULT_RETENTION_DAYS,
-        )
-        .expect("update_feed");
-
-        // The user starred article "b" sometime in the past; "a" was
-        // never touched, so it has no status row.
-        let articles =
-            fetch_by_feed(&mut conn, feed_id, SortOrder::default(), 0, true).expect("fetch");
-        let starred_id = articles
-            .iter()
-            .find(|a| a.title.as_deref() == Some("Second"))
-            .map(|a| a.article_id.clone())
-            .expect("article b");
-        let ids: Vec<String> = articles.iter().map(|a| a.article_id.clone()).collect();
-        upsert_statuses(
-            &mut conn,
-            vec![ArticleStatus {
-                article_id: starred_id.clone(),
-                read: false,
-                starred: true,
-                date_arrived: Utc::now(),
-            }],
-        )
-        .expect("star article b");
-
-        // The mark-read path: gather current statuses, build rows, write.
-        let current = fetch_statuses_by_ids(&mut conn, &ids).expect("statuses");
-        let articles =
-            fetch_by_feed(&mut conn, feed_id, SortOrder::default(), 0, true).expect("fetch");
-        let rows = mark_read_statuses(articles, &current);
-        assert_eq!(rows.len(), 2);
-        upsert_statuses(&mut conn, rows).expect("upsert mark-read");
-
-        for id in &ids {
-            let (read, starred) = conn
-                .query_row(
-                    "SELECT read, starred FROM statuses WHERE article_id = ?",
-                    params![id],
-                    |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)),
-                )
-                .expect("status row after mark-read");
-            assert!(read, "article must end read");
-            let expected_star = *id == starred_id;
-            assert_eq!(starred, expected_star, "star state must survive mark-read");
-        }
-    }
-
     /// The timeline row cap: `limit > 0` returns the newest `limit`
     /// articles, `limit == 0` (the mark-read callers) returns every
     /// row. The folder aggregate caps after the merge, so the global
@@ -2411,10 +1954,9 @@ mod tests {
         // Folder aggregate: 5 rows across two feeds, cap 3 applies to
         // the merged result.
         let ids = vec![feed_a.to_string(), feed_b.to_string()];
-        let merged = fetch_by_feeds(&mut conn, &ids, SortOrder::NewestFirst, 0, true).unwrap();
+        let merged = fetch_by_feeds(&mut conn, &ids, SortOrder::NewestFirst, 0).unwrap();
         assert_eq!(merged.len(), 5);
-        let capped_merge =
-            fetch_by_feeds(&mut conn, &ids, SortOrder::NewestFirst, 3, true).unwrap();
+        let capped_merge = fetch_by_feeds(&mut conn, &ids, SortOrder::NewestFirst, 3).unwrap();
         assert_eq!(capped_merge.len(), 3);
         assert_eq!(capped_merge[0].title.as_deref(), Some("B2"));
 
@@ -2744,48 +2286,6 @@ mod tests {
         assert!(stamped.unwrap() > 0);
     }
 
-    #[test]
-    fn delete_orphaned_authors_cleans_unreferenced_rows() {
-        // Drop an authorsLookup row out from under the trigger by inserting
-        // it manually after the article is deleted — simulates a pre-trigger
-        // DB or a transaction that bypassed the cascade. The cleanup op
-        // should sweep the lookup row AND the now-orphan author row.
-        let mut conn = in_memory();
-        // Seed an author + an orphan lookup row pointing at a non-existent
-        // article. Authors with no lookup also count as orphans.
-        conn.execute(
-            "INSERT INTO authors (author_id, name, url, avatar_url, email)
-             VALUES (1, 'Live Author', NULL, NULL, NULL)",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO authors (author_id, name, url, avatar_url, email)
-             VALUES (2, 'Orphan Author', NULL, NULL, NULL)",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO authorsLookup (article_id, author_id) VALUES ('ghost-article', 2)",
-            [],
-        )
-        .unwrap();
-
-        let removed = delete_orphaned_authors(&mut conn).unwrap();
-        // Orphan Author (2) and Live Author (1, because no lookup pointed
-        // at it) both gone — neither is referenced by any live article.
-        assert_eq!(removed, 2);
-
-        let lookup_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM authorsLookup", [], |r| r.get(0))
-            .unwrap();
-        let author_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM authors", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(lookup_count, 0);
-        assert_eq!(author_count, 0);
-    }
-
     /// v2.8.1: the timeline sort keys on a logical date
     /// `COALESCE(date_published, date_modified)`. An article with only a
     /// modified date (no published date) must sort by that modified date,
@@ -3105,10 +2605,6 @@ mod tests {
 
     #[test]
     fn title_sort_runs_on_the_joined_queries() {
-        // The unread / starred / today queries order through the `a.`
-        // aliased clause across the articles ↔ statuses join; this pins
-        // that the title key renders and executes there (an ambiguous or
-        // misspelled column would fail the prepare, not silently sort).
         let mut conn = in_memory();
         let feed_id = "https://example.com/feed";
         let base = Utc::now();
@@ -3245,15 +2741,12 @@ mod tests {
                 &[feed_a.to_string(), feed_b.to_string()],
                 sort,
                 limit,
-                true,
             )
             .unwrap()
             .into_iter()
             .filter_map(|a| a.title)
             .collect()
         };
-        // The merge comparator re-sorts the concatenated chunks globally,
-        // so the interleaved per-feed rows come out in one title order.
         assert_eq!(
             titles(SortOrder::TitleAscending, 0),
             vec!["Cherry", "Date", "Elderberry", "Fig"]
@@ -3325,103 +2818,29 @@ mod tests {
         assert_eq!(titles(true), vec!["Still Unread", "Already Read"]);
         assert_eq!(titles(false), vec!["Still Unread"]);
     }
-    #[test]
-    fn title_sort_key_rust_twin_matches_sql_precedence() {
-        let mk = |title: Option<&str>, content_text: Option<&str>, summary: Option<&str>| Article {
-            article_id: "id".to_string(),
-            feed_id: "feed".to_string(),
-            title: title.map(str::to_string),
-            content_html: None,
-            content_text: content_text.map(str::to_string),
-            url: None,
-            external_url: None,
-            summary: summary.map(str::to_string),
-            image_url: None,
-            date_published: None,
-            date_modified: None,
-            authors: Vec::new(),
-            attachments: Vec::new(),
-        };
-
-        // Title wins, trimmed and folded.
-        assert_eq!(
-            title_sort_key(&mk(Some("  Mixed Case "), None, None)),
-            "mixed case"
-        );
-        // Untitled falls to the content_text excerpt, trimmed and capped.
-        let body = format!("{}tail", "b".repeat(320));
-        assert_eq!(
-            title_sort_key(&mk(None, Some(&body), None)),
-            "b".repeat(300)
-        );
-        // Whitespace-only content falls through to the summary.
-        assert_eq!(
-            title_sort_key(&mk(None, Some("   "), Some("Summary"))),
-            "summary"
-        );
-        // The trim set is the six ASCII whitespace characters, matching
-        // the SQL TRIM charset: leading newlines trim like spaces do.
-        assert_eq!(
-            title_sort_key(&mk(None, Some("\n\n spaced \r"), None)),
-            "spaced"
-        );
-        // Nothing readable: the empty string, like the SQL NULL/'' key.
-        assert_eq!(title_sort_key(&mk(None, None, None)), "");
-        // The cap cuts on a char boundary, not mid-codepoint.
-        let multibyte = "é".repeat(400);
-        assert_eq!(
-            title_sort_key(&mk(None, Some(&multibyte), None)),
-            "é".repeat(300)
-        );
-    }
 
     #[test]
-    fn title_sort_key_folds_digit_runs_numerically() {
-        // NNW `2dcb8641f` (localizedStandardCompare): "Chapter 2" sorts
-        // before "Chapter 10". The twin zero-pads digit runs so byte
-        // comparison reproduces numeric order.
-        let mk = |title: &str| Article {
-            article_id: "id".to_string(),
-            feed_id: "feed".to_string(),
-            title: Some(title.to_string()),
-            content_html: None,
-            content_text: None,
-            url: None,
-            external_url: None,
-            summary: None,
-            image_url: None,
-            date_published: None,
-            date_modified: None,
-            authors: Vec::new(),
-            attachments: Vec::new(),
-        };
-        let two = title_sort_key(&mk("Chapter 2"));
-        let ten = title_sort_key(&mk("Chapter 10"));
-        assert!(two < ten, "2 must sort before 10: {two:?} vs {ten:?}");
-        // Digit runs at the very start and end of the key both pad.
-        let a = title_sort_key(&mk("9 problems"));
-        let b = title_sort_key(&mk("10 problems"));
-        assert!(a < b);
-        // A run longer than the pad width carries the overflow past the
-        // pad, so ordering within over-width runs degrades to plain
-        // lexicographic: 10000000000 (eleven digits, numerically larger)
-        // sorts before 9999999999 (ten). Documented limit of a
-        // fixed-width fold; no realistic title carries ten-digit runs.
-        let at_width = title_sort_key(&mk("Episode 9999999999"));
-        let over_width = title_sort_key(&mk("Episode 10000000000"));
-        assert_eq!(at_width, format!("episode {:0>10}", "9999999999"));
-        assert!(over_width < at_width, "over-width runs are lexicographic");
+    fn titles_compare_without_case_and_with_numbers_as_numbers() {
+        use std::cmp::Ordering::*;
+        for (a, b, order) in [
+            ("Chapter 2", "Chapter 10", Less),
+            ("9 problems", "10 problems", Less),
+            ("Episode 9999999999", "Episode 10000000000", Less),
+            ("apple", "Banana", Less),
+            ("ÉCOLE", "école", Equal),
+            ("Part 02", "part 2", Equal),
+            ("Part 2", "Part 2b", Less),
+            ("Part 2 b", "Part 2 a", Greater),
+            ("", "a", Less),
+        ] {
+            assert_eq!(compare_titles(a, b), order, "{a:?} {b:?}");
+            assert_eq!(compare_titles(b, a), order.reverse(), "{b:?} {a:?}");
+        }
     }
 
     #[test]
     fn title_sort_orders_identically_in_feed_and_folder_views() {
-        // The SQL key (single-feed view) and the Rust twin (the
-        // fetch_by_feeds merge) must trim the same whitespace set, or a
-        // body with leading newlines orders differently depending on
-        // which view shows it: pre-alignment, the one-argument SQL TRIM
-        // stripped only spaces, so the raw key "\n\n alpha body" (0x0A
-        // sorts before every letter) landed first in the feed view while
-        // the merged folder view interleaved it alphabetically.
+        // Leading newlines are trimmed like spaces, in both views.
         let mut conn = in_memory();
         let feed_a = "https://example.com/a";
         let feed_b = "https://example.com/b";
@@ -3488,7 +2907,6 @@ mod tests {
             &[feed_a.to_string(), feed_b.to_string()],
             SortOrder::TitleAscending,
             0,
-            true,
         )
         .unwrap()
         .into_iter()
@@ -3537,16 +2955,8 @@ mod tests {
     #[test]
     fn rewriting_an_article_keeps_search_working() {
         let mut conn = in_memory();
-        batch_insert(
-            &mut conn,
-            vec![fts_article("a1", "Original", "first zebra")],
-        )
-        .unwrap();
-        batch_insert(
-            &mut conn,
-            vec![fts_article("a1", "Changed", "second giraffe")],
-        )
-        .unwrap();
+        insert_articles(&conn, vec![fts_article("a1", "Original", "first zebra")]);
+        insert_articles(&conn, vec![fts_article("a1", "Changed", "second giraffe")]);
         upsert_synced_articles(
             &mut conn,
             vec![fts_article("a1", "Synced", "third okapi")],
@@ -3572,15 +2982,14 @@ mod tests {
         let mut conn = in_memory();
         let mut other = fts_article("b1", "Other", "words");
         other.feed_id = "other".to_string();
-        batch_insert(
-            &mut conn,
+        insert_articles(
+            &conn,
             vec![
                 fts_article("a1", "One", "w"),
                 fts_article("a2", "Two", "w"),
                 other,
             ],
-        )
-        .unwrap();
+        );
         conn.execute(
             "INSERT OR REPLACE INTO statuses (article_id, read, starred, date_arrived)
              VALUES ('a1', 1, 0, 0)",
@@ -3602,15 +3011,14 @@ mod tests {
     #[test]
     fn search_finds_the_right_article_after_vacuum() {
         let mut conn = in_memory();
-        batch_insert(
-            &mut conn,
+        insert_articles(
+            &conn,
             vec![
                 fts_article("a1", "First", "alpha words"),
                 fts_article("a2", "Second", "bravo words"),
                 fts_article("a3", "Third", "charlie words"),
             ],
-        )
-        .unwrap();
+        );
         conn.execute("DELETE FROM articles WHERE article_id = 'a1'", [])
             .unwrap();
         vacuum(&mut conn).unwrap();
@@ -3628,7 +3036,7 @@ mod tests {
     #[test]
     fn setup_schema_rebuilds_a_damaged_search_index() {
         let mut conn = in_memory();
-        batch_insert(&mut conn, vec![fts_article("a1", "Old", "old words")]).unwrap();
+        insert_articles(&conn, vec![fts_article("a1", "Old", "old words")]);
         // Reproduce the old write path and forget the repair stamp.
         conn.execute(
             "INSERT OR REPLACE INTO articles (article_id, feed_id, title, content_text)
@@ -3658,8 +3066,8 @@ mod tests {
             "local",
         );
         local.feed_id = "https://local.example/feed".to_string();
-        batch_insert(
-            &mut conn,
+        insert_articles(
+            &conn,
             vec![
                 fts_article("1234567890", "kept", "kept"),
                 fts_article("-42", "negative kept", "kept"),
@@ -3667,8 +3075,7 @@ mod tests {
                 fts_article(&starred, "starred kept", "kept"),
                 local,
             ],
-        )
-        .unwrap();
+        );
         for (id, star) in [(&hashed, 0), (&starred, 1)] {
             conn.execute(
                 "INSERT INTO statuses (article_id, read, starred, date_arrived) VALUES (?1, 0, ?2, 0)",
@@ -3695,34 +3102,177 @@ mod tests {
         assert_eq!(delete_non_decimal_articles(&mut conn, &[]).unwrap(), 0);
     }
 
-    /// A custom Smart Feed's badge counts its unread matches.
+    fn rules(condition: smart_feeds::Condition) -> ArticleSource {
+        ArticleSource::Rules(SmartFeedRules {
+            conditions: vec![condition],
+        })
+    }
+
+    /// Unread ids and counts, which marking a source read and the badges use.
     #[test]
-    fn count_smart_feed_unread_counts_only_unread_matches() {
-        use crate::smart_feeds::{Condition, SmartFeedRules};
+    fn unread_ids_and_counts_cover_each_source() {
         let mut conn = in_memory();
-        batch_insert(
-            &mut conn,
-            vec![
-                fts_article("1", "a", "a"),
-                fts_article("2", "b", "b"),
-                fts_article("3", "c", "c"),
-            ],
-        )
-        .unwrap();
+        let mut articles = vec![
+            fts_article("1", "a", "a"),
+            fts_article("2", "b", "b"),
+            fts_article("3", "c", "c"),
+        ];
+        articles[0].date_published = Utc.timestamp_opt(1_000, 0).single();
+        articles[2].date_published = Utc.timestamp_opt(2_000, 0).single();
+        insert_articles(&conn, articles);
+        // 3 has no status row, which counts as unread.
         conn.execute(
             "INSERT INTO statuses (article_id, read, starred, date_arrived) VALUES
-             ('1', 0, 1, 0), ('2', 1, 1, 0), ('3', 0, 0, 0)",
+             ('1', 0, 1, 0), ('2', 1, 1, 0)",
             [],
         )
         .unwrap();
-        let starred = SmartFeedRules {
-            conditions: vec![Condition::Starred { starred: true }],
+        let starred = rules(smart_feeds::Condition::Starred { starred: true });
+        let everything = ArticleSource::Rules(SmartFeedRules::default());
+        for (source, expected) in [
+            (ArticleSource::Feed("feed".into()), vec!["1", "3"]),
+            (ArticleSource::Feeds(vec!["feed".into()]), vec!["1", "3"]),
+            (ArticleSource::Feeds(Vec::new()), vec![]),
+            (ArticleSource::Starred, vec!["1"]),
+            (ArticleSource::Unread, vec!["1"]),
+            (starred, vec!["1"]),
+            (everything, vec!["1", "3"]),
+        ] {
+            let mut ids = fetch_unread_ids(&mut conn, &source, None).unwrap();
+            ids.sort();
+            assert_eq!(ids, expected, "{source:?}");
+            assert_eq!(
+                count_unread(&conn, &source).unwrap(),
+                expected.len() as i64,
+                "{source:?}"
+            );
+        }
+        let feed = ArticleSource::Feed("feed".into());
+        let cutoff = Utc.timestamp_opt(2_000, 0).single();
+        assert_eq!(fetch_unread_ids(&mut conn, &feed, cutoff).unwrap(), ["1"]);
+    }
+
+    /// The text rules of a Smart Feed: any letter's case, `%` and `_` as
+    /// themselves, the text and not the markup, and every author.
+    #[test]
+    fn smart_feed_text_rules_find_what_the_reader_sees() {
+        use smart_feeds::Condition::*;
+        let mut conn = in_memory();
+        let mut election = fts_article("1", "Élection 2026", "le premier TOUR");
+        election.content_html = Some("<div class=\"wrapper\">le premier TOUR</div>".into());
+        election.authors = vec![author("Ana Pérez"), author("Bo Li")];
+        let sale = fts_article("2", "100% off_today", "a sale");
+        insert_articles(&conn, vec![election, sale]);
+        let mut find = |condition| -> Vec<String> {
+            fetch(&mut conn, &rules(condition), SortOrder::default(), 0, true)
+                .unwrap()
+                .into_iter()
+                .map(|a| a.article_id)
+                .collect()
         };
-        assert_eq!(count_smart_feed_unread(&mut conn, &starred).unwrap(), 1);
+        let value = |v: &str| v.to_string();
         assert_eq!(
-            count_smart_feed_unread(&mut conn, &SmartFeedRules::default()).unwrap(),
-            2
+            find(TitleContains {
+                value: value("élection")
+            }),
+            ["1"]
         );
+        assert_eq!(
+            find(TitleContains {
+                value: value("100%")
+            }),
+            ["2"]
+        );
+        assert_eq!(
+            find(TitleContains {
+                value: value("f_t")
+            }),
+            ["2"]
+        );
+        assert!(
+            find(TitleContains {
+                value: value("n%2")
+            })
+            .is_empty()
+        );
+        assert_eq!(
+            find(BodyContains {
+                value: value("tour")
+            }),
+            ["1"]
+        );
+        assert!(
+            find(BodyContains {
+                value: value("wrapper")
+            })
+            .is_empty()
+        );
+        assert_eq!(
+            find(AuthorContains {
+                value: value("PÉREZ")
+            }),
+            ["1"]
+        );
+        assert_eq!(find(AuthorContains { value: value("bo") }), ["1"]);
+        assert!(
+            find(AuthorContains {
+                value: value("name")
+            })
+            .is_empty()
+        );
+    }
+
+    fn author(name: &str) -> Author {
+        Author {
+            name: Some(name.to_string()),
+            url: None,
+            avatar_url: None,
+            email: None,
+        }
+    }
+
+    /// Articles from a sync server come as HTML only. Search looks at the
+    /// plain text, so it is derived when they arrive, and once for the ones
+    /// stored before it was.
+    #[test]
+    fn synced_articles_can_be_searched() {
+        let mut conn = in_memory();
+        let html_only = |id: &str, body: &str| Article {
+            content_text: None,
+            ..fts_article(id, "Title", body)
+        };
+        upsert_synced_articles(&mut conn, vec![html_only("new", "okapi")], false).unwrap();
+        assert_eq!(search(&mut conn, "okapi").unwrap().len(), 1);
+
+        insert_articles(
+            &conn,
+            vec![html_only("old", "zebra"), html_only("empty", "")],
+        );
+        assert!(search(&mut conn, "zebra").unwrap().is_empty());
+        let last = fill_missing_text(&mut conn, 0).unwrap().expect("two rows");
+        assert_eq!(fill_missing_text(&mut conn, last).unwrap(), None);
+        assert_eq!(search(&mut conn, "zebra").unwrap().len(), 1);
+        assert!(fts_integrity_ok(&conn));
+    }
+
+    /// Articles without a date keep the feed's order, first item on top.
+    #[test]
+    fn undated_articles_keep_the_feeds_order() {
+        let mut conn = in_memory();
+        let items = (0..20)
+            .map(|i| ParsedItem {
+                date_published: None,
+                ..item(&format!("g{i}"), &format!("T{i}"), "body")
+            })
+            .collect();
+        update_feed(&mut conn, "feed", items, false, DEFAULT_RETENTION_DAYS).unwrap();
+        let titles: Vec<_> = fetch_by_feed(&mut conn, "feed", SortOrder::NewestFirst, 0, true)
+            .unwrap()
+            .into_iter()
+            .filter_map(|a| a.title)
+            .collect();
+        let expected: Vec<_> = (0..20).map(|i| format!("T{i}")).collect();
+        assert_eq!(titles, expected);
     }
 
     fn plan(conn: &Connection, sql: &str) -> Vec<String> {
@@ -3748,21 +3298,20 @@ mod tests {
         assert!(!plan.iter().any(|p| p == "SCAN articles"), "{plan:?}");
     }
 
-    /// All Unread, Starred and their badges read the partial indexes, not
-    /// every status row.
+    /// No timeline or badge reads the whole table.
     #[test]
-    fn unread_and_starred_use_their_partial_indexes() {
+    fn each_source_uses_its_index() {
         let conn = in_memory();
-        for (filter, index) in [
-            ("s.read = 0", "statuses_unread_idx"),
-            ("s.starred = 1", "statuses_starred_idx"),
+        for (source, index) in [
+            (ArticleSource::Unread, "statuses_unread_idx"),
+            (ArticleSource::Starred, "statuses_starred_idx"),
+            (ArticleSource::Feed("f".into()), "articles_feed_id_idx"),
+            (
+                ArticleSource::Feeds(vec!["f".into()]),
+                "articles_feed_id_idx",
+            ),
         ] {
-            let sql = format!(
-                "SELECT a.rowid FROM articles a \
-                 INNER JOIN statuses s ON a.article_id = s.article_id \
-                 WHERE {filter} {}",
-                SortOrder::NewestFirst.order_by_clause_aliased()
-            );
+            let sql = format!("SELECT a.rowid {}{AND_UNREAD}", source.sql().0);
             let plan = plan(&conn, &sql);
             assert!(plan.iter().any(|p| p.contains(index)), "{plan:?}");
         }
@@ -3787,14 +3336,8 @@ mod tests {
         };
         let newest = fetch_by_feed(&mut conn, feed, SortOrder::NewestFirst, 3, true).unwrap();
         assert_eq!(titles(newest), ["T0", "T1", "T2"]);
-        let oldest = fetch_by_feeds(
-            &mut conn,
-            &[feed.to_string()],
-            SortOrder::OldestFirst,
-            2,
-            true,
-        )
-        .unwrap();
+        let oldest =
+            fetch_by_feeds(&mut conn, &[feed.to_string()], SortOrder::OldestFirst, 2).unwrap();
         assert_eq!(titles(oldest), ["T4", "T3"]);
         let unread = fetch_unread(&mut conn, SortOrder::NewestFirst, 0).unwrap();
         assert_eq!(unread.len(), 5);
@@ -3835,23 +3378,5 @@ mod tests {
         .unwrap();
         assert_eq!(changes.deleted_article_ids, HashSet::from([id("d")]));
         assert!(changes.new_articles.is_empty() && changes.updated_articles.is_empty());
-    }
-
-    /// Feed views filter by feed_id; the planner must use the index rather
-    /// than scan the whole table.
-    #[test]
-    fn feed_queries_use_the_feed_id_index() {
-        let conn = in_memory();
-        let plan: Vec<String> = conn
-            .prepare("EXPLAIN QUERY PLAN SELECT * FROM articles WHERE feed_id = 'f'")
-            .unwrap()
-            .query_map([], |r| r.get::<_, String>(3))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        assert!(
-            plan.iter().any(|p| p.contains("articles_feed_id_idx")),
-            "{plan:?}"
-        );
     }
 }

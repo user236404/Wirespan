@@ -27,7 +27,7 @@
 //! main thread, where a `glib::spawn_future_local` task awaits and
 //! dispatches.
 
-use gtk::gdk_pixbuf::PixbufLoader;
+use gtk::gdk_pixbuf::{InterpType, PixbufLoader};
 use gtk::glib;
 use gtk::prelude::*;
 use ksni::menu::StandardItem;
@@ -305,12 +305,13 @@ fn start_service(tx: tokio::sync::mpsc::UnboundedSender<TrayAction>) {
 const ICON_PNG_256: &[u8] = include_bytes!("../../docs/icon-256.png");
 const ICON_PNG_512: &[u8] = include_bytes!("../../docs/icon-512.png");
 
-/// Decode the embedded PNGs once per process and cache the resulting
-/// `ksni::Icon` vec. `gtk::gdk_pixbuf::PixbufLoader` is `!Send`, so the
-/// decode has to happen on the GTK main thread — `wire()` calls
-/// `start_service()` from there, so we're safe. The returned `Icon`
-/// struct is plain data (Vec<u8> + i32s) and crosses freely to the
-/// tokio thread that ksni runs on.
+/// The pixel sizes a tray gets: up to 64 at a scale of 2.
+const PIXMAP_SIZES: [i32; 2] = [64, 128];
+
+/// The icon as pixels, made once per process. ksni asks for a copy on
+/// every update (each change of the unread count) and hosts read it over
+/// D-Bus, so it is made small: at 256 and 512 pixels it took 1.3 MB each
+/// time.
 ///
 /// Returns an empty Vec on decode failure; the SNI host falls back to
 /// `icon_name` lookup in that case (works for installed builds).
@@ -318,56 +319,40 @@ fn cached_icons() -> Vec<ksni::Icon> {
     static ICONS: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
     ICONS
         .get_or_init(|| {
-            let mut out = Vec::with_capacity(2);
-            for (label, bytes) in [("icon-256", ICON_PNG_256), ("icon-512", ICON_PNG_512)] {
-                match decode_icon(bytes) {
-                    Ok(icon) => out.push(icon),
-                    Err(e) => {
-                        tracing::warn!(label, error = %e, "tray icon decode failed");
-                    }
-                }
-            }
-            out
+            PIXMAP_SIZES
+                .into_iter()
+                .filter_map(|size| {
+                    decode_icon(ICON_PNG_256, size)
+                        .inspect_err(|e| {
+                            tracing::warn!(size, error = %e, "tray icon decode failed");
+                        })
+                        .ok()
+                })
+                .collect()
         })
         .clone()
 }
 
-/// PNG → ARGB32. PixbufLoader gives RGBA bytes plus dimensions; the
-/// SNI spec wants ARGB in network byte order (big-endian), which on
-/// little-endian hosts means swapping each pixel to BGRA in memory —
-/// equivalent to `rotate_right(1)` on the four-byte pixel.
-fn decode_icon(png_bytes: &[u8]) -> Result<ksni::Icon, String> {
+/// PNG → ARGB32 at `size` pixels. PixbufLoader gives RGBA bytes; the SNI
+/// spec wants ARGB in network byte order.
+fn decode_icon(png_bytes: &[u8], size: i32) -> Result<ksni::Icon, String> {
     let loader = PixbufLoader::with_type("png").map_err(|e| e.to_string())?;
     loader.write(png_bytes).map_err(|e| e.to_string())?;
     loader.close().map_err(|e| e.to_string())?;
-    let pixbuf = loader.pixbuf().ok_or("PixbufLoader returned no pixbuf")?;
-    let width = pixbuf.width();
-    let height = pixbuf.height();
-    if !pixbuf.has_alpha() {
-        // The bundled PNGs are RGBA. If a future asset drops alpha
-        // we'd need a different conversion path — bail loudly.
-        return Err("pixbuf is missing alpha channel".into());
+    let pixbuf = loader
+        .pixbuf()
+        .and_then(|full| full.scale_simple(size, size, InterpType::Hyper))
+        .ok_or("PixbufLoader returned no pixbuf")?;
+    if !pixbuf.has_alpha() || pixbuf.bits_per_sample() != 8 {
+        return Err("the icon isn't 8-bit RGBA".into());
     }
-    if pixbuf.bits_per_sample() != 8 {
-        return Err("pixbuf bits_per_sample is not 8".into());
-    }
-    // SAFETY: read_pixel_bytes returns a glib::Bytes owning the pixel
-    // buffer; we copy out of it before the Pixbuf drops.
-    let rgba = pixbuf.read_pixel_bytes();
-    let mut data = rgba.to_vec();
-    if data.len() % 4 != 0 {
-        return Err(format!(
-            "pixel buffer length {} not multiple of 4",
-            data.len()
-        ));
-    }
-    // RGBA → ARGB (network byte order). Per ksni docs + the SNI spec.
+    let mut data = pixbuf.read_pixel_bytes().to_vec();
     for px in data.as_chunks_mut::<4>().0 {
         px.rotate_right(1);
     }
     Ok(ksni::Icon {
-        width,
-        height,
+        width: size,
+        height: size,
         data,
     })
 }
@@ -488,5 +473,19 @@ mod tests {
     fn the_tooltip_carries_the_unread_count() {
         assert_eq!(unread_tooltip(0), "No unread articles");
         assert_eq!(unread_tooltip(42), "42 unread");
+    }
+
+    #[test]
+    fn the_icon_is_sent_small_with_alpha_first() {
+        let icons = cached_icons();
+        let sizes: Vec<_> = icons.iter().map(|icon| (icon.width, icon.height)).collect();
+        assert_eq!(sizes, [(64, 64), (128, 128)]);
+        for icon in icons {
+            assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+            // A see-through corner and a solid centre.
+            assert_eq!(icon.data[0], 0);
+            let centre = (icon.height / 2 * icon.width + icon.width / 2) as usize * 4;
+            assert_eq!(icon.data[centre], 255);
+        }
     }
 }

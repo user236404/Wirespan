@@ -183,13 +183,13 @@ pub fn present(parent: &ViaductWindow) {
                     };
                     match rx.await {
                         Ok(Ok(feed)) => {
-                            window.show_toast_public(&format!("Added {}", feed.url));
+                            window.show_toast(&format!("Added {}", feed.url));
                             window.reload_sidebar_after_opml_change();
-                            window.refresh_specific_feeds_public(vec![feed]);
+                            window.refresh_specific_feeds(vec![feed]);
                         }
                         Ok(Err(e)) => {
                             tracing::warn!(?e, "welcome: add_feed failed");
-                            window.show_toast_public("Couldn't add feed — see log");
+                            window.show_toast("Couldn't add feed — see log");
                         }
                         Err(_) => {
                             tracing::warn!("welcome: add_feed task aborted");

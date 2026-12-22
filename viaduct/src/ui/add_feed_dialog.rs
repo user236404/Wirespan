@@ -22,7 +22,7 @@ use std::rc::Rc;
 use viaduct_core::network::feed_discovery;
 
 use crate::database::opml::OpmlFile;
-use crate::models::Feed;
+use crate::models::{Feed, FeedFlags};
 use crate::ui::rows;
 use crate::ui::window::ViaductWindow;
 
@@ -64,7 +64,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
     // sidebar selection (selected feed → its folder; folder → itself;
     // otherwise top-level). Index +1 skips the "None" row.
     let initial_folder_index = parent
-        .selected_add_feed_folder_public()
+        .selected_add_feed_folder()
         .and_then(|name| folder_names.iter().position(|n| *n == name))
         .map_or(0, |idx| (idx + 1) as u32);
     folder_drop_down.set_selected(initial_folder_index);
@@ -162,7 +162,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
             // NNW `7ea15d7f7` (#3758), site 1: an exact match on the
             // entered URL short-circuits before discovery — no network
             // round trip for a feed that's already subscribed.
-            if let Some(opml) = parent.opml_snapshot_public()
+            if let Some(opml) = parent.opml_snapshot()
                 && let Some(existing) = existing_feed_with_url(&opml, url_input.trim())
             {
                 let names = containing_folder_names(&opml, &existing.url);
@@ -186,7 +186,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
                     Some(c) => c,
                     None => return,
                 };
-                let client = cache.client().await;
+                let client = cache.client();
 
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let url_for_task = url_input.clone();
@@ -229,7 +229,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
                 // resolution), so re-check the resolved feed URL before
                 // the add — the entered URL is not the only key a
                 // subscription can exist under.
-                if let Some(opml) = parent.opml_snapshot_public()
+                if let Some(opml) = parent.opml_snapshot()
                     && let Some(existing) = existing_feed_with_url(&opml, &discovered.feed_url)
                 {
                     let names = containing_folder_names(&opml, &existing.url);
@@ -253,53 +253,27 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
                 });
                 match add_rx.await {
                     Ok(Ok(feed)) => {
-                        // Persist the reader-view default BEFORE the
-                        // first refresh of the feed, so the refresher's
-                        // own settings writes can't race a fresh row.
-                        // Same fetch-or-default shape as
-                        // act_feed_settings' save path.
+                        // Before the feed's first refresh, so its
+                        // articles open in Reader View from the start.
                         if reader_on {
                             let account = parent.account();
                             let feed_for_settings = feed.clone();
                             let (set_tx, set_rx) = tokio::sync::oneshot::channel();
                             crate::spawn_on_runtime(async move {
-                                let existing = account
-                                    .fetch_feed_settings(feed_for_settings.id.clone())
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                let mut s =
-                                    existing.unwrap_or_else(|| crate::models::FeedSettings {
-                                        feed_id: feed_for_settings.id.clone(),
-                                        feed_url: feed_for_settings.url.clone(),
-                                        home_page_url: feed_for_settings.home_page_url.clone(),
-                                        icon_url: None,
-                                        favicon_url: None,
-                                        edited_name: feed_for_settings.edited_name.clone(),
-                                        content_hash: None,
-                                        last_modified: None,
-                                        etag: None,
-                                        date_created: None,
-                                        max_age: None,
-                                        authors_json: None,
-                                        folder_relationship_json: None,
-                                        last_check_date: None,
-                                        reader_view_always_enabled: false,
-                                        new_article_notifications_enabled: false,
-                                        last_response_code: None,
-                                        favicon_discovery_at: None,
-                                    });
-                                s.reader_view_always_enabled = true;
-                                let result = account.upsert_feed_settings(s).await;
-                                let _ = set_tx.send(result);
+                                let flags = FeedFlags {
+                                    reader_view: Some(true),
+                                    ..FeedFlags::default()
+                                };
+                                let _ = set_tx
+                                    .send(account.set_feed_flags(&feed_for_settings, flags).await);
                             });
                             if let Ok(Err(e)) = set_rx.await {
                                 tracing::warn!(?e, "reader-view default upsert failed");
                             }
                         }
-                        parent.show_toast_public(&format!("Added “{display_name}”."));
+                        parent.show_toast(&format!("Added “{display_name}”."));
                         parent.reload_sidebar_after_opml_change();
-                        parent.refresh_specific_feeds_public(vec![feed]);
+                        parent.refresh_specific_feeds(vec![feed]);
                         if let Some(d) = dialog_inner.upgrade() {
                             d.close();
                         }
@@ -334,7 +308,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
 /// can pick from in the dialog. Doesn't hit the network or the DB —
 /// we just walk the in-memory sidebar tree the window already has.
 fn list_folder_names(parent: &ViaductWindow) -> Vec<String> {
-    parent.list_folder_names_public()
+    parent.list_folder_names()
 }
 
 /// Port of NNW `Account.existingFeed(withURL:)` (`7ea15d7f7`): the

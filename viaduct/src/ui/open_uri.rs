@@ -81,6 +81,6 @@ fn toast(widget: &glib::WeakRef<gtk::Widget>, message: &str) {
         .and_then(|widget| widget.root())
         .and_downcast::<ViaductWindow>()
     {
-        window.show_toast_public(message);
+        window.show_toast(message);
     }
 }

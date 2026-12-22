@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::database::accounts::Account;
+use crate::database::articles::ArticleSource;
 use crate::network::ImageCache;
 use crate::ui::sidebar::{
     FeedErrorMarks, ReadFeedsFilter, SidebarDataSource, SidebarItem, SidebarTreeControllerDelegate,
@@ -864,7 +865,7 @@ impl SidebarView {
                     })
                     .collect();
                 for (node, rules) in custom_nodes {
-                    match account.smart_feed_unread_count(rules).await {
+                    match account.count_unread(ArticleSource::Rules(rules)).await {
                         Ok(n) => custom_counts.push((node, n)),
                         Err(e) => tracing::debug!(?e, "custom smart feed count failed"),
                     }
@@ -1033,11 +1034,11 @@ impl SidebarView {
         let mut map = map_rc.borrow_mut();
         map.clear();
         for feed in &opml.standalone_feeds {
-            map.insert(feed.id.clone(), display_name_for_feed(feed));
+            map.insert(feed.id.clone(), feed.display_name());
         }
         for folder in &opml.folders {
             for feed in &folder.feeds {
-                map.insert(feed.id.clone(), display_name_for_feed(feed));
+                map.insert(feed.id.clone(), feed.display_name());
             }
         }
         // The twin maps the article pane's rendering special cases key on
@@ -1070,28 +1071,6 @@ impl SidebarView {
             }
         }
     }
-}
-
-/// Resolve a friendly display name for a feed. Mirrors NNW's
-/// `WebFeed.nameForDisplay` semantics for the local account: edited
-/// override → parsed name → URL host → raw URL.
-pub(crate) fn display_name_for_feed(feed: &crate::models::Feed) -> String {
-    if let Some(edited) = feed.edited_name.as_deref()
-        && !edited.is_empty()
-    {
-        return edited.to_string();
-    }
-    if let Some(name) = feed.name.as_deref()
-        && !name.is_empty()
-    {
-        return name.to_string();
-    }
-    if let Ok(parsed) = url::Url::parse(&feed.url)
-        && let Some(host) = parsed.host_str()
-    {
-        return host.to_string();
-    }
-    feed.url.clone()
 }
 
 /// Pure decision table behind `selected_add_feed_folder` (NNW

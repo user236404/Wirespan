@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use tokio::sync::oneshot;
 
 use crate::error::{Result, ViaductError};
-use crate::models::FeedSettings;
+use crate::models::{FeedFlags, FeedSettings};
 
 pub enum SettingsDbOp {
     Fetch(String, oneshot::Sender<Result<Option<FeedSettings>>>),
@@ -18,7 +18,19 @@ pub enum SettingsDbOp {
         Vec<String>,
         oneshot::Sender<Result<HashMap<String, FeedSettings>>>,
     ),
-    Upsert(Box<FeedSettings>, oneshot::Sender<Result<()>>),
+    /// Store what a refresh learned about a feed. Leaves the user's own
+    /// settings alone: the refresher holds a copy of the row from the
+    /// start of its cycle, and writing all of it back undid whatever the
+    /// user changed in the meantime.
+    RecordRefresh(Box<FeedSettings>, oneshot::Sender<Result<()>>),
+    /// Change the user's own settings for a feed (by id and URL), and
+    /// nothing else.
+    SetFlags {
+        feed_id: String,
+        feed_url: String,
+        flags: FeedFlags,
+        reply: oneshot::Sender<Result<()>>,
+    },
     DeleteSettingsForFeedsNotIn(Vec<String>, oneshot::Sender<Result<usize>>),
     /// Run `VACUUM`. NNW vacuums the FeedSettingsDatabase on every init
     /// (`FeedSettingsDatabase.swift:67`); we now gate it on prune activity
@@ -56,14 +68,11 @@ pub(crate) fn setup_schema(conn: &Connection) -> Result<()> {
             home_page_url TEXT,
             icon_url TEXT,
             favicon_url TEXT,
-            edited_name TEXT,
             content_hash TEXT,
             last_modified TEXT,
             etag TEXT,
             date_created INTEGER,
             max_age INTEGER,
-            authors_json TEXT,
-            folder_relationship_json TEXT,
             last_check_date INTEGER,
             reader_view_always_enabled INTEGER NOT NULL DEFAULT 0,
             new_article_notifications_enabled INTEGER NOT NULL DEFAULT 0,
@@ -108,9 +117,17 @@ pub(crate) fn handle_op(conn: &mut Connection, op: SettingsDbOp) {
             let res = fetch_many(conn, &feed_ids);
             let _ = tx.send(res);
         }
-        SettingsDbOp::Upsert(settings, tx) => {
-            let res = upsert(conn, *settings);
+        SettingsDbOp::RecordRefresh(settings, tx) => {
+            let res = record_refresh(conn, &settings);
             let _ = tx.send(res);
+        }
+        SettingsDbOp::SetFlags {
+            feed_id,
+            feed_url,
+            flags,
+            reply,
+        } => {
+            let _ = reply.send(set_flags(conn, &feed_id, &feed_url, flags));
         }
         SettingsDbOp::DeleteSettingsForFeedsNotIn(feed_urls, tx) => {
             let res = delete_settings_for_feeds_not_in(conn, feed_urls);
@@ -167,7 +184,6 @@ fn settings_from_row(row: &rusqlite::Row) -> rusqlite::Result<FeedSettings> {
         home_page_url: row.get("home_page_url")?,
         icon_url: row.get("icon_url")?,
         favicon_url: row.get("favicon_url")?,
-        edited_name: row.get("edited_name")?,
         content_hash: row.get("content_hash")?,
         last_modified: row.get("last_modified")?,
         etag: row.get("etag")?,
@@ -175,8 +191,6 @@ fn settings_from_row(row: &rusqlite::Row) -> rusqlite::Result<FeedSettings> {
             .get::<_, Option<i64>>("date_created")?
             .and_then(|t| Utc.timestamp_opt(t, 0).single()),
         max_age: row.get("max_age")?,
-        authors_json: row.get("authors_json")?,
-        folder_relationship_json: row.get("folder_relationship_json")?,
         last_check_date: row
             .get::<_, Option<i64>>("last_check_date")?
             .and_then(|t| Utc.timestamp_opt(t, 0).single()),
@@ -219,54 +233,57 @@ fn fetch_many(conn: &mut Connection, feed_ids: &[String]) -> Result<HashMap<Stri
     Ok(out)
 }
 
-fn upsert(conn: &mut Connection, s: FeedSettings) -> Result<()> {
-    conn.execute(
+fn record_refresh(conn: &mut Connection, s: &FeedSettings) -> Result<()> {
+    conn.prepare_cached(
         "INSERT INTO feed_settings (
             feed_id, feed_url, home_page_url, icon_url, favicon_url,
-            edited_name, content_hash, last_modified, etag,
-            date_created, max_age, authors_json, folder_relationship_json,
-            last_check_date, reader_view_always_enabled,
-            new_article_notifications_enabled, last_response_code,
-            favicon_discovery_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            content_hash, last_modified, etag, date_created, max_age,
+            last_check_date, last_response_code, favicon_discovery_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(feed_id) DO UPDATE SET
             feed_url=excluded.feed_url,
             home_page_url=excluded.home_page_url,
             icon_url=excluded.icon_url,
             favicon_url=excluded.favicon_url,
-            edited_name=excluded.edited_name,
             content_hash=excluded.content_hash,
             last_modified=excluded.last_modified,
             etag=excluded.etag,
             date_created=excluded.date_created,
             max_age=excluded.max_age,
-            authors_json=excluded.authors_json,
-            folder_relationship_json=excluded.folder_relationship_json,
             last_check_date=excluded.last_check_date,
-            reader_view_always_enabled=excluded.reader_view_always_enabled,
-            new_article_notifications_enabled=excluded.new_article_notifications_enabled,
             last_response_code=excluded.last_response_code,
             favicon_discovery_at=excluded.favicon_discovery_at",
-        params![
-            s.feed_id,
-            s.feed_url,
-            s.home_page_url,
-            s.icon_url,
-            s.favicon_url,
-            s.edited_name,
-            s.content_hash,
-            s.last_modified,
-            s.etag,
-            s.date_created.map(|d| d.timestamp()),
-            s.max_age,
-            s.authors_json,
-            s.folder_relationship_json,
-            s.last_check_date.map(|d| d.timestamp()),
-            s.reader_view_always_enabled as i64,
-            s.new_article_notifications_enabled as i64,
-            s.last_response_code,
-            s.favicon_discovery_at.map(|d| d.timestamp()),
-        ],
+    )?
+    .execute(params![
+        s.feed_id,
+        s.feed_url,
+        s.home_page_url,
+        s.icon_url,
+        s.favicon_url,
+        s.content_hash,
+        s.last_modified,
+        s.etag,
+        s.date_created.map(|d| d.timestamp()),
+        s.max_age,
+        s.last_check_date.map(|d| d.timestamp()),
+        s.last_response_code,
+        s.favicon_discovery_at.map(|d| d.timestamp()),
+    ])?;
+    Ok(())
+}
+
+fn set_flags(conn: &mut Connection, feed_id: &str, feed_url: &str, flags: FeedFlags) -> Result<()> {
+    conn.execute(
+        "INSERT INTO feed_settings (
+            feed_id, feed_url, reader_view_always_enabled,
+            new_article_notifications_enabled
+        ) VALUES (?1, ?2, COALESCE(?3, 0), COALESCE(?4, 0))
+        ON CONFLICT(feed_id) DO UPDATE SET
+            reader_view_always_enabled =
+                COALESCE(?3, reader_view_always_enabled),
+            new_article_notifications_enabled =
+                COALESCE(?4, new_article_notifications_enabled)",
+        params![feed_id, feed_url, flags.reader_view, flags.notify],
     )?;
     Ok(())
 }
@@ -327,26 +344,49 @@ mod tests {
         let s = FeedSettings {
             feed_id: "fid".into(),
             feed_url: "https://example.com/feed".into(),
-            home_page_url: None,
-            icon_url: None,
-            favicon_url: None,
-            edited_name: None,
-            content_hash: None,
-            last_modified: None,
-            etag: None,
-            date_created: None,
-            max_age: None,
-            authors_json: None,
-            folder_relationship_json: None,
-            last_check_date: None,
-            reader_view_always_enabled: false,
-            new_article_notifications_enabled: false,
             last_response_code: Some(503),
-            favicon_discovery_at: None,
+            ..Default::default()
         };
-        upsert(&mut conn, s).unwrap();
+        record_refresh(&mut conn, &s).unwrap();
         let back = fetch(&mut conn, "fid").unwrap().unwrap();
         assert_eq!(back.last_response_code, Some(503));
+    }
+
+    /// A refresh that started before the user changed a setting must not
+    /// put the old value back when it finishes.
+    #[test]
+    fn a_refresh_leaves_the_users_settings_alone() {
+        let mut conn = in_memory();
+        let feed_url = "https://example.com/feed";
+        let mut held_by_refresh = FeedSettings {
+            feed_id: "fid".into(),
+            feed_url: feed_url.into(),
+            ..Default::default()
+        };
+        record_refresh(&mut conn, &held_by_refresh).unwrap();
+
+        let reader_view_on = FeedFlags {
+            reader_view: Some(true),
+            ..Default::default()
+        };
+        set_flags(&mut conn, "fid", feed_url, reader_view_on).unwrap();
+        held_by_refresh.etag = Some("\"new\"".into());
+        record_refresh(&mut conn, &held_by_refresh).unwrap();
+
+        let stored = fetch(&mut conn, "fid").unwrap().unwrap();
+        assert!(stored.reader_view_always_enabled);
+        assert_eq!(stored.etag.as_deref(), Some("\"new\""));
+
+        // One flag changes without touching the other, or the refresh's.
+        let notify_on = FeedFlags {
+            notify: Some(true),
+            ..Default::default()
+        };
+        set_flags(&mut conn, "fid", feed_url, notify_on).unwrap();
+        let stored = fetch(&mut conn, "fid").unwrap().unwrap();
+        assert!(stored.reader_view_always_enabled);
+        assert!(stored.new_article_notifications_enabled);
+        assert_eq!(stored.etag.as_deref(), Some("\"new\""));
     }
 
     /// The favicon-discovery retry stamp (the SingleFaviconDownloader
@@ -359,24 +399,10 @@ mod tests {
         let s = FeedSettings {
             feed_id: "fid-fav".into(),
             feed_url: "https://example.com/feed".into(),
-            home_page_url: None,
-            icon_url: None,
-            favicon_url: None,
-            edited_name: None,
-            content_hash: None,
-            last_modified: None,
-            etag: None,
-            date_created: None,
-            max_age: None,
-            authors_json: None,
-            folder_relationship_json: None,
-            last_check_date: None,
-            reader_view_always_enabled: false,
-            new_article_notifications_enabled: false,
-            last_response_code: None,
             favicon_discovery_at: Some(stamp),
+            ..Default::default()
         };
-        upsert(&mut conn, s).unwrap();
+        record_refresh(&mut conn, &s).unwrap();
         let back = fetch(&mut conn, "fid-fav").unwrap().unwrap();
         assert_eq!(back.favicon_discovery_at, Some(stamp));
     }

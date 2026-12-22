@@ -28,6 +28,7 @@
 //! article has no usable image shows none.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
@@ -246,13 +247,7 @@ impl TimelineRow {
 
     /// The setting changed: show the bound article's thumbnail anew.
     fn refresh_thumbnail(&self) {
-        let node = self
-            .imp()
-            .handlers
-            .borrow()
-            .as_ref()
-            .map(|(node, _)| node.clone());
-        if let Some(article) = node.and_then(|node| node.article()) {
+        if let Some(article) = self.article() {
             self.show_thumbnail(&article);
         }
     }
@@ -302,21 +297,16 @@ impl TimelineRow {
             return;
         };
 
-        let title =
-            crate::ui::timeline::strip_html_for_preview(article.title.as_deref().unwrap_or(""));
-        let summary = node.snippet().unwrap_or_else(|| {
-            article
-                .summary
-                .as_deref()
-                .or(article.content_text.as_deref())
-                .or(article.content_html.as_deref())
-                .unwrap_or("")
-                .to_owned()
-        });
-        imp.text.set_texts(
-            &title,
-            &crate::ui::timeline::strip_html_for_preview(&summary),
-        );
+        let title = crate::ui::timeline::title_text(article.title.as_deref().unwrap_or(""));
+        let snippet = node.snippet();
+        let summary = snippet
+            .as_deref()
+            .or(article.summary.as_deref())
+            .or(article.content_text.as_deref())
+            .or(article.content_html.as_deref())
+            .unwrap_or("");
+        imp.text
+            .set_texts(&title, &crate::ui::timeline::preview_text(summary));
 
         let feed_name = view
             .feed_names
@@ -377,13 +367,11 @@ impl TimelineRow {
 
         imp.image_cache.replace(Some(view.image_cache.clone()));
         self.show_thumbnail(&article);
+    }
 
-        // The right-click menu finds the article by walking up from the
-        // picked widget to the first one carrying this key (window.rs,
-        // `pick_article_at`).
-        unsafe {
-            self.set_data::<Article>("viaduct-article", article);
-        }
+    /// The article this row shows now, if any.
+    pub fn article(&self) -> Option<Rc<Article>> {
+        self.imp().handlers.borrow().as_ref()?.0.article()
     }
 
     fn unbind(&self) {

@@ -3,23 +3,21 @@
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::sleep;
 
-use crate::error::{Result, ViaductError};
+use crate::error::{ParseError, Result};
 use crate::models::{Feed, Folder};
+use crate::text::escape_bare_ampersands;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct OpmlDocument {
-    #[serde(rename = "@version")]
+    #[serde(rename = "@version", default)]
     pub version: String,
+    #[serde(default)]
     pub head: Head,
     pub body: Body,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Head {
     pub title: Option<String>,
 }
@@ -30,7 +28,7 @@ pub struct Body {
     pub outlines: Vec<Outline>,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Outline {
     #[serde(rename = "@text", skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -77,31 +75,24 @@ pub struct OpmlFile {
     pub standalone_feeds: Vec<Feed>,
 }
 
+/// Read a subscription list Viaduct saved itself (`local.opml` and its
+/// siblings).
 pub fn parse_opml(xml: &str) -> Result<OpmlFile> {
-    let doc: OpmlDocument = quick_xml::de::from_str(xml)
-        .map_err(|e| ViaductError::Parse(crate::error::ParseError::XmlDe(e.to_string())))?;
-
     let mut folders = Vec::new();
     let mut standalone_feeds = Vec::new();
 
-    for outline in doc.body.outlines {
+    for outline in parse_outlines(xml)? {
         if is_feed(&outline) {
-            if let Some(feed) = parse_feed(&outline) {
-                standalone_feeds.push(feed);
-            }
+            standalone_feeds.extend(parse_feed(&outline));
         } else {
-            // It's a folder
             let mut feeds = Vec::new();
             flatten_feeds(&outline.outlines, &mut feeds);
-
-            let name = outline
-                .title
-                .or(outline.text)
-                .unwrap_or_else(|| "Unnamed Folder".to_string());
-            let external_id = outline.external_id.filter(|s| !s.is_empty());
             folders.push(Folder {
-                name,
-                external_id,
+                name: outline
+                    .title
+                    .or(outline.text)
+                    .unwrap_or_else(|| "Unnamed Folder".to_string()),
+                external_id: outline.external_id.filter(|s| !s.is_empty()),
                 feeds,
             });
         }
@@ -113,67 +104,49 @@ pub fn parse_opml(xml: &str) -> Result<OpmlFile> {
     })
 }
 
-/// Port of NNW `OPMLNormalizer.normalize`. Operates on the parsed-but-untrusted
-/// outline tree of an *imported* OPML file (not our own saved `local.opml`).
+/// Read an OPML file the user picked, from any app and in any encoding.
+/// Port of NNW `OPMLNormalizer.normalize`:
 ///
-/// Rules, matching the Swift behavior:
 /// 1. Feeds are deduped by `xmlUrl` within their parent.
-/// 2. A folder with no name (no `title` attribute, per NNW's
-///    `titleFromAttributes` check) acts as a transparent wrapper — its
-///    children promote one level up.
-/// 3. Folders never nest more than one level deep. A named folder at any
-///    nested position has its descendant feeds flattened into a single
-///    feed list under that folder name.
+/// 2. A folder with no name (`titleFromAttributes`: neither `title` nor
+///    `text`) is a transparent wrapper: its children move one level up.
+/// 3. Folders never nest more than one level deep. A named folder takes
+///    in the feeds of every folder inside it.
 ///
-/// Returns a flat-at-most-one-level `OpmlFile` ready to merge.
-pub fn normalize_opml(file: OpmlFile) -> OpmlFile {
-    use std::collections::HashSet;
-
-    let outlines = opml_file_to_outlines(&file);
-    let mut folders: Vec<Folder> = Vec::new();
-    let mut standalone_feeds: Vec<Feed> = Vec::new();
-    let mut top_seen: HashSet<String> = HashSet::new();
-
-    walk_top_level(
-        &outlines,
-        &mut folders,
-        &mut standalone_feeds,
-        &mut top_seen,
-    );
-
-    OpmlFile {
-        folders,
-        standalone_feeds,
-    }
+/// The ids a server gave feeds and folders ([`Outline::feed_id`],
+/// [`Outline::external_id`]) are left behind. They only mean something in
+/// the account that saved them: a list copied from a Miniflux account gave
+/// local feeds ids like `42`, which another feed could already have.
+pub fn parse_imported_opml(data: &[u8]) -> Result<OpmlFile> {
+    let xml = crate::parser::encoding::xml_to_utf8(data);
+    let outlines = parse_outlines(&xml)?;
+    let mut file = OpmlFile {
+        folders: Vec::new(),
+        standalone_feeds: Vec::new(),
+    };
+    add_imported(&outlines, &mut file);
+    dedup_by_url(&mut file.standalone_feeds);
+    Ok(file)
 }
 
-fn walk_top_level(
-    outlines: &[Outline],
-    folders: &mut Vec<Folder>,
-    standalone_feeds: &mut Vec<Feed>,
-    top_seen: &mut std::collections::HashSet<String>,
-) {
+fn add_imported(outlines: &[Outline], file: &mut OpmlFile) {
     for outline in outlines {
         if is_feed(outline) {
-            let Some(feed) = parse_feed(outline) else {
-                continue;
-            };
-            if top_seen.insert(feed.url.clone()) {
-                standalone_feeds.push(feed);
-            }
+            file.standalone_feeds.extend(imported_feed(outline));
             continue;
         }
-        match outline.title.clone() {
-            // Nameless wrapper — promote children to top level.
-            None => walk_top_level(&outline.outlines, folders, standalone_feeds, top_seen),
+        match outline.title.as_ref().or(outline.text.as_ref()) {
+            None => add_imported(&outline.outlines, file),
             Some(name) => {
-                let mut feeds: Vec<Feed> = Vec::new();
-                let mut folder_seen: std::collections::HashSet<String> =
-                    std::collections::HashSet::new();
-                flatten_named_folder(&outline.outlines, &mut feeds, &mut folder_seen);
-                folders.push(Folder {
-                    name,
-                    external_id: outline.external_id.clone().filter(|s| !s.is_empty()),
+                let mut feeds = Vec::new();
+                flatten_feeds(&outline.outlines, &mut feeds);
+                for feed in &mut feeds {
+                    feed.id = feed.url.clone();
+                }
+                dedup_by_url(&mut feeds);
+                file.folders.push(Folder {
+                    name: name.clone(),
+                    external_id: None,
                     feeds,
                 });
             }
@@ -181,69 +154,43 @@ fn walk_top_level(
     }
 }
 
-fn flatten_named_folder(
-    outlines: &[Outline],
-    feeds: &mut Vec<Feed>,
-    seen: &mut std::collections::HashSet<String>,
-) {
-    for outline in outlines {
-        if is_feed(outline) {
-            let Some(feed) = parse_feed(outline) else {
-                continue;
-            };
-            if seen.insert(feed.url.clone()) {
-                feeds.push(feed);
-            }
-        } else {
-            // Both named and nameless nested folders flatten into the
-            // current folder's feed list — NNW's folders-only-one-level-deep.
-            flatten_named_folder(&outline.outlines, feeds, seen);
+fn imported_feed(outline: &Outline) -> Option<Feed> {
+    let mut feed = parse_feed(outline)?;
+    feed.id = feed.url.clone();
+    Some(feed)
+}
+
+fn dedup_by_url(feeds: &mut Vec<Feed>) {
+    let mut seen = std::collections::HashSet::new();
+    feeds.retain(|feed| seen.insert(feed.url.clone()));
+}
+
+/// How deep a subscription list may nest. Deeper than any real one, and
+/// shallow enough for the deserializer, which recurses: a file of 100,000
+/// nested outlines ran out of stack and took the app down.
+const MAX_DEPTH: usize = 128;
+
+fn parse_outlines(xml: &str) -> Result<Vec<Outline>> {
+    use quick_xml::events::Event;
+
+    // Lists that other programs wrote have it in `xmlUrl="…?a=1&b=2"`.
+    let xml = &*escape_bare_ampersands(xml);
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut depth = 0usize;
+    loop {
+        match reader.read_event().map_err(ParseError::Xml)? {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            Event::Eof => break,
+            _ => {}
+        }
+        if depth > MAX_DEPTH {
+            return Err(ParseError::Malformed("folders nested too deeply".into()).into());
         }
     }
-}
-
-fn opml_file_to_outlines(file: &OpmlFile) -> Vec<Outline> {
-    let mut out = Vec::with_capacity(file.standalone_feeds.len() + file.folders.len());
-    for feed in &file.standalone_feeds {
-        out.push(feed_to_outline(feed));
-    }
-    for folder in &file.folders {
-        out.push(folder_to_outline(folder));
-    }
-    out
-}
-
-fn feed_to_outline(feed: &Feed) -> Outline {
-    let display_name = feed
-        .edited_name
-        .clone()
-        .or(feed.name.clone())
-        .unwrap_or_default();
-    Outline {
-        text: Some(display_name.clone()),
-        title: Some(display_name),
-        type_: Some("rss".to_string()),
-        xml_url: Some(feed.url.clone()),
-        html_url: feed.home_page_url.clone(),
-        external_id: None,
-        feed_id: (feed.id != feed.url).then(|| feed.id.clone()),
-        edited_name: feed.edited_name.clone(),
-        outlines: Vec::new(),
-    }
-}
-
-fn folder_to_outline(folder: &Folder) -> Outline {
-    Outline {
-        text: Some(folder.name.clone()),
-        title: Some(folder.name.clone()),
-        type_: None,
-        xml_url: None,
-        html_url: None,
-        external_id: folder.external_id.clone(),
-        feed_id: None,
-        edited_name: None,
-        outlines: folder.feeds.iter().map(feed_to_outline).collect(),
-    }
+    let doc: OpmlDocument =
+        quick_xml::de::from_str(xml).map_err(|e| ParseError::XmlDe(e.to_string()))?;
+    Ok(doc.body.outlines)
 }
 
 /// Merge a normalized incoming `OpmlFile` into `existing`, returning the new
@@ -811,173 +758,51 @@ fn flatten_feeds(outlines: &[Outline], feeds: &mut Vec<Feed>) {
     }
 }
 
+/// The subscription list as Viaduct saves it, ids included.
 pub fn serialize_opml(opml_file: &OpmlFile) -> Result<String> {
-    let mut outlines = Vec::new();
-
-    for folder in &opml_file.folders {
-        let folder_outlines: Vec<Outline> = folder
-            .feeds
-            .iter()
-            .map(|f| Outline {
-                text: f.name.as_ref().map(|n| xml_safe(n)),
-                title: f.name.as_ref().map(|n| xml_safe(n)),
-                type_: Some("rss".to_string()),
-                xml_url: Some(xml_safe(&f.url)),
-                html_url: f.home_page_url.as_ref().map(|u| xml_safe(u)),
-                external_id: None,
-                feed_id: (f.id != f.url).then(|| xml_safe(&f.id)),
-                edited_name: f.edited_name.as_ref().map(|n| xml_safe(n)),
-                outlines: Vec::new(),
-            })
-            .collect();
-
-        outlines.push(Outline {
-            text: Some(xml_safe(&folder.name)),
-            title: Some(xml_safe(&folder.name)),
-            type_: None,
-            xml_url: None,
-            html_url: None,
-            external_id: folder.external_id.as_ref().map(|id| xml_safe(id)),
-            feed_id: None,
-            edited_name: None,
-            outlines: folder_outlines,
-        });
-    }
-
-    for feed in &opml_file.standalone_feeds {
-        outlines.push(Outline {
-            text: feed.name.as_ref().map(|n| xml_safe(n)),
-            title: feed.name.as_ref().map(|n| xml_safe(n)),
-            type_: Some("rss".to_string()),
-            xml_url: Some(xml_safe(&feed.url)),
-            html_url: feed.home_page_url.as_ref().map(|u| xml_safe(u)),
-            external_id: None,
-            feed_id: (feed.id != feed.url).then(|| xml_safe(&feed.id)),
-            edited_name: feed.edited_name.as_ref().map(|n| xml_safe(n)),
-            outlines: Vec::new(),
-        });
-    }
-
+    let folders = opml_file.folders.iter().map(folder_outline);
+    let feeds = opml_file.standalone_feeds.iter().map(feed_outline);
     let doc = OpmlDocument {
         version: "1.0".to_string(),
         head: Head {
             title: Some("viaduct".to_string()),
         },
-        body: Body { outlines },
+        body: Body {
+            outlines: folders.chain(feeds).collect(),
+        },
     };
 
     let mut buf = String::new();
     let mut ser = quick_xml::se::Serializer::new(&mut buf);
     ser.indent(' ', 4);
     doc.serialize(ser)
-        .map_err(|e| ViaductError::Parse(crate::error::ParseError::XmlSe(e.to_string())))?;
+        .map_err(|e| ParseError::XmlSe(e.to_string()))?;
 
     Ok(buf)
 }
 
-pub struct OpmlWriter {
-    sender: mpsc::Sender<OpmlWriterMsg>,
+fn feed_outline(feed: &Feed) -> Outline {
+    let name = feed.name.as_deref().map(xml_safe);
+    Outline {
+        text: name.clone(),
+        title: name,
+        type_: Some("rss".to_string()),
+        xml_url: Some(xml_safe(&feed.url)),
+        html_url: feed.home_page_url.as_deref().map(xml_safe),
+        external_id: None,
+        feed_id: (feed.id != feed.url).then(|| xml_safe(&feed.id)),
+        edited_name: feed.edited_name.as_deref().map(xml_safe),
+        outlines: Vec::new(),
+    }
 }
 
-enum OpmlWriterMsg {
-    Save(OpmlFile, oneshot::Sender<Result<()>>),
-}
-
-impl OpmlWriter {
-    pub fn spawn(path: impl AsRef<Path> + Send + 'static) -> Self {
-        let (tx, mut rx) = mpsc::channel::<OpmlWriterMsg>(10);
-        let path = path.as_ref().to_path_buf();
-
-        tokio::spawn(async move {
-            let mut pending_save: Option<OpmlFile> = None;
-            let mut save_txs: Vec<oneshot::Sender<Result<()>>> = Vec::new();
-
-            loop {
-                tokio::select! {
-                    msg = rx.recv() => {
-                        match msg {
-                            Some(OpmlWriterMsg::Save(file, reply_tx)) => {
-                                pending_save = Some(file);
-                                save_txs.push(reply_tx);
-                            }
-                            None => break, // Channel closed
-                        }
-                    }
-                    _ = sleep(Duration::from_millis(500)), if pending_save.is_some() => {
-                        if let Some(file) = pending_save.take() {
-                            let res = Self::write_to_disk(&path, &file).await;
-                            // Coalesced save: every queued caller gets the
-                            // same flush result. The borrowing dance through
-                            // io::Error::other lets us hand each oneshot a
-                            // Result<()> without cloning ViaductError (which
-                            // wraps non-Clone source errors).
-                            for reply_tx in save_txs.drain(..) {
-                                let send_res = res.as_ref().map(|_| ()).map_err(|e| {
-                                    crate::error::ViaductError::Io(std::io::Error::other(
-                                        e.to_string(),
-                                    ))
-                                });
-                                let _ = reply_tx.send(send_res);
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Self { sender: tx }
-    }
-
-    pub async fn save(&self, file: OpmlFile) -> Result<()> {
-        let pending = self.queue(file).await?;
-        Self::wait(pending).await
-    }
-
-    /// Hand `file` to the writer and return the receiver for its flush
-    /// result. Saves are written in the order they were queued, so a caller
-    /// that queues while holding its own edit lock gets ordered writes
-    /// without holding the lock through the debounce.
-    pub async fn queue(&self, file: OpmlFile) -> Result<oneshot::Receiver<Result<()>>> {
-        let (tx, rx) = oneshot::channel();
-        self.sender
-            .send(OpmlWriterMsg::Save(file, tx))
-            .await
-            .map_err(|_| ViaductError::Database(crate::error::DatabaseError::WriterGone))?;
-        Ok(rx)
-    }
-
-    /// Await the flush result of a [`OpmlWriter::queue`]d save.
-    pub async fn wait(pending: oneshot::Receiver<Result<()>>) -> Result<()> {
-        pending.await.unwrap_or_else(|_| {
-            Err(ViaductError::Database(
-                crate::error::DatabaseError::WriterGone,
-            ))
-        })
-    }
-
-    /// Write to a temp file, fsync it, then rename over the real file, so a
-    /// crash or power cut leaves either the old list or the new one, never
-    /// an empty or truncated file (the rename alone isn't durable).
-    async fn write_to_disk(path: &Path, file: &OpmlFile) -> std::io::Result<()> {
-        let xml = serialize_opml(file).map_err(|e| std::io::Error::other(e.to_string()))?;
-        let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let temp_path = path.with_extension("opml.tmp");
-            let mut temp = std::fs::File::create(&temp_path)?;
-            temp.write_all(xml.as_bytes())?;
-            temp.sync_all()?;
-            drop(temp);
-            std::fs::rename(&temp_path, &path)?;
-            if let Some(dir) = path.parent()
-                && let Ok(dir) = std::fs::File::open(dir)
-            {
-                let _ = dir.sync_all();
-            }
-            Ok(())
-        })
-        .await
-        .map_err(std::io::Error::other)?
+fn folder_outline(folder: &Folder) -> Outline {
+    Outline {
+        text: Some(xml_safe(&folder.name)),
+        title: Some(xml_safe(&folder.name)),
+        external_id: folder.external_id.as_deref().map(xml_safe),
+        outlines: folder.feeds.iter().map(feed_outline).collect(),
+        ..Outline::default()
     }
 }
 
@@ -995,156 +820,95 @@ mod tests {
         }
     }
 
-    #[test]
-    fn normalize_drops_nameless_wrapper() {
-        // A nameless folder (no `title` attribute) should promote its
-        // children to the top level — NNW's `titleFromAttributes == nil`
-        // branch in OPMLNormalizer.
-        let outlines = vec![Outline {
-            text: None,
-            title: None,
-            type_: None,
-            xml_url: None,
-            html_url: None,
-            external_id: None,
-            feed_id: None,
-            edited_name: None,
-            outlines: vec![
-                Outline {
-                    text: None,
-                    title: Some("A".into()),
-                    type_: Some("rss".into()),
-                    xml_url: Some("https://a/feed".into()),
-                    html_url: None,
-                    external_id: None,
-                    feed_id: None,
-                    edited_name: None,
-                    outlines: Vec::new(),
-                },
-                Outline {
-                    text: None,
-                    title: Some("B".into()),
-                    type_: Some("rss".into()),
-                    xml_url: Some("https://b/feed".into()),
-                    html_url: None,
-                    external_id: None,
-                    feed_id: None,
-                    edited_name: None,
-                    outlines: Vec::new(),
-                },
-            ],
-        }];
-        let mut folders = Vec::new();
-        let mut standalone = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        walk_top_level(&outlines, &mut folders, &mut standalone, &mut seen);
-        assert!(folders.is_empty());
-        assert_eq!(standalone.len(), 2);
-        assert_eq!(standalone[0].url, "https://a/feed");
-        assert_eq!(standalone[1].url, "https://b/feed");
+    fn import(body: &str) -> OpmlFile {
+        let xml = format!("<opml version=\"1.0\"><head/><body>{body}</body></opml>");
+        parse_imported_opml(xml.as_bytes()).expect("valid OPML")
+    }
+
+    fn urls(feeds: &[Feed]) -> Vec<&str> {
+        feeds.iter().map(|f| f.url.as_str()).collect()
     }
 
     #[test]
-    fn normalize_flattens_nested_folders() {
-        // A named folder containing a nested named folder should flatten:
-        // result is one folder with all descendant feeds, deduped.
-        let outlines = vec![Outline {
-            text: None,
-            title: Some("Tech".into()),
-            type_: None,
-            xml_url: None,
-            html_url: None,
-            external_id: None,
-            feed_id: None,
-            edited_name: None,
-            outlines: vec![
-                Outline {
-                    text: None,
-                    title: Some("X".into()),
-                    type_: Some("rss".into()),
-                    xml_url: Some("https://x/feed".into()),
-                    html_url: None,
-                    external_id: None,
-                    feed_id: None,
-                    edited_name: None,
-                    outlines: Vec::new(),
-                },
-                Outline {
-                    text: None,
-                    title: Some("Subgroup".into()),
-                    type_: None,
-                    xml_url: None,
-                    html_url: None,
-                    external_id: None,
-                    feed_id: None,
-                    edited_name: None,
-                    outlines: vec![Outline {
-                        text: None,
-                        title: Some("Y".into()),
-                        type_: Some("rss".into()),
-                        xml_url: Some("https://y/feed".into()),
-                        html_url: None,
-                        external_id: None,
-                        feed_id: None,
-                        edited_name: None,
-                        outlines: Vec::new(),
-                    }],
-                },
-            ],
-        }];
-        let mut folders = Vec::new();
-        let mut standalone = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        walk_top_level(&outlines, &mut folders, &mut standalone, &mut seen);
-        assert_eq!(folders.len(), 1);
-        assert_eq!(folders[0].name, "Tech");
-        let urls: Vec<&str> = folders[0].feeds.iter().map(|f| f.url.as_str()).collect();
-        assert_eq!(urls, vec!["https://x/feed", "https://y/feed"]);
-        assert!(standalone.is_empty());
+    fn a_bare_ampersand_or_a_missing_head_does_not_fail_the_import() {
+        let opml = br#"<opml version="1.0"><body>
+            <outline text="R&D" xmlUrl="https://example.com/feed?a=1&b=2&amp;c=3"/>
+        </body></opml>"#;
+        let file = parse_imported_opml(opml).unwrap();
+        assert_eq!(
+            file.standalone_feeds[0].url,
+            "https://example.com/feed?a=1&b=2&c=3"
+        );
+        assert_eq!(file.standalone_feeds[0].name.as_deref(), Some("R&D"));
     }
 
     #[test]
-    fn normalize_dedups_feeds_within_folder() {
-        let outlines = vec![Outline {
-            text: None,
-            title: Some("News".into()),
-            type_: None,
-            xml_url: None,
-            html_url: None,
-            external_id: None,
-            feed_id: None,
-            edited_name: None,
-            outlines: vec![
-                Outline {
-                    text: None,
-                    title: Some("dup".into()),
-                    type_: Some("rss".into()),
-                    xml_url: Some("https://x/feed".into()),
-                    html_url: None,
-                    external_id: None,
-                    feed_id: None,
-                    edited_name: None,
-                    outlines: Vec::new(),
-                },
-                Outline {
-                    text: None,
-                    title: Some("dup".into()),
-                    type_: Some("rss".into()),
-                    xml_url: Some("https://x/feed".into()),
-                    html_url: None,
-                    external_id: None,
-                    feed_id: None,
-                    edited_name: None,
-                    outlines: Vec::new(),
-                },
-            ],
-        }];
-        let mut folders = Vec::new();
-        let mut standalone = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        walk_top_level(&outlines, &mut folders, &mut standalone, &mut seen);
-        assert_eq!(folders[0].feeds.len(), 1);
-        let _ = standalone;
+    fn import_drops_a_nameless_wrapper() {
+        // NNW's `titleFromAttributes == nil` branch in OPMLNormalizer.
+        let file = import(
+            r#"<outline>
+                 <outline title="A" type="rss" xmlUrl="https://a/feed"/>
+                 <outline title="B" type="rss" xmlUrl="https://b/feed"/>
+               </outline>"#,
+        );
+        assert!(file.folders.is_empty());
+        assert_eq!(
+            urls(&file.standalone_feeds),
+            ["https://a/feed", "https://b/feed"]
+        );
+    }
+
+    #[test]
+    fn import_flattens_nested_folders_and_dedups() {
+        let file = import(
+            r#"<outline text="Tech">
+                 <outline title="X" type="rss" xmlUrl="https://x/feed"/>
+                 <outline title="Subgroup">
+                   <outline title="Y" type="rss" xmlUrl="https://y/feed"/>
+                   <outline title="X again" type="rss" xmlUrl="https://x/feed"/>
+                 </outline>
+               </outline>"#,
+        );
+        assert_eq!(file.folders.len(), 1);
+        assert_eq!(file.folders[0].name, "Tech");
+        assert_eq!(
+            urls(&file.folders[0].feeds),
+            ["https://x/feed", "https://y/feed"]
+        );
+        assert!(file.standalone_feeds.is_empty());
+    }
+
+    #[test]
+    fn import_leaves_another_accounts_ids_behind() {
+        let file = import(
+            r#"<outline title="News" nnw_externalID="7">
+                 <outline title="X" type="rss" xmlUrl="https://x/feed" viaduct_feedID="42"/>
+               </outline>
+               <outline title="Y" type="rss" xmlUrl="https://y/feed" viaduct_feedID="43"/>"#,
+        );
+        assert_eq!(file.folders[0].external_id, None);
+        assert_eq!(file.folders[0].feeds[0].id, "https://x/feed");
+        assert_eq!(file.standalone_feeds[0].id, "https://y/feed");
+    }
+
+    #[test]
+    fn import_reads_other_encodings() {
+        let xml = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><opml version=\"1.0\"><head/>\
+                   <body><outline title=\"Caf\u{e9}\" type=\"rss\" xmlUrl=\"https://x/\"/></body></opml>";
+        let latin1: Vec<u8> = xml.chars().map(|c| c as u8).collect();
+        let file = parse_imported_opml(&latin1).expect("valid OPML");
+        assert_eq!(file.standalone_feeds[0].name.as_deref(), Some("Caf\u{e9}"));
+    }
+
+    #[test]
+    fn a_very_deeply_nested_list_is_refused() {
+        let depth = 100_000;
+        let xml = format!(
+            "<opml version=\"1.0\"><head/><body>{}{}</body></opml>",
+            "<outline title=\"a\">".repeat(depth),
+            "</outline>".repeat(depth)
+        );
+        assert!(parse_imported_opml(xml.as_bytes()).is_err());
     }
 
     #[test]

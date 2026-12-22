@@ -179,7 +179,7 @@ pub fn present(parent: &ViaductWindow) {
                         } else {
                             "Inoreader credentials updated."
                         };
-                        parent.show_toast_public(msg);
+                        parent.show_toast(msg);
                     }
                 }
                 Ok(SaveOutcome::StoreFailed(e)) => {

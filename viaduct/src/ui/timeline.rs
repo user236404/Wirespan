@@ -4,6 +4,8 @@
 
 use crate::models::Article;
 use crate::network::ImageCache;
+use crate::parser::html::strip_html_to_text;
+use crate::text::{decode_entities, sanitized_title};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -24,7 +26,7 @@ pub mod imp {
     #[derive(Default, glib::Properties)]
     #[properties(wrapper_type = super::ArticleNode)]
     pub struct ArticleNode {
-        pub article: RefCell<Option<Article>>,
+        pub article: RefCell<Option<Rc<Article>>>,
         /// Optional FTS5 snippet for search-result rows. When set, the timeline
         /// row renders this in the preview area instead of the article summary.
         pub snippet: RefCell<Option<String>>,
@@ -50,18 +52,19 @@ pub mod imp {
 impl ArticleNode {
     pub fn new(article: Article) -> Self {
         let node: Self = glib::Object::builder().build();
-        node.imp().article.replace(Some(article));
+        node.imp().article.replace(Some(Rc::new(article)));
         node
     }
 
     pub fn with_snippet(article: Article, snippet: String) -> Self {
-        let node: Self = glib::Object::builder().build();
-        node.imp().article.replace(Some(article));
+        let node = Self::new(article);
         node.imp().snippet.replace(Some(snippet));
         node
     }
 
-    pub fn article(&self) -> Option<Article> {
+    /// Shared, not copied: an article carries its whole text, and the
+    /// timeline is walked row by row to find or mark one.
+    pub fn article(&self) -> Option<Rc<Article>> {
         self.imp().article.borrow().clone()
     }
 
@@ -115,102 +118,35 @@ pub fn setup_timeline_list_view(
     selection_model
 }
 
-/// Drop tags, decode the most common HTML entities, and collapse whitespace
-/// so a feed-supplied HTML preview lands as a clean two-line string in
-/// the timeline row. Skipped when the input is already plain text.
-///
-/// **v1.9.1 hard cap at 400 output chars.** The preview label only
-/// shows two lines, but Pango shapes the *entire* text to compute
-/// line breaks before ellipsizing. Setting a 60-KB stripped article
-/// onto the label costs hundreds of milliseconds of Pango shaping per
-/// row bind, which is what made Digital Antiquarian (5000-word
-/// essays) take seconds to display in the timeline. Capping the
-/// output means Pango shapes at most ~400 chars regardless of
-/// article length.
+/// Most characters of a title or preview a timeline row gets. The row only
+/// shows a few lines, but Pango shapes the *entire* text to compute line
+/// breaks before ellipsizing: a whole essay on a label costs hundreds of
+/// milliseconds per row.
 const PREVIEW_MAX_CHARS: usize = 400;
 
-pub(crate) fn strip_html_for_preview(input: &str) -> String {
-    let mut out = String::with_capacity(PREVIEW_MAX_CHARS * 2);
-    let mut in_tag = false;
-    let mut in_quote = false;
-    let mut quote_char = '\0';
-    let mut last_was_space = false;
-    let mut counted: usize = 0;
-    for ch in input.chars() {
-        // Early-exit when we've collected enough output. Real article
-        // content can run to 60–100 KB; the preview only renders ~120
-        // visible chars, so 400 leaves generous headroom for entity
-        // decoding without scanning more than necessary.
-        if counted >= PREVIEW_MAX_CHARS {
-            break;
-        }
-        if in_tag {
-            // Track quoted attribute values so that a '>' inside one reads
-            // as a literal rather than the end of the tag. Responsive-image
-            // markup is full of them: <source media="(width >= 700px)" …>
-            // used to close at the '>' in the media query and leak the rest
-            // of the attributes into the preview text.
-            if ch == '"' || ch == '\'' {
-                if !in_quote {
-                    in_quote = true;
-                    quote_char = ch;
-                } else if ch == quote_char {
-                    in_quote = false;
-                }
-                continue;
-            }
-            if ch == '>' && !in_quote {
-                in_tag = false;
-                if !last_was_space {
-                    out.push(' ');
-                    last_was_space = true;
-                    counted += 1;
-                }
-            }
-            continue;
-        }
-        if ch == '<' {
-            in_tag = true;
-            continue;
-        }
-        if ch.is_whitespace() {
-            if !last_was_space && !out.is_empty() {
-                out.push(' ');
-                last_was_space = true;
-                counted += 1;
-            }
-            continue;
-        }
-        out.push(ch);
-        counted += 1;
-        last_was_space = false;
-    }
-    decode_common_entities(out.trim())
+/// The start of an article's text for its timeline row, from text or HTML:
+/// no tags, entities decoded, whitespace collapsed. Port of NNW
+/// `ArticleStringFormatter.truncatedSummary`.
+pub(crate) fn preview_text(html: &str) -> String {
+    decode_entities(&strip_html_to_text(html, PREVIEW_MAX_CHARS)).into_owned()
 }
 
-fn decode_common_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&nbsp;", " ")
-        .replace("&hellip;", "…")
-        .replace("&mdash;", "—")
-        .replace("&ndash;", "–")
-        .replace("&rsquo;", "’")
-        .replace("&lsquo;", "‘")
-        .replace("&rdquo;", "”")
-        .replace("&ldquo;", "“")
-        .replace("&infin;", "∞")
-        // NNW 3a948b755. The parser decodes these for us now (quick-xml's
-        // escape-html), but a CDATA body carries its entities through
-        // literally, so preview text can still arrive holding them. Both are
-        // invisible once decoded, which is the point: left alone they render
-        // as the visible string "&zwj;".
-        .replace("&zwj;", "\u{200D}")
-        .replace("&zwnj;", "\u{200C}")
+/// An article's title for its timeline row. Formatting tags go, but a title
+/// about HTML keeps the tags it names. Port of NNW
+/// `ArticleStringFormatter.truncatedTitle`.
+pub(crate) fn title_text(title: &str) -> String {
+    let title = sanitized_title(title, false);
+    let mut out = String::new();
+    for word in decode_entities(&title).split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.len() > PREVIEW_MAX_CHARS {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -218,49 +154,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strip_html_drops_tags_and_collapses_whitespace() {
+    fn preview_drops_tags_and_collapses_whitespace() {
         let input = "<p>Hello <strong>world</strong>!</p>\n<p>How are\nyou?</p>";
-        let out = strip_html_for_preview(input);
+        let out = preview_text(input);
         assert_eq!(out, "Hello world ! How are you?");
     }
 
     #[test]
-    fn strip_html_decodes_common_entities() {
+    fn preview_decodes_common_entities() {
         let input = "Tom &amp; Jerry &mdash; Mary&#39;s &ldquo;cat&rdquo;";
-        let out = strip_html_for_preview(input);
+        let out = preview_text(input);
         assert_eq!(out, "Tom & Jerry — Mary's “cat”");
     }
 
     #[test]
-    fn strip_html_handles_plain_text() {
+    fn preview_handles_plain_text() {
         let input = "  Already plain  text  ";
-        let out = strip_html_for_preview(input);
+        let out = preview_text(input);
         assert_eq!(out, "Already plain text");
     }
 
     #[test]
-    fn strip_html_keeps_gt_inside_quoted_attributes() {
+    fn preview_keeps_gt_inside_quoted_attributes() {
         let input = "<source media=\"(resolution >= 2x) and (width >= 700px)\" type=\"image/avif\"><p>Hello</p>";
-        assert_eq!(strip_html_for_preview(input), "Hello");
-        assert_eq!(
-            strip_html_for_preview("<a title=\"a > b\">link</a>"),
-            "link"
-        );
-        assert_eq!(
-            strip_html_for_preview("<div data-x='1 > 0'>text</div>"),
-            "text"
-        );
+        assert_eq!(preview_text(input), "Hello");
+        assert_eq!(preview_text("<a title=\"a > b\">link</a>"), "link");
+        assert_eq!(preview_text("<div data-x='1 > 0'>text</div>"), "text");
     }
 
     #[test]
-    fn strip_html_caps_long_input_at_400_chars() {
+    fn preview_caps_long_input_at_400_chars() {
         // The Digital Antiquarian regression: 5000-word essays would
         // pass 60+ KB of stripped text into Pango via set_text(). Cap
         // ensures Pango shapes at most ~PREVIEW_MAX_CHARS regardless
         // of article length.
         let long = "<p>".to_string() + &"abcdefghij ".repeat(2000) + "</p>";
         // 2000 × 11 = 22 000 input chars before tag stripping.
-        let out = strip_html_for_preview(&long);
+        let out = preview_text(&long);
         assert!(
             out.chars().count() <= PREVIEW_MAX_CHARS + 4,
             "preview len = {} chars; expected <= {}",
@@ -270,13 +200,29 @@ mod tests {
     }
 
     #[test]
-    fn strip_html_short_input_passes_through_uncapped() {
+    fn preview_short_input_passes_through_uncapped() {
         // Inputs already shorter than the cap shouldn't be touched —
         // the cap is a regression guard, not a forced truncation.
         let short = "<p>Hello <strong>world</strong>.</p>";
-        let out = strip_html_for_preview(short);
+        let out = preview_text(short);
         assert!(out.contains("Hello"));
         assert!(out.contains("world"));
         assert!(out.contains('.'));
+    }
+
+    #[test]
+    fn a_less_than_sign_is_not_a_tag() {
+        assert_eq!(preview_text("if a < b then c"), "if a < b then c");
+        assert_eq!(preview_text("I <3 this <b>song</b>"), "I <3 this song");
+    }
+
+    #[test]
+    fn titles_keep_the_tags_they_are_about() {
+        assert_eq!(
+            title_text("Why <script> is <em>slow</em>"),
+            "Why <script> is slow"
+        );
+        assert_eq!(title_text(" Tom &amp;\n Jerry "), "Tom & Jerry");
+        assert_eq!(title_text("Escaping &amp;lt;"), "Escaping &lt;");
     }
 }

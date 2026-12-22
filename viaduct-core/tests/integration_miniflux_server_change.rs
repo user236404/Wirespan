@@ -3,12 +3,9 @@
 //! changes (whose entry ids mean other entries on the new server) go.
 
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use viaduct_core::database::accounts::Account;
-use viaduct_core::database::delegate::{
-    AccountDelegate, MinifluxAccountDelegate, forget_miniflux_server_state,
-};
-use viaduct_core::database::worker::{spawn_db_worker, spawn_sync_worker};
+use viaduct_core::database::delegate::MinifluxAccountDelegate;
+use viaduct_core::paths::AccountKind;
 
 fn redirect_xdg_to_tempdir() {
     let ts = std::time::SystemTime::now()
@@ -29,19 +26,10 @@ fn redirect_xdg_to_tempdir() {
 #[tokio::test]
 async fn a_new_server_starts_from_a_first_sync() {
     redirect_xdg_to_tempdir();
-    let (db_tx, db_rx) = mpsc::channel(256);
-    spawn_db_worker(db_rx).expect("db worker");
-    let (sync_tx, sync_rx) = mpsc::channel(256);
-    spawn_sync_worker(sync_rx).expect("sync worker");
     let account = Arc::new(
-        Account::new_with_delegate(
-            db_tx,
-            None,
-            sync_tx,
-            Arc::new(MinifluxAccountDelegate::new()) as Arc<dyn AccountDelegate>,
-        )
-        .await
-        .expect("account"),
+        Account::open(Arc::new(MinifluxAccountDelegate::new()))
+            .await
+            .expect("account"),
     );
     for (key, value) in [
         ("miniflux-last-article-fetch", "1700000000"),
@@ -62,7 +50,10 @@ async fn a_new_server_starts_from_a_first_sync() {
             .contains("42")
     );
 
-    forget_miniflux_server_state(&account).await.unwrap();
+    account
+        .forget_server_state(AccountKind::Miniflux)
+        .await
+        .unwrap();
 
     for key in [
         "miniflux-last-article-fetch",
