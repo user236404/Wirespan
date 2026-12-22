@@ -254,14 +254,6 @@ impl ViaductWindow {
         crate::ui::actions::install(&window, app);
         crate::nnw::install(&window);
 
-        // Clean shutdown for the v1.7.1 right-click popovers. The
-        // popovers are parented to the list views via `set_parent` in
-        // `wire_context_menus`; without explicit unparenting, GTK emits
-        // a "Finalizing GtkListView, but it still has children left:
-        // GtkPopoverMenu …" warning during teardown. Non-fatal but
-        // ugly in the logs. close_request fires before the widget
-        // tree starts unwinding, so unparenting here keeps cleanup
-        // ordered.
         let weak_for_close = window.downgrade();
         window.connect_close_request(move |_| {
             let Some(window) = weak_for_close.upgrade() else {
@@ -289,14 +281,6 @@ impl ViaductWindow {
                 return glib::Propagation::Stop;
             }
 
-            let imp = window.imp();
-            // Sidebar popovers live on SidebarView (v2.0.0-pre3); the
-            // timeline popover stays on the window because its menu
-            // items hit window-level actions.
-            imp.sidebar_view.get().unparent_popovers();
-            if let Some(popover) = imp.timeline_popover.get() {
-                popover.unparent();
-            }
             glib::Propagation::Proceed
         });
 
@@ -1012,7 +996,10 @@ impl ViaductWindow {
         let timeline_popover = gtk::PopoverMenu::from_model(Some(&timeline_menu));
         timeline_popover.set_has_arrow(false);
         crate::nnw::menu_at_pointer(&timeline_popover);
-        timeline_popover.set_parent(&self.imp().timeline_view.get().list_view());
+        crate::nnw::attach_menu(
+            &timeline_popover,
+            &self.imp().timeline_view.get().list_view(),
+        );
         let _ = self.imp().timeline_popover.set(timeline_popover);
 
         let timeline_gesture = gtk::GestureClick::new();
@@ -2419,11 +2406,6 @@ impl ViaductWindow {
         self.leave_screen();
         state.save();
         crate::tray::stop_service();
-        let imp = self.imp();
-        imp.sidebar_view.get().unparent_popovers();
-        if let Some(popover) = imp.timeline_popover.get() {
-            popover.unparent();
-        }
         if let Some(app) = self.application() {
             app.quit();
         }

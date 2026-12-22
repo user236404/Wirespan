@@ -239,7 +239,7 @@ impl SidebarView {
         let sf_popover = gtk::PopoverMenu::from_model(Some(&sf_menu));
         sf_popover.set_has_arrow(false);
         crate::nnw::menu_at_pointer(&sf_popover);
-        sf_popover.set_parent(&imp.sidebar_list_view.get());
+        crate::nnw::attach_menu(&sf_popover, &imp.sidebar_list_view.get());
         let _ = imp.smart_feed_popover.set(sf_popover);
 
         let sidebar_gesture = gtk::GestureClick::new();
@@ -965,18 +965,6 @@ impl SidebarView {
     /// window wires this to `status_unread_label`.
     pub fn set_unread_total_listener(&self, listener: UnreadTotalListener) {
         *self.imp().unread_total_listener.borrow_mut() = Some(listener);
-    }
-
-    /// Tear down the right-click popovers before the listview finalizes.
-    /// Call from `ViaductWindow::connect_close_request`'s quit branch.
-    /// Without this GTK emits a "Finalizing GtkListView, but it still
-    /// has children left: GtkPopoverMenu" warning at exit. Non-fatal
-    /// but ugly in the logs.
-    pub fn unparent_popovers(&self) {
-        let imp = self.imp();
-        if let Some(p) = imp.smart_feed_popover.get() {
-            p.unparent();
-        }
     }
 
     // -------------------- Internal helpers --------------------
