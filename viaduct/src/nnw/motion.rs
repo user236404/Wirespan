@@ -772,6 +772,15 @@ mod tests {
         assert_eq!(run(&mut glide, 0.2), 0.0);
     }
 
+    /// A web view with a session of its own, like the article's. WebKit's
+    /// shared session aborts the test program as it exits when another
+    /// test has loaded a page in a session of its own.
+    fn web_view() -> webkit6::WebView {
+        webkit6::WebView::builder()
+            .network_session(&webkit6::NetworkSession::new_ephemeral())
+            .build()
+    }
+
     /// Whether `view` scrolls smoothly and with keyboard momentum.
     fn article_scrolling(view: &webkit6::WebView) -> (bool, bool) {
         let settings = webkit6::prelude::WebViewExt::settings(view).unwrap();
@@ -794,7 +803,7 @@ mod tests {
         let animations = gtk_settings.is_gtk_enable_animations();
         gtk_settings.set_gtk_enable_animations(true);
 
-        let view = webkit6::WebView::new();
+        let view = web_view();
         smooth_article_scrolling(&view);
         assert_eq!(article_scrolling(&view), (true, true));
 
@@ -814,7 +823,7 @@ mod tests {
         if gtk::Settings::default().is_none() {
             return;
         }
-        let other = webkit6::WebView::new();
+        let other = web_view();
         let settings = webkit6::prelude::WebViewExt::settings(&other).unwrap();
         let feature = keyboard_momentum().expect("WebKit has keyboard momentum");
         assert!(!settings.is_feature_enabled(&feature));

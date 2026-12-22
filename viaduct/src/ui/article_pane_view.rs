@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use crate::network::ImageCache;
 use crate::network::video_thumbs::VideoSource;
-use crate::ui::article_renderer;
+use crate::ui::article_renderer::{self, Scroll};
 
 /// User preference for how to play YouTube / Vimeo videos detected in
 /// articles. Mirrored from the `video-playback-mode` GSetting. Lives here
@@ -129,6 +129,9 @@ pub struct ArticleRenderContext {
     /// its special cases).
     pub feed_url: Option<String>,
     pub feed_home_page_url: Option<String>,
+    /// The feed's icon as far as it is known (see
+    /// [`ArticleDisplayState::avatar_src`]).
+    pub avatar_src: String,
     pub date_published: Option<chrono::DateTime<chrono::Utc>>,
     /// Detected video source (if any) used to drive `play_video_btn`.
     pub video: Option<VideoSource>,
@@ -268,11 +271,16 @@ impl ArticlePaneView {
 
         self.wire_find_bar();
 
-        // Reader-button toggle → re-render with extracted or raw body.
+        // Reader-button toggle → re-render with extracted or raw body. A
+        // page not extracted yet stays as it is until its text is there.
         let weak_for_reader = self.downgrade();
-        imp.reader_btn.connect_toggled(move |_| {
+        imp.reader_btn.connect_toggled(move |button| {
             if let Some(view) = weak_for_reader.upgrade() {
-                view.render_article_body();
+                if button.is_active() && view.imp().display.borrow().extracted_html.is_none() {
+                    view.extract_reader_view();
+                } else {
+                    view.render_article_body(Scroll::ToTop);
+                }
             }
         });
 
@@ -350,7 +358,7 @@ impl ArticlePaneView {
             state.extracted_html = None;
             state.article_url = ctx.article_url;
             state.auto_reader = false;
-            state.avatar_src = String::new();
+            state.avatar_src = ctx.avatar_src;
             state.title = ctx.title;
             state.byline = ctx.byline;
             state.feed_link = ctx.feed_link;
@@ -359,12 +367,15 @@ impl ArticlePaneView {
             state.feed_home_page_url = ctx.feed_home_page_url;
             state.date_published = ctx.date_published;
         }
-        // Untoggle reader without re-firing its handler — the async
-        // auto_reader resolution below will set it true if appropriate.
-        imp.reader_btn.set_active(false);
         *imp.current_video.borrow_mut() = ctx.video;
         self.refresh_video_button_visibility();
-        self.render_article_body();
+        // The async auto_reader resolution below turns the reader on again
+        // if appropriate. Turning it off draws the article itself.
+        if imp.reader_btn.is_active() {
+            imp.reader_btn.set_active(false);
+        } else {
+            self.render_article_body(Scroll::ToTop);
+        }
     }
 
     /// Push the per-feed `reader_view_always_enabled` flag in. Window
@@ -381,8 +392,8 @@ impl ArticlePaneView {
 
     /// Push the feed's icon in once the per-feed settings lookup resolves.
     /// Window resolves it asynchronously (same lookup as `set_auto_reader`).
-    /// An empty string keeps the transparent placeholder; a URL re-renders
-    /// so the avatar appears without a selection change.
+    /// An empty string keeps the transparent placeholder; a URL that isn't
+    /// the one on display re-renders, which changes the avatar alone.
     pub fn set_avatar_src(&self, src: String) {
         let imp = self.imp();
         {
@@ -392,7 +403,7 @@ impl ArticlePaneView {
             }
             state.avatar_src = src;
         }
-        self.render_article_body();
+        self.render_article_body(Scroll::Keep);
     }
 
     /// Programmatically toggle the reader-view button. Bound to
@@ -443,6 +454,7 @@ impl ArticlePaneView {
         let imp = self.imp();
         self.hide_find_bar();
         imp.article_stack.set_visible_child_name("empty");
+        imp.article_renderer.get().clear();
         imp.display.replace(ArticleDisplayState::default());
         *imp.current_video.borrow_mut() = None;
         imp.play_video_btn.set_visible(false);
@@ -617,14 +629,25 @@ impl ArticlePaneView {
                 #[weak(rename_to = view)]
                 self,
                 move |_, event| {
-                    if event == webkit6::LoadEvent::Finished
-                        && view.find_bar_visible()
-                        && !view.imp().find_entry.text().is_empty()
-                    {
-                        view.run_find();
+                    if event == webkit6::LoadEvent::Finished {
+                        view.find_again();
                     }
                 }
             ));
+        }
+        imp.article_renderer
+            .get()
+            .connect_page_changed(glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move || view.find_again()
+            ));
+    }
+
+    /// Search a page that just changed for the text in the open find bar.
+    fn find_again(&self) {
+        if self.find_bar_visible() && !self.imp().find_entry.text().is_empty() {
+            self.run_find();
         }
     }
 
@@ -733,13 +756,13 @@ impl ArticlePaneView {
     /// toggle). The window subscribes to those signals and calls this so
     /// the page follows them without re-selecting.
     pub fn refresh_render(&self) {
-        self.render_article_body();
+        self.render_article_body(Scroll::Keep);
     }
 
     /// Re-render the article body from the current display state. Invoked
     /// on initial set, on reader-button toggle, and from the async
     /// readability extractor when its result lands.
-    fn render_article_body(&self) {
+    fn render_article_body(&self, scroll: Scroll) {
         let imp = self.imp();
         let state = imp.display.borrow();
         let reader_mode = imp.reader_btn.is_active();
@@ -857,53 +880,56 @@ impl ArticlePaneView {
 
         imp.article_renderer
             .get()
-            .render_themed(theme, subs, url.as_deref());
+            .render_themed(theme, subs, url.as_deref(), scroll);
+    }
 
-        // Reader-view extraction: when the user toggles reader on but we
-        // haven't extracted yet, kick off the extractor. The fallback
-        // render above already showed the raw body so the pane isn't
-        // blank during the wait.
-        if reader_mode && extracted.is_none() {
-            let Some(url) = url else { return };
-            let weak = self.downgrade();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let requested = url.clone();
-            crate::spawn_on_runtime(async move {
-                let result = crate::ui::reader_view::extract(&url, raw.as_deref()).await;
-                let _ = tx.send(result);
-            });
-            // The extraction can outlive the article: pressing j while it
-            // runs selects another one. Its result belongs only to the
-            // article it was started for.
-            let still_showing = move |view: &Self| {
-                view.imp().display.borrow().article_url.as_deref() == Some(requested.as_str())
-            };
-            glib::spawn_future_local(async move {
-                match rx.await {
-                    Ok(Ok(extracted)) => {
-                        if let Some(view) = weak.upgrade()
-                            && still_showing(&view)
-                        {
-                            view.imp().display.borrow_mut().extracted_html = Some(extracted);
-                            if view.imp().reader_btn.is_active() {
-                                view.render_article_body();
-                            }
+    /// Reader-view extraction, for when the user toggles reader on but we
+    /// haven't extracted yet. The raw body stays on display meanwhile, so
+    /// the pane isn't blank during the wait.
+    fn extract_reader_view(&self) {
+        let (url, raw) = {
+            let state = self.imp().display.borrow();
+            (state.article_url.clone(), state.raw_html.clone())
+        };
+        let Some(url) = url else { return };
+        let weak = self.downgrade();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let requested = url.clone();
+        crate::spawn_on_runtime(async move {
+            let result = crate::ui::reader_view::extract(&url, raw.as_deref()).await;
+            let _ = tx.send(result);
+        });
+        // The extraction can outlive the article: pressing j while it
+        // runs selects another one. Its result belongs only to the
+        // article it was started for.
+        let still_showing = move |view: &Self| {
+            view.imp().display.borrow().article_url.as_deref() == Some(requested.as_str())
+        };
+        glib::spawn_future_local(async move {
+            match rx.await {
+                Ok(Ok(extracted)) => {
+                    if let Some(view) = weak.upgrade()
+                        && still_showing(&view)
+                    {
+                        view.imp().display.borrow_mut().extracted_html = Some(extracted);
+                        if view.imp().reader_btn.is_active() {
+                            view.render_article_body(Scroll::ToTop);
                         }
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(?e, "reader view extraction failed");
-                        if let Some(view) = weak.upgrade()
-                            && still_showing(&view)
-                        {
-                            view.imp().reader_btn.set_active(false);
-                        }
-                    }
-                    Err(_) => {
-                        tracing::warn!("reader view extraction task aborted");
                     }
                 }
-            });
-        }
+                Ok(Err(e)) => {
+                    tracing::warn!(?e, "reader view extraction failed");
+                    if let Some(view) = weak.upgrade()
+                        && still_showing(&view)
+                    {
+                        view.imp().reader_btn.set_active(false);
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!("reader view extraction task aborted");
+                }
+            }
+        });
     }
 
     /// In-pane YouTube / Vimeo playback (v1.4.0). Spins up a transient
@@ -1031,6 +1057,45 @@ impl ArticlePaneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reader View leaves the page alone until it has its text to show, and
+    /// a feed icon already on display isn't drawn again.
+    #[gtk::test]
+    fn the_article_is_drawn_only_when_something_changed() {
+        if gtk::Settings::default().is_none() {
+            return; // no display
+        }
+        let pane = ArticlePaneView::default();
+        let dir = std::env::temp_dir().join("viaduct-article-pane-test");
+        pane.bootstrap(Arc::new(ImageCache::new(
+            dir.join("favicons"),
+            dir.join("images"),
+            dir.join("thumbs"),
+        )));
+        let renderer = pane.imp().article_renderer.get();
+        let draws = || renderer.imp().draws.get();
+        const ICON: &str = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        // Without an address there is no page to extract, so the button
+        // stays on with no text coming.
+        let article = || ArticleRenderContext {
+            raw_html: "<p>Text</p>".to_owned(),
+            title: "Title".to_owned(),
+            avatar_src: ICON.to_owned(),
+            ..Default::default()
+        };
+        pane.set_article(article());
+        assert_eq!(draws(), 1);
+        pane.set_avatar_src(ICON.to_owned());
+        assert_eq!(draws(), 1);
+        pane.toggle_reader();
+        assert!(pane.reader_active());
+        assert_eq!(draws(), 1);
+
+        // The next article turns Reader View off and is drawn once.
+        pane.set_article(article());
+        assert!(!pane.reader_active());
+        assert_eq!(draws(), 2);
+    }
 
     #[test]
     fn find_count_words_the_match_count() {
