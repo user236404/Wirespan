@@ -6,21 +6,22 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, PartialEq)]
+/// What Viaduct keeps about a feed besides its place in the subscription
+/// list. The refresher owns every field but the two the user sets
+/// (`reader_view_always_enabled` and `new_article_notifications_enabled`,
+/// changed through [`FeedFlags`]).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FeedSettings {
     pub feed_id: String,
     pub feed_url: String,
     pub home_page_url: Option<String>,
     pub icon_url: Option<String>,
     pub favicon_url: Option<String>,
-    pub edited_name: Option<String>,
     pub content_hash: Option<String>,
     pub last_modified: Option<String>,
     pub etag: Option<String>,
     pub date_created: Option<DateTime<Utc>>,
     pub max_age: Option<i64>,
-    pub authors_json: Option<String>,
-    pub folder_relationship_json: Option<String>,
     pub last_check_date: Option<DateTime<Utc>>,
     pub reader_view_always_enabled: bool,
     /// v2.4.0: per-feed opt-in for desktop notifications. When `true`,
@@ -42,6 +43,26 @@ pub struct FeedSettings {
     /// refresh cycle; a success also sets `favicon_url`, ending the
     /// probes entirely.
     pub favicon_discovery_at: Option<DateTime<Utc>>,
+}
+
+impl FeedSettings {
+    /// The settings of a feed that has none stored yet.
+    pub fn new(feed: &Feed) -> Self {
+        Self {
+            feed_id: feed.id.clone(),
+            feed_url: feed.url.clone(),
+            home_page_url: feed.home_page_url.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A change to the settings the user picks for a feed; `None` leaves that
+/// one as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FeedFlags {
+    pub notify: Option<bool>,
+    pub reader_view: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]

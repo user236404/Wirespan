@@ -8,6 +8,7 @@ use gtk::{gio, glib};
 use std::sync::Arc;
 
 use crate::database::accounts::Account;
+use crate::models::FeedFlags;
 use crate::network::ImageCache;
 use crate::paths::{favicon_cache_dir, image_cache_dir, video_thumb_cache_dir};
 use crate::ui::sidebar::{SidebarItem, selected_sidebar_item};
@@ -1716,37 +1717,18 @@ impl ViaductWindow {
     fn save_feed_setting(&self, feed: crate::models::Feed, which: FeedSetting, on: bool) {
         let account = self.account();
         crate::spawn_on_runtime(async move {
-            let existing = account
-                .fetch_feed_settings(feed.id.clone())
-                .await
-                .ok()
-                .flatten();
-            let mut settings = existing.unwrap_or_else(|| crate::models::FeedSettings {
-                feed_id: feed.id.clone(),
-                feed_url: feed.url.clone(),
-                home_page_url: feed.home_page_url.clone(),
-                icon_url: None,
-                favicon_url: None,
-                edited_name: feed.edited_name.clone(),
-                content_hash: None,
-                last_modified: None,
-                etag: None,
-                date_created: None,
-                max_age: None,
-                authors_json: None,
-                folder_relationship_json: None,
-                last_check_date: None,
-                reader_view_always_enabled: false,
-                new_article_notifications_enabled: false,
-                last_response_code: None,
-                favicon_discovery_at: None,
-            });
-            match which {
-                FeedSetting::Notify => settings.new_article_notifications_enabled = on,
-                FeedSetting::ReaderView => settings.reader_view_always_enabled = on,
-            }
-            if let Err(error) = account.upsert_feed_settings(settings).await {
-                tracing::warn!(?error, "feed setting upsert failed");
+            let flags = match which {
+                FeedSetting::Notify => FeedFlags {
+                    notify: Some(on),
+                    ..FeedFlags::default()
+                },
+                FeedSetting::ReaderView => FeedFlags {
+                    reader_view: Some(on),
+                    ..FeedFlags::default()
+                },
+            };
+            if let Err(error) = account.set_feed_flags(&feed, flags).await {
+                tracing::warn!(?error, "saving a feed setting failed");
             }
         });
     }
@@ -2133,35 +2115,12 @@ impl ViaductWindow {
             let display_name = display_name.clone();
 
             crate::spawn_on_runtime(async move {
-                let existing = account
-                    .fetch_feed_settings(feed.id.clone())
-                    .await
-                    .ok()
-                    .flatten();
-                let mut s = existing.unwrap_or_else(|| crate::models::FeedSettings {
-                    feed_id: feed.id.clone(),
-                    feed_url: feed.url.clone(),
-                    home_page_url: feed.home_page_url.clone(),
-                    icon_url: None,
-                    favicon_url: None,
-                    edited_name: feed.edited_name.clone(),
-                    content_hash: None,
-                    last_modified: None,
-                    etag: None,
-                    date_created: None,
-                    max_age: None,
-                    authors_json: None,
-                    folder_relationship_json: None,
-                    last_check_date: None,
-                    reader_view_always_enabled: false,
-                    new_article_notifications_enabled: false,
-                    last_response_code: None,
-                    favicon_discovery_at: None,
-                });
-                s.new_article_notifications_enabled = notif_on;
-                s.reader_view_always_enabled = reader_on;
-                if let Err(e) = account.upsert_feed_settings(s).await {
-                    tracing::warn!(?e, %display_name, "feed settings upsert failed");
+                let flags = FeedFlags {
+                    notify: Some(notif_on),
+                    reader_view: Some(reader_on),
+                };
+                if let Err(e) = account.set_feed_flags(&feed, flags).await {
+                    tracing::warn!(?e, %display_name, "saving the feed settings failed");
                 }
             });
         });

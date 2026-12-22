@@ -22,7 +22,7 @@ use std::rc::Rc;
 use viaduct_core::network::feed_discovery;
 
 use crate::database::opml::OpmlFile;
-use crate::models::Feed;
+use crate::models::{Feed, FeedFlags};
 use crate::ui::rows;
 use crate::ui::window::ViaductWindow;
 
@@ -253,45 +253,19 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
                 });
                 match add_rx.await {
                     Ok(Ok(feed)) => {
-                        // Persist the reader-view default BEFORE the
-                        // first refresh of the feed, so the refresher's
-                        // own settings writes can't race a fresh row.
-                        // Same fetch-or-default shape as
-                        // act_feed_settings' save path.
+                        // Before the feed's first refresh, so its
+                        // articles open in Reader View from the start.
                         if reader_on {
                             let account = parent.account();
                             let feed_for_settings = feed.clone();
                             let (set_tx, set_rx) = tokio::sync::oneshot::channel();
                             crate::spawn_on_runtime(async move {
-                                let existing = account
-                                    .fetch_feed_settings(feed_for_settings.id.clone())
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                let mut s =
-                                    existing.unwrap_or_else(|| crate::models::FeedSettings {
-                                        feed_id: feed_for_settings.id.clone(),
-                                        feed_url: feed_for_settings.url.clone(),
-                                        home_page_url: feed_for_settings.home_page_url.clone(),
-                                        icon_url: None,
-                                        favicon_url: None,
-                                        edited_name: feed_for_settings.edited_name.clone(),
-                                        content_hash: None,
-                                        last_modified: None,
-                                        etag: None,
-                                        date_created: None,
-                                        max_age: None,
-                                        authors_json: None,
-                                        folder_relationship_json: None,
-                                        last_check_date: None,
-                                        reader_view_always_enabled: false,
-                                        new_article_notifications_enabled: false,
-                                        last_response_code: None,
-                                        favicon_discovery_at: None,
-                                    });
-                                s.reader_view_always_enabled = true;
-                                let result = account.upsert_feed_settings(s).await;
-                                let _ = set_tx.send(result);
+                                let flags = FeedFlags {
+                                    reader_view: Some(true),
+                                    ..FeedFlags::default()
+                                };
+                                let _ = set_tx
+                                    .send(account.set_feed_flags(&feed_for_settings, flags).await);
                             });
                             if let Ok(Err(e)) = set_rx.await {
                                 tracing::warn!(?e, "reader-view default upsert failed");

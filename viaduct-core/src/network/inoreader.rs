@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
 use crate::error::{NetworkError, Result, ViaductError};
+use crate::network::http::retry_after_secs;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -482,7 +483,7 @@ fn parse_usage_limits(
     }
     let reset_after = header_i64(headers, usage_limit_header::RESET_AFTER)
         .unwrap_or(DEFAULT_USAGE_LIMITS_RESET_AFTER_SECS)
-        .max(0);
+        .clamp(0, DEFAULT_USAGE_LIMITS_RESET_AFTER_SECS);
     Some(ReaderAPIUsageLimits {
         zone1_usage,
         zone1_limit,
@@ -495,19 +496,7 @@ fn parse_usage_limits(
 /// (`fafd5bd80`). Deliberately longer than the feed fetcher's 10-minute
 /// 429 cooldown (`c9bd65b1f`): this quota is shared per application, not
 /// per feed, so backing off harder is the point.
-pub(crate) const SYNC_DEFAULT_RETRY_AFTER_SECS: i64 = 60 * 60;
-
-/// Parsed `Retry-After` for the sync pause; the 1-hour default applies
-/// when the header is absent, unparseable, or non-positive. (An HTTP-date
-/// form is legal but not parsed, matching the feed fetcher's handling.)
-fn sync_retry_after_secs(headers: &reqwest::header::HeaderMap) -> u64 {
-    headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .filter(|secs| *secs > 0)
-        .unwrap_or(SYNC_DEFAULT_RETRY_AFTER_SECS) as u64
-}
+pub(crate) const SYNC_DEFAULT_RETRY_AFTER_SECS: u64 = 60 * 60;
 
 /// Map a non-success response onto the error type, preserving a real 429's
 /// identity and parsed Retry-After so the sync delegate can arm its pause.
@@ -521,7 +510,7 @@ async fn status_error(resp: reqwest::Response) -> ViaductError {
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         ViaductError::Network(NetworkError::RateLimited {
-            retry_after_secs: sync_retry_after_secs(resp.headers()),
+            retry_after_secs: retry_after_secs(resp.headers(), SYNC_DEFAULT_RETRY_AFTER_SECS),
         })
     } else {
         let response_body = crate::network::http::read_error_body_excerpt(resp).await;
@@ -1463,26 +1452,21 @@ mod tests {
         headers
     }
 
-    /// NNW `fafd5bd80`: a 429 without a usable `Retry-After` still arms
-    /// the pause, for one hour, not the feed fetcher's 10 minutes.
+    /// An absurd reset time must not overflow the date it is added to; the
+    /// limits are daily, so a day is the longest it can mean.
     #[test]
-    fn sync_retry_after_defaults_to_one_hour_when_unusable() {
-        assert_eq!(
-            sync_retry_after_secs(&headers_from(&[("Retry-After", "120")])),
-            120
-        );
-        assert_eq!(
-            sync_retry_after_secs(&headers_from(&[])),
-            SYNC_DEFAULT_RETRY_AFTER_SECS as u64
-        );
-        assert_eq!(
-            sync_retry_after_secs(&headers_from(&[("Retry-After", "-5")])),
-            SYNC_DEFAULT_RETRY_AFTER_SECS as u64
-        );
-        assert_eq!(
-            sync_retry_after_secs(&headers_from(&[("Retry-After", " 90 ")])),
-            90
-        );
+    fn usage_limits_reset_within_a_day() {
+        let now = chrono::Utc::now();
+        let limits = parse_usage_limits(
+            &headers_from(&[
+                ("X-Reader-Zone1-Usage", "1"),
+                ("X-Reader-Zone1-Limit", "100"),
+                ("X-Reader-Limits-Reset-After", "9223372036854775807"),
+            ]),
+            now,
+        )
+        .expect("limits");
+        assert_eq!(limits.reset_at, now + chrono::Duration::days(1));
     }
 
     /// NNW `2cd0e1781`: the Zone 1 triple parses into the usage struct,

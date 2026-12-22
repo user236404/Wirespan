@@ -16,7 +16,7 @@ use crate::database::worker::{
 };
 use crate::error::{DatabaseError, Result, ViaductError};
 use crate::models::{
-    Article, ArticleChanges, ArticleStatus, Feed, FeedSettings, Folder, ParsedItem,
+    Article, ArticleChanges, ArticleStatus, Feed, FeedFlags, FeedSettings, Folder, ParsedItem,
 };
 use crate::paths::{AccountKind, account_opml_path};
 
@@ -642,9 +642,22 @@ impl Account {
             .await
     }
 
-    pub async fn upsert_feed_settings(&self, settings: FeedSettings) -> Result<()> {
-        self.settings(|reply| SettingsDbOp::Upsert(Box::new(settings), reply))
+    /// Store what a refresh learned about a feed; the user's own settings
+    /// stay as they are.
+    pub async fn record_feed_refresh(&self, settings: FeedSettings) -> Result<()> {
+        self.settings(|reply| SettingsDbOp::RecordRefresh(Box::new(settings), reply))
             .await
+    }
+
+    /// Change the user's own settings for `feed`.
+    pub async fn set_feed_flags(&self, feed: &Feed, flags: FeedFlags) -> Result<()> {
+        self.settings(|reply| SettingsDbOp::SetFlags {
+            feed_id: feed.id.clone(),
+            feed_url: feed.url.clone(),
+            flags,
+            reply,
+        })
+        .await
     }
 
     /// Import an OPML file from disk, merging into the current `local.opml`.

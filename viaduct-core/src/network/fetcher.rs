@@ -7,11 +7,11 @@ use md5::{Digest, Md5};
 use reqwest::{Client, StatusCode, header};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::Mutex;
 use tracing::{debug, error, warn};
 
 use crate::database::accounts::Account;
-use crate::error::{NetworkError, ParseError, Result};
+use crate::error::{NetworkError, Result};
 use crate::models::{ArticleChanges, Feed, FeedSettings};
 
 /// Port of NNW's `cacheControlMaxMaxAge` — cap `max-age` at 5 hours except for
@@ -28,7 +28,7 @@ const CONDITIONAL_GET_EXPIRY_DAYS: i64 = 8;
 /// all and hammer them again on the very next cycle, which is the
 /// opposite of what the 429 asked for. (NNW `c9bd65b1f`, motivated by
 /// Reddit, which no longer serves feeds at all since `519c5598e`.)
-const DEFAULT_RETRY_AFTER_SECS: i64 = 10 * 60;
+const DEFAULT_RETRY_AFTER_SECS: u64 = 10 * 60;
 
 /// v2.6.9: cap on simultaneously-running per-feed pipelines inside a
 /// single refresh cycle. Pre-v2.6.9 we `tokio::spawn`-ed every feed at
@@ -93,13 +93,25 @@ pub struct FetchResult {
     pub error_excerpt: Option<String>,
 }
 
-type FetchSender = broadcast::Sender<std::result::Result<FetchResult, String>>;
+/// The `Cache-Control: max-age` of a response, in seconds.
+fn cache_control_max_age(headers: &header::HeaderMap) -> Option<i64> {
+    headers
+        .get(header::CACHE_CONTROL)?
+        .to_str()
+        .ok()?
+        .split(',')
+        .filter_map(|part| part.trim().strip_prefix("max-age=")?.parse().ok())
+        .next_back()
+}
+
+fn header_string(headers: &header::HeaderMap, name: header::HeaderName) -> Option<String> {
+    Some(headers.get(name)?.to_str().ok()?.to_string())
+}
 
 #[derive(Clone)]
 pub struct Fetcher {
     client: Client,
-    active_requests: Arc<Mutex<HashMap<String, FetchSender>>>,
-    cooldowns: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
+    cooldowns: CooldownMap,
 }
 
 impl Default for Fetcher {
@@ -112,21 +124,15 @@ impl Fetcher {
     pub fn new() -> Self {
         let client =
             crate::network::http::build_default_client().expect("Failed to build reqwest client");
-
         Self {
             client,
-            active_requests: Arc::new(Mutex::new(HashMap::new())),
             cooldowns: shared_cooldowns(),
         }
     }
 
-    /// Borrow the underlying `reqwest::Client` so adjacent network work
-    /// (favicon discovery, feed_discovery) can share the connection
-    /// pool. `reqwest::Client` is cheap to clone — internally an `Arc`.
-    pub fn client(&self) -> Client {
-        self.client.clone()
-    }
-
+    /// Download one feed. An HTTP error status is a result, with the
+    /// status and an excerpt of the body; `Err` means no usable response
+    /// arrived.
     pub async fn fetch(
         &self,
         url: &str,
@@ -136,223 +142,87 @@ impl Fetcher {
         let parsed_url = url::Url::parse(url).map_err(NetworkError::from)?;
         let host = parsed_url.host_str().unwrap_or("").to_string();
 
-        {
-            let cooldowns = self.cooldowns.lock().await;
-            if let Some(retry_after) = cooldowns.get(&host)
-                && Utc::now() < *retry_after
-            {
+        if let Some(until) = self.cooldowns.lock().await.get(&host) {
+            let left = (*until - Utc::now()).num_seconds();
+            if left > 0 {
                 return Err(NetworkError::RateLimited {
-                    retry_after_secs: (*retry_after - Utc::now()).num_seconds().max(0) as u64,
+                    retry_after_secs: left as u64,
                 }
                 .into());
             }
         }
 
-        let mut rx = {
-            let mut active = self.active_requests.lock().await;
-            if let Some(tx) = active.get(url) {
-                tx.subscribe()
-            } else {
-                let (tx, rx) = broadcast::channel(1);
-                active.insert(url.to_string(), tx.clone());
-
-                let client = self.client.clone();
-                let url_clone = url.to_string();
-                let active_clone = self.active_requests.clone();
-                let cooldowns_clone = self.cooldowns.clone();
-                let host_clone = host.clone();
-
-                let etag_clone = etag.map(|s| s.to_string());
-                let last_modified_clone = last_modified.map(|s| s.to_string());
-
-                tokio::spawn(async move {
-                    let mut req = client
-                        .get(&url_clone)
-                        .header(header::ACCEPT, crate::network::http::ACCEPT_FEED);
-                    if let Some(e) = &etag_clone {
-                        req = req.header(header::IF_NONE_MATCH, e);
-                    }
-                    if let Some(l) = &last_modified_clone {
-                        req = req.header(header::IF_MODIFIED_SINCE, l);
-                    }
-                    debug!(
-                        url = %url_clone,
-                        etag = ?etag_clone.is_some(),
-                        if_modified_since = ?last_modified_clone.is_some(),
-                        "fetch: GET"
-                    );
-                    let send_started = std::time::Instant::now();
-                    let res = req.send().await;
-                    let out = match res {
-                        Ok(response) => {
-                            let status = response.status();
-                            let content_encoding = response
-                                .headers()
-                                .get(header::CONTENT_ENCODING)
-                                .and_then(|v| v.to_str().ok().map(|s| s.to_string()));
-                            if status == StatusCode::TOO_MANY_REQUESTS {
-                                let secs = retry_after_secs(
-                                    response
-                                        .headers()
-                                        .get(header::RETRY_AFTER)
-                                        .and_then(|v| v.to_str().ok()),
-                                );
-                                let mut cooldowns = cooldowns_clone.lock().await;
-                                cooldowns.insert(
-                                    host_clone.clone(),
-                                    Utc::now() + Duration::seconds(secs),
-                                );
-                            }
-
-                            if status == StatusCode::NOT_MODIFIED {
-                                debug!(
-                                    url = %url_clone,
-                                    elapsed_ms = send_started.elapsed().as_millis() as u64,
-                                    "fetch: 304 (cached)"
-                                );
-                                Ok(FetchResult {
-                                    status: status.as_u16(),
-                                    body: Vec::new(),
-                                    etag: None,
-                                    last_modified: None,
-                                    cache_control_max_age: None,
-                                    error_excerpt: None,
-                                })
-                            } else {
-                                let etag = response
-                                    .headers()
-                                    .get(header::ETAG)
-                                    .and_then(|v| v.to_str().ok().map(|s| s.to_string()));
-                                let last_modified = response
-                                    .headers()
-                                    .get(header::LAST_MODIFIED)
-                                    .and_then(|v| v.to_str().ok().map(|s| s.to_string()));
-
-                                let mut cache_control_max_age = None;
-                                if let Some(cc) = response.headers().get(header::CACHE_CONTROL)
-                                    && let Ok(cc_str) = cc.to_str()
-                                {
-                                    for part in cc_str.split(',') {
-                                        let part = part.trim();
-                                        if let Some(stripped) = part.strip_prefix("max-age=")
-                                            && let Ok(secs) = stripped.parse::<i64>()
-                                        {
-                                            cache_control_max_age = Some(secs);
-                                        }
-                                    }
-                                }
-
-                                // NNW `49dbebf67`: an error response's
-                                // body often says what the server didn't
-                                // like. Statuses outside the valid
-                                // 200...399 window read only a capped
-                                // prefix for the log excerpt; the full
-                                // error body is never buffered.
-                                if !(200..400).contains(&status.as_u16()) {
-                                    let error_excerpt =
-                                        crate::network::http::read_error_body_excerpt(response)
-                                            .await;
-                                    if let Some(excerpt) = &error_excerpt {
-                                        warn!(
-                                            url = %url_clone,
-                                            status = status.as_u16(),
-                                            server_response = %excerpt,
-                                            "fetch: HTTP error response"
-                                        );
-                                    }
-                                    Ok(FetchResult {
-                                        status: status.as_u16(),
-                                        body: Vec::new(),
-                                        etag,
-                                        last_modified,
-                                        cache_control_max_age,
-                                        error_excerpt,
-                                    })
-                                } else {
-                                    let body = match crate::network::http::read_body_capped(
-                                        response,
-                                        FEED_BODY_MAX_BYTES,
-                                    )
-                                    .await
-                                    {
-                                        Ok((body, false)) => Ok(body),
-                                        Ok((_partial, true)) => {
-                                            warn!(
-                                                url = %url_clone,
-                                                cap_bytes = FEED_BODY_MAX_BYTES,
-                                                "fetch: body over size cap; treating as failed"
-                                            );
-                                            Err("feed body over size cap".to_string())
-                                        }
-                                        Err(e) => {
-                                            warn!(
-                                                url = %url_clone,
-                                                error = %e,
-                                                "fetch: body read failed"
-                                            );
-                                            Err(e.to_string())
-                                        }
-                                    };
-                                    match body {
-                                        Ok(body) => {
-                                            debug!(
-                                                url = %url_clone,
-                                                status = status.as_u16(),
-                                                body_bytes = body.len(),
-                                                encoding = ?content_encoding,
-                                                has_etag = etag.is_some(),
-                                                max_age = ?cache_control_max_age,
-                                                elapsed_ms = send_started.elapsed().as_millis() as u64,
-                                                "fetch: response"
-                                            );
-                                            Ok(FetchResult {
-                                                status: status.as_u16(),
-                                                body,
-                                                etag,
-                                                last_modified,
-                                                cache_control_max_age,
-                                                error_excerpt: None,
-                                            })
-                                        }
-                                        Err(e) => Err(e),
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            warn!(
-                                url = %url_clone,
-                                error = %e,
-                                elapsed_ms = send_started.elapsed().as_millis() as u64,
-                                "fetch: network error"
-                            );
-                            Err(e.to_string())
-                        }
-                    };
-
-                    let mut active = active_clone.lock().await;
-                    if let Some(tx) = active.remove(&url_clone) {
-                        let _ = tx.send(out);
-                    }
-                });
-                rx
-            }
-        };
-
-        match rx.recv().await {
-            Ok(Ok(res)) => Ok(res),
-            // The downloader task stringifies any reqwest failure before
-            // sending — rebuild as a parse-style error so the type at least
-            // names the network failure rather than misclassifying as DB.
-            Ok(Err(e)) => Err(ParseError::Malformed(format!("network: {}", e)).into()),
-            // Sender dropped (task panicked). Surface as a generic rate-limit
-            // with no retry hint so the caller backs off without retrying
-            // immediately; misclassifying as a DB error was wrong.
-            Err(_) => Err(NetworkError::RateLimited {
-                retry_after_secs: 0,
-            }
-            .into()),
+        let mut request = self
+            .client
+            .get(url)
+            .header(header::ACCEPT, crate::network::http::ACCEPT_FEED);
+        if let Some(etag) = etag {
+            request = request.header(header::IF_NONE_MATCH, etag);
         }
+        if let Some(last_modified) = last_modified {
+            request = request.header(header::IF_MODIFIED_SINCE, last_modified);
+        }
+        debug!(
+            url,
+            etag = etag.is_some(),
+            if_modified_since = last_modified.is_some(),
+            "fetch: GET"
+        );
+        let started = std::time::Instant::now();
+        let response = request.send().await.map_err(NetworkError::from)?;
+        let status = response.status();
+        let headers = response.headers();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let secs = crate::network::http::retry_after_secs(headers, DEFAULT_RETRY_AFTER_SECS);
+            self.cooldowns
+                .lock()
+                .await
+                .insert(host, Utc::now() + Duration::seconds(secs as i64));
+        }
+        let mut result = FetchResult {
+            status: status.as_u16(),
+            body: Vec::new(),
+            etag: None,
+            last_modified: None,
+            cache_control_max_age: None,
+            error_excerpt: None,
+        };
+        if status == StatusCode::NOT_MODIFIED {
+            return Ok(result);
+        }
+        result.etag = header_string(headers, header::ETAG);
+        result.last_modified = header_string(headers, header::LAST_MODIFIED);
+        result.cache_control_max_age = cache_control_max_age(headers);
+
+        // NNW `49dbebf67`: an error response's body often says what the
+        // server didn't like. Statuses outside the valid 200...399 window
+        // read only a capped prefix for the log excerpt; the full error
+        // body is never buffered.
+        if !(200..400).contains(&result.status) {
+            result.error_excerpt = crate::network::http::read_error_body_excerpt(response).await;
+            return Ok(result);
+        }
+
+        let (body, cut_off) = crate::network::http::read_body_capped(response, FEED_BODY_MAX_BYTES)
+            .await
+            .map_err(NetworkError::from)?;
+        if cut_off {
+            return Err(NetworkError::TooLarge {
+                limit_bytes: FEED_BODY_MAX_BYTES,
+            }
+            .into());
+        }
+        debug!(
+            url,
+            status = result.status,
+            body_bytes = body.len(),
+            has_etag = result.etag.is_some(),
+            max_age = ?result.cache_control_max_age,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "fetch: response"
+        );
+        result.body = body;
+        Ok(result)
     }
 }
 
@@ -452,7 +322,15 @@ impl AccountRefresher {
         // URLSession default global concurrency on macOS.
         let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(REFRESH_PARALLELISM));
         let mut futures = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (feed, settings) in feeds {
+            // A feed that sits in two folders comes up twice.
+            if !seen.insert(feed.id.clone()) {
+                if let Some(c) = self.completion_counter.as_ref() {
+                    c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                continue;
+            }
             if !force
                 && let Some(reason) = Self::skip_reason(
                     &feed,
@@ -468,7 +346,7 @@ impl AccountRefresher {
                         at: Utc::now(),
                         feed_id: feed.id.clone(),
                         feed_url: feed.url.clone(),
-                        feed_name: settings.edited_name.clone(),
+                        feed_name: feed.edited_name.clone(),
                         kind: crate::network::activity::ActivityKind::Skipped(reason),
                     });
                 }
@@ -730,17 +608,6 @@ const NO_MINIMUM_TIME_DOMAINS: &[&str] = &[
     "flyingmeat.com",
 ];
 
-/// Resolves the cooldown a 429 earns us. Port of NNW
-/// `createHTTPResponse429`: a missing, unparseable, or non-positive
-/// `Retry-After` falls back to `DEFAULT_RETRY_AFTER_SECS` rather than
-/// skipping the cooldown, which is what the header's absence used to do.
-fn retry_after_secs(header_value: Option<&str>) -> i64 {
-    header_value
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .filter(|secs| *secs > 0)
-        .unwrap_or(DEFAULT_RETRY_AFTER_SECS)
-}
-
 /// Returns true if the URL's host belongs to one of the supplied domains,
 /// ignoring case and an optional leading `www.`. Port of NNW
 /// `SpecialCase.urlStringMatchesDomain`. Domains in `domains` must already
@@ -827,7 +694,7 @@ async fn refresh_one_feed(
                 at: Utc::now(),
                 feed_id: feed.id.clone(),
                 feed_url: feed.url.clone(),
-                feed_name: settings.edited_name.clone(),
+                feed_name: feed.edited_name.clone(),
                 kind,
             });
         }
@@ -842,7 +709,7 @@ async fn refresh_one_feed(
             if result.status == 304 {
                 debug!("Feed not modified (304): {}", feed.url);
                 log_event(crate::network::activity::ActivityKind::NotModified);
-                let _ = account.upsert_feed_settings(new_settings).await;
+                let _ = account.record_feed_refresh(new_settings).await;
                 return;
             }
             if result.status != 200 {
@@ -859,7 +726,7 @@ async fn refresh_one_feed(
                     status: result.status,
                     response_body: result.error_excerpt,
                 });
-                let _ = account.upsert_feed_settings(new_settings).await;
+                let _ = account.record_feed_refresh(new_settings).await;
                 return;
             }
 
@@ -909,7 +776,7 @@ async fn refresh_one_feed(
                     new_settings.date_created = Some(Utc::now());
                 }
                 debug!("Feed content hash unchanged: {}", feed.url);
-                let _ = account.upsert_feed_settings(new_settings).await;
+                let _ = account.record_feed_refresh(new_settings).await;
                 return;
             }
 
@@ -1007,7 +874,7 @@ async fn refresh_one_feed(
                 }
             }
 
-            let _ = account.upsert_feed_settings(new_settings).await;
+            let _ = account.record_feed_refresh(new_settings).await;
         }
         Err(e) => {
             error!("Failed to fetch feed {}: {:?}", feed.url, e);
@@ -1111,23 +978,19 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_secs_uses_a_supplied_value() {
-        assert_eq!(retry_after_secs(Some("120")), 120);
-        assert_eq!(retry_after_secs(Some(" 120 ")), 120);
-    }
-
-    #[test]
-    fn retry_after_secs_defaults_when_absent_or_unusable() {
-        // Some hosts 429 with no Retry-After at all; before the default
-        // we recorded no cooldown and hit them again on the next cycle.
-        assert_eq!(retry_after_secs(None), DEFAULT_RETRY_AFTER_SECS);
-        // An HTTP-date Retry-After is legal but we don't parse it.
+    fn cache_control_reads_max_age_among_other_directives() {
+        let headers = |value: &str| {
+            let mut headers = header::HeaderMap::new();
+            headers.insert(header::CACHE_CONTROL, value.parse().unwrap());
+            headers
+        };
         assert_eq!(
-            retry_after_secs(Some("Wed, 21 Oct 2026 07:28:00 GMT")),
-            DEFAULT_RETRY_AFTER_SECS
+            cache_control_max_age(&headers("public, max-age=600, must-revalidate")),
+            Some(600)
         );
-        assert_eq!(retry_after_secs(Some("0")), DEFAULT_RETRY_AFTER_SECS);
-        assert_eq!(retry_after_secs(Some("-5")), DEFAULT_RETRY_AFTER_SECS);
+        assert_eq!(cache_control_max_age(&headers("no-store")), None);
+        assert_eq!(cache_control_max_age(&headers("max-age=soon")), None);
+        assert_eq!(cache_control_max_age(&header::HeaderMap::new()), None);
     }
 
     fn throttle_feed(url: &str) -> Feed {
@@ -1142,24 +1005,8 @@ mod tests {
 
     fn throttle_settings(last_check: Option<DateTime<Utc>>) -> FeedSettings {
         FeedSettings {
-            feed_id: String::new(),
-            feed_url: String::new(),
-            home_page_url: None,
-            icon_url: None,
-            favicon_url: None,
-            edited_name: None,
-            content_hash: None,
-            last_modified: None,
-            etag: None,
-            date_created: None,
-            max_age: None,
-            authors_json: None,
-            folder_relationship_json: None,
             last_check_date: last_check,
-            reader_view_always_enabled: false,
-            new_article_notifications_enabled: false,
-            last_response_code: None,
-            favicon_discovery_at: None,
+            ..Default::default()
         }
     }
 

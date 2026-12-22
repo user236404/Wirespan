@@ -115,7 +115,7 @@ async fn fetch_bytes(client: &Client, url: &str) -> Result<(Vec<u8>, String)> {
         .get(url)
         .send()
         .await
-        .map_err(|e| ViaductError::Network(NetworkError::Reqwest(e)))?;
+        .map_err(|e| ViaductError::Network(NetworkError::Http(e)))?;
     if !resp.status().is_success() {
         return Err(ViaductError::Network(NetworkError::NoFeedFound));
     }
@@ -126,7 +126,7 @@ async fn fetch_bytes(client: &Client, url: &str) -> Result<(Vec<u8>, String)> {
     let (bytes, _truncated) =
         crate::network::http::read_body_capped(resp, fetcher::FEED_BODY_MAX_BYTES)
             .await
-            .map_err(|e| ViaductError::Network(NetworkError::Reqwest(e)))?;
+            .map_err(|e| ViaductError::Network(NetworkError::Http(e)))?;
     Ok((bytes, final_url))
 }
 

@@ -12,7 +12,10 @@
 // arrives as explicit parameters — the delegate owns the version state.
 
 use crate::error::{NetworkError, Result, ViaductError};
-use crate::network::http::{build_api_client, read_error_body_excerpt, sensitive_header};
+use crate::network::http::{
+    build_api_client, read_error_body_excerpt, retry_after_secs, sensitive_header,
+};
+use crate::network::inoreader::SYNC_DEFAULT_RETRY_AFTER_SECS;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use url::Url;
@@ -1092,16 +1095,8 @@ fn http_err(e: reqwest::Error) -> ViaductError {
 async fn status_error(resp: reqwest::Response) -> ViaductError {
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        // The sync-side Retry-After default (one hour on a missing or
-        // unusable header) matches what the Inoreader delegate arms.
-        let retry_after = resp
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(3600);
         ViaductError::Network(NetworkError::RateLimited {
-            retry_after_secs: retry_after,
+            retry_after_secs: retry_after_secs(resp.headers(), SYNC_DEFAULT_RETRY_AFTER_SECS),
         })
     } else {
         let response_body = read_error_body_excerpt(resp).await;

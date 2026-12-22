@@ -836,30 +836,10 @@ async fn pair_feeds_with_settings(
     feeds
         .into_iter()
         .map(|feed| {
-            let settings =
-                stored
-                    .get(&feed.id)
-                    .cloned()
-                    .unwrap_or_else(|| crate::models::FeedSettings {
-                        feed_id: feed.id.clone(),
-                        feed_url: feed.url.clone(),
-                        home_page_url: feed.home_page_url.clone(),
-                        icon_url: None,
-                        favicon_url: None,
-                        edited_name: feed.edited_name.clone(),
-                        content_hash: None,
-                        last_modified: None,
-                        etag: None,
-                        date_created: None,
-                        max_age: None,
-                        authors_json: None,
-                        folder_relationship_json: None,
-                        last_check_date: None,
-                        reader_view_always_enabled: false,
-                        new_article_notifications_enabled: false,
-                        last_response_code: None,
-                        favicon_discovery_at: None,
-                    });
+            let settings = stored
+                .get(&feed.id)
+                .cloned()
+                .unwrap_or_else(|| crate::models::FeedSettings::new(&feed));
             (feed, settings)
         })
         .collect()
