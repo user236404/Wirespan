@@ -23,6 +23,17 @@ async fn keyring() -> Result<Collection> {
     Ok(Service::new().await?.default_collection().await?)
 }
 
+/// The keyring if there is one. `keyring` makes one when it's missing, and
+/// the desktop then asks for a password for it: right for storing a login,
+/// but only looking for one held up the window at launch until that was
+/// answered (a new desktop, or one that logs in by itself).
+async fn existing_keyring() -> Result<Option<Collection>> {
+    Ok(Service::new()
+        .await?
+        .with_alias(Service::DEFAULT_COLLECTION)
+        .await?)
+}
+
 /// The keyring, unlocked. It is locked after an automatic login to the
 /// desktop, for one; the desktop then asks for its password.
 async fn unlocked_keyring() -> Result<Collection> {
@@ -71,7 +82,10 @@ pub async fn delete_credentials(account_id: &str) -> Result<()> {
 /// need the keyring unlocked, so it never asks for a password.
 pub async fn stored_account_ids() -> Result<HashSet<String>> {
     let mut ids = HashSet::new();
-    for item in keyring().await?.search_items(&[APPLICATION]).await? {
+    let Some(keyring) = existing_keyring().await? else {
+        return Ok(ids);
+    };
+    for item in keyring.search_items(&[APPLICATION]).await? {
         if let Some(id) = item.attributes().await?.remove(ACCOUNT_ID) {
             ids.insert(id);
         }
@@ -131,8 +145,10 @@ pub async fn copy_logins_from(application: &str) -> Result<usize> {
     let have = stored_account_ids().await?;
     let prefix = format!("{application}: ");
     let mut copied = 0;
-    if keyring()
-        .await?
+    let Some(keyring) = existing_keyring().await? else {
+        return Ok(copied);
+    };
+    if keyring
         .search_items(&[(APPLICATION.0, application)])
         .await?
         .is_empty()

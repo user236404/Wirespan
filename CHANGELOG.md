@@ -12,6 +12,8 @@ The first version under its own name. Wirespan began as a fork of
   Viaduct's own files aren't touched.
 - **Dark articles in dark mode.** With WebKitGTK 2.52 and GTK 4.20 or newer, as
   on Ubuntu 26.04, the article stayed white.
+- **No surprise password prompt.** On a desktop without a keyring yet, opening
+  the app asked for a password for a new one, and the window waited for it.
 - **A Flatpak that works.** It has sound for videos, a tray icon, and settings
   that last. Every change is built, installed and started on GitHub.
 - **Clear licenses.** Every font has its license beside it, and the notices of
