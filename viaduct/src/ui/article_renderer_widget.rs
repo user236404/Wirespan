@@ -139,6 +139,7 @@ impl ArticleRenderer {
         let policies = webkit6::WebsitePolicies::builder()
             .autoplay(webkit6::AutoplayPolicy::Allow)
             .build();
+        crate::nnw::article::guard_text_size();
         let web_view = webkit6::WebView::builder()
             .web_context(&context)
             .network_session(&network_session)
@@ -590,6 +591,31 @@ mod tests {
             assert_eq!(run(&renderer, KEPT).await, "true false 0");
             window.destroy();
         });
+    }
+
+    /// On a desktop that doesn't tell GTK how large text is.
+    #[gtk::test]
+    fn a_page_has_its_size_when_the_text_size_is_unknown() {
+        let Some(settings) = gtk::Settings::default() else {
+            return;
+        };
+        glib::MainContext::default().block_on(async {
+            for unknown in [0, -1] {
+                settings.set_gtk_xft_dpi(unknown);
+                let (window, renderer) = renderer();
+                show(
+                    &renderer,
+                    theme_by_id("default"),
+                    first(),
+                    FIRST,
+                    Scroll::ToTop,
+                )
+                .await;
+                assert_eq!(run(&renderer, "String(innerWidth)").await, "700");
+                window.destroy();
+            }
+        });
+        settings.reset_property("gtk-xft-dpi");
     }
 
     /// A cleared page holds no article to fade in again, and the next one
