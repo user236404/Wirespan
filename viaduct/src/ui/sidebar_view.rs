@@ -156,10 +156,14 @@ mod imp {
     }
 
     impl ObjectImpl for SidebarView {
-        // `adw::Bin` unparented its child for us; plain `gtk::Widget`
-        // does not, and GTK warns about surviving children at finalize.
+        // `dispose_template` lets go of the children that have a name here,
+        // which the outermost one may not. Left behind, it would still
+        // point to this widget once it is freed.
         fn dispose(&self) {
             self.dispose_template();
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
         }
     }
     impl WidgetImpl for SidebarView {}
