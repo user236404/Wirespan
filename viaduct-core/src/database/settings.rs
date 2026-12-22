@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 use tokio::sync::oneshot;
@@ -189,11 +189,11 @@ fn settings_from_row(row: &rusqlite::Row) -> rusqlite::Result<FeedSettings> {
         etag: row.get("etag")?,
         date_created: row
             .get::<_, Option<i64>>("date_created")?
-            .and_then(|t| Utc.timestamp_opt(t, 0).single()),
+            .and_then(|t| Timestamp::from_second(t).ok()),
         max_age: row.get("max_age")?,
         last_check_date: row
             .get::<_, Option<i64>>("last_check_date")?
-            .and_then(|t| Utc.timestamp_opt(t, 0).single()),
+            .and_then(|t| Timestamp::from_second(t).ok()),
         reader_view_always_enabled: row.get::<_, i64>("reader_view_always_enabled")? != 0,
         new_article_notifications_enabled: row
             .get::<_, i64>("new_article_notifications_enabled")?
@@ -201,7 +201,7 @@ fn settings_from_row(row: &rusqlite::Row) -> rusqlite::Result<FeedSettings> {
         last_response_code: row.get("last_response_code")?,
         favicon_discovery_at: row
             .get::<_, Option<i64>>("favicon_discovery_at")?
-            .and_then(|t| Utc.timestamp_opt(t, 0).single()),
+            .and_then(|t| Timestamp::from_second(t).ok()),
     })
 }
 
@@ -263,11 +263,11 @@ fn record_refresh(conn: &mut Connection, s: &FeedSettings) -> Result<()> {
         s.content_hash,
         s.last_modified,
         s.etag,
-        s.date_created.map(|d| d.timestamp()),
+        s.date_created.map(|d| d.as_second()),
         s.max_age,
-        s.last_check_date.map(|d| d.timestamp()),
+        s.last_check_date.map(|d| d.as_second()),
         s.last_response_code,
-        s.favicon_discovery_at.map(|d| d.timestamp()),
+        s.favicon_discovery_at.map(|d| d.as_second()),
     ])?;
     Ok(())
 }
@@ -393,9 +393,8 @@ mod tests {
     /// 30-minute-interval port) round-trips through the column.
     #[test]
     fn favicon_discovery_at_round_trips() {
-        use chrono::TimeZone;
         let mut conn = in_memory();
-        let stamp = Utc.timestamp_opt(1_757_000_000, 0).single().unwrap();
+        let stamp = Timestamp::from_second(1_757_000_000).ok().unwrap();
         let s = FeedSettings {
             feed_id: "fid-fav".into(),
             feed_url: "https://example.com/feed".into(),

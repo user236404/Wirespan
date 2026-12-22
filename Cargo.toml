@@ -29,7 +29,8 @@ thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
-chrono = { version = "0.4", features = ["serde"] }
+# tz lookups read the system's zone files; the bundled copy is for Windows only.
+jiff = { version = "1", features = ["serde"] }
 md-5 = "0.10"
 lru = "0.19"
 # default-features off: the default `reqwest` feature (reqwest 0.11 with

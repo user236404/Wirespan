@@ -40,7 +40,7 @@ fn item(id: &str) -> ParsedItem {
         external_url: None,
         summary: None,
         image_url: None,
-        date_published: Some(chrono::Utc::now()),
+        date_published: Some(jiff::Timestamp::now()),
         date_modified: None,
         authors: Vec::new(),
         attachments: Vec::new(),

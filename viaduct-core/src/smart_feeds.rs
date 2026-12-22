@@ -16,7 +16,7 @@
 //! through `Account::list_smart_feeds` / `add_smart_feed` /
 //! `delete_smart_feed`.
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::Value;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -28,7 +28,7 @@ pub struct SmartFeed {
     pub id: String,
     pub name: String,
     pub rules: SmartFeedRules,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -133,9 +133,10 @@ pub(crate) fn build_where(rules: &SmartFeedRules) -> (String, Vec<Value>) {
 fn condition_sql(condition: &Condition) -> (&'static str, Option<Value>) {
     // A number of days no date can hold means "always".
     let days_ago = |days: i64| {
-        chrono::Duration::try_days(days)
-            .and_then(|days| Utc::now().checked_sub_signed(days))
-            .map_or(i64::MIN, |date| date.timestamp())
+        days.checked_mul(24)
+            .and_then(SignedDuration::try_from_hours)
+            .and_then(|age| Timestamp::now().checked_sub(age).ok())
+            .map_or(i64::MIN, |date| date.as_second())
             .into()
     };
     match condition {
@@ -227,13 +228,27 @@ mod tests {
                     Condition::Read { read: false },
                 ],
             },
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         });
         save(&path, &file).unwrap();
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.feeds.len(), 1);
         assert_eq!(loaded.feeds[0].name, "Linux news");
         assert_eq!(loaded.feeds[0].rules.conditions.len(), 2);
+    }
+
+    /// Saved while dates were chrono's.
+    #[test]
+    fn a_file_from_an_earlier_version_loads() {
+        let dir = ScopedDir::new("earlier");
+        let path = dir.path().join("smart-feeds.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"feeds":[{"id":"a","name":"A","rules":{"conditions":[]},"created_at":"2026-12-01T08:09:10.123456789Z"}]}"#,
+        )
+        .unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.feeds[0].created_at.as_second(), 1_796_112_550);
     }
 
     #[test]

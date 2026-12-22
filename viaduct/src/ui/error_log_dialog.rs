@@ -16,7 +16,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 
-use chrono::{DateTime, Local, Utc};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -194,9 +195,9 @@ fn populate(list: &gtk::ListBox, events: &[ActivityEvent]) {
 
 /// NNW `DateFormatter.logTimestamp`: a full local timestamp, since the log
 /// is read later and copied into bug reports.
-fn format_when(at: DateTime<Utc>) -> String {
-    at.with_timezone(&Local)
-        .format("%Y-%m-%d %H:%M:%S")
+fn format_when(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M:%S")
         .to_string()
 }
 
@@ -223,7 +224,7 @@ mod tests {
 
     fn ev(feed: &str, kind: ActivityKind) -> ActivityEvent {
         ActivityEvent {
-            at: Utc::now(),
+            at: Timestamp::now(),
             feed_id: feed.to_string(),
             feed_url: format!("https://{feed}.example/feed"),
             feed_name: Some(feed.to_string()),

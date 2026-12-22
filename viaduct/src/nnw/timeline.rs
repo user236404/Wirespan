@@ -31,10 +31,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::{DateTime, Local, Utc};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
+use jiff::{Timestamp, ZonedDateTime};
 
 use super::favicons::{self, Luminance};
 use super::icon_view::{self, IconView};
@@ -324,7 +324,7 @@ impl TimelineRow {
         imp.byline.set_text(&bottom_line);
         let date = article
             .date_published
-            .map(|d| date_string(d, Local::now()))
+            .map(|d| date_string(d, &ZonedDateTime::now()))
             .unwrap_or_default();
         imp.date.set_text(&date);
         imp.accessible_text.replace(
@@ -498,22 +498,22 @@ pub(crate) fn byline(authors: &[Author], feed_name: &str) -> String {
 
 /// `ArticleStringFormatter.dateString`: the short time for today's
 /// articles, otherwise the medium date.
-pub(crate) fn date_string(date: DateTime<Utc>, now: DateTime<Local>) -> String {
-    let local = date.with_timezone(&Local);
-    if local.date_naive() == now.date_naive() {
+pub(crate) fn date_string(date: Timestamp, now: &ZonedDateTime) -> String {
+    let local = date.to_zoned_datetime(now.time_zone().clone());
+    if local.date() == now.date() {
         short_time(&local)
     } else {
-        local.format("%b %-d, %Y").to_string()
+        local.strftime("%b %-d, %Y").to_string()
     }
 }
 
 /// A time in `DateFormatter`'s `.short` style: "4:31 PM" or "16:31".
-pub(crate) fn short_time(local: &DateTime<Local>) -> String {
+pub(crate) fn short_time(local: &ZonedDateTime) -> String {
     if uses_12_hour_clock() {
         // macOS puts a narrow no-break space before AM/PM.
-        local.format("%-I:%M\u{202f}%p").to_string()
+        local.strftime("%-I:%M\u{202f}%p").to_string()
     } else {
-        local.format("%H:%M").to_string()
+        local.strftime("%H:%M").to_string()
     }
 }
 
@@ -630,7 +630,6 @@ mod tests {
         // Anywhere else.
         assert!(!reading_focus(false, false, false));
     }
-    use chrono::TimeZone;
 
     fn author(name: Option<&str>, email: Option<&str>) -> Author {
         Author {
@@ -668,18 +667,16 @@ mod tests {
 
     #[test]
     fn dates_show_the_time_today_and_the_date_otherwise() {
-        let now = Local.with_ymd_and_hms(2026, 12, 17, 18, 0, 0).unwrap();
-        let earlier_today = Local
-            .with_ymd_and_hms(2026, 12, 17, 15, 30, 0)
-            .unwrap()
-            .with_timezone(&Utc);
-        let today = date_string(earlier_today, now);
+        let at = |day, hour, minute| {
+            jiff::civil::date(2026, 12, day)
+                .at(hour, minute, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .unwrap()
+        };
+        let now = at(17, 18, 0);
+        let today = date_string(at(17, 15, 30).timestamp(), &now);
         assert!(today == "15:30" || today == "3:30\u{202f}PM", "got {today}");
 
-        let before = Local
-            .with_ymd_and_hms(2026, 12, 16, 9, 0, 0)
-            .unwrap()
-            .with_timezone(&Utc);
-        assert_eq!(date_string(before, now), "Dec 16, 2026");
+        assert_eq!(date_string(at(16, 9, 0).timestamp(), &now), "Dec 16, 2026");
     }
 }

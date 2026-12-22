@@ -17,7 +17,8 @@
 use gtk::glib;
 use gtk::prelude::*;
 
-use chrono::{DateTime, Local, Months, Utc};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -40,7 +41,7 @@ thread_local! {
 #[derive(Debug, Clone)]
 struct Dinosaur {
     feed: Feed,
-    newest: Option<DateTime<Utc>>,
+    newest: Option<Timestamp>,
 }
 
 pub fn present(parent: &ViaductWindow) {
@@ -168,7 +169,7 @@ pub fn present(parent: &ViaductWindow) {
                     return;
                 };
                 let months = spin.value_as_int().clamp(1, MAX_MONTHS) as u32;
-                let rows = dinosaurs(&feeds, &latest, cutoff(Utc::now(), months));
+                let rows = dinosaurs(&feeds, &latest, cutoff(Timestamp::now(), months));
                 populate(&list, &rows);
                 stack.set_visible_child_name(if rows.is_empty() { "empty" } else { "content" });
                 shown.replace(rows);
@@ -233,9 +234,10 @@ fn all_feeds(opml: &crate::database::opml::OpmlFile) -> Vec<Feed> {
 }
 
 /// NNW `Calendar.date(byAdding: .month, value: -monthThreshold, to: Date())`.
-fn cutoff(now: DateTime<Utc>, months: u32) -> DateTime<Utc> {
-    now.checked_sub_months(Months::new(months))
-        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+fn cutoff(now: Timestamp, months: u32) -> Timestamp {
+    now.to_zoned_datetime(TimeZone::UTC)
+        .checked_sub(i64::from(months).months())
+        .map_or(Timestamp::MIN, |date| date.timestamp())
 }
 
 /// The feeds whose newest article predates `cutoff`, and those with none,
@@ -243,8 +245,8 @@ fn cutoff(now: DateTime<Utc>, months: u32) -> DateTime<Utc> {
 /// in two folders is listed once.
 fn dinosaurs(
     feeds: &[Feed],
-    latest: &HashMap<String, DateTime<Utc>>,
-    cutoff: DateTime<Utc>,
+    latest: &HashMap<String, Timestamp>,
+    cutoff: Timestamp,
 ) -> Vec<Dinosaur> {
     let mut seen = std::collections::HashSet::new();
     let mut rows: Vec<Dinosaur> = feeds
@@ -287,9 +289,12 @@ fn populate(list: &gtk::ListBox, rows: &[Dinosaur]) {
     }
 }
 
-fn newest_text(newest: Option<DateTime<Utc>>) -> String {
+fn newest_text(newest: Option<Timestamp>) -> String {
     match newest {
-        Some(date) => date.with_timezone(&Local).format("%b %-d, %Y").to_string(),
+        Some(date) => date
+            .to_zoned_datetime(TimeZone::system())
+            .strftime("%b %-d, %Y")
+            .to_string(),
         None => "Never".to_string(),
     }
 }
@@ -297,7 +302,6 @@ fn newest_text(newest: Option<DateTime<Utc>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn feed(id: &str, name: &str) -> Feed {
         Feed {
@@ -309,8 +313,12 @@ mod tests {
         }
     }
 
-    fn at(y: i32, m: u32, d: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(y, m, d, 12, 0, 0).unwrap()
+    fn at(y: i16, m: i8, d: i8) -> Timestamp {
+        jiff::civil::date(y, m, d)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap()
+            .timestamp()
     }
 
     #[test]

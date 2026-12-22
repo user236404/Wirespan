@@ -37,7 +37,7 @@
 //! Run in release mode — debug builds carry enough instrumentation that the
 //! reported peak will be misleading.
 
-use chrono::Utc;
+use jiff::Timestamp;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -371,7 +371,7 @@ fn synth_item(feed_ix: usize, art_ix: usize) -> ParsedItem {
         external_url: None,
         summary: None,
         image_url: None,
-        date_published: Some(Utc::now() - chrono::Duration::hours(art_ix as i64)),
+        date_published: Some(Timestamp::now() - jiff::SignedDuration::from_hours(art_ix as i64)),
         date_modified: None,
         authors: vec![Author {
             name: Some(format!("Author {}", feed_ix % 50)),

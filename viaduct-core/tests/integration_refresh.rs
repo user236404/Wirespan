@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use std::sync::Arc;
 use viaduct_core::database::accounts::Account;
 use viaduct_core::database::articles::{ArticleSource, SortOrder};
@@ -46,7 +46,7 @@ async fn test_account_update_feed_integration() {
         external_url: None,
         summary: None,
         image_url: None,
-        date_published: Some(Utc::now()),
+        date_published: Some(Timestamp::now()),
         date_modified: None,
         authors: Vec::new(),
         attachments: Vec::new(),
@@ -85,7 +85,7 @@ async fn test_account_update_feed_integration() {
         external_url: None,
         summary: None,
         image_url: None,
-        date_published: Some(Utc::now()),
+        date_published: Some(Timestamp::now()),
         date_modified: None,
         authors: Vec::new(),
         attachments: Vec::new(),
@@ -121,7 +121,7 @@ async fn test_account_update_feed_integration() {
         external_url: None,
         summary: None,
         image_url: None,
-        date_published: Some(Utc::now()),
+        date_published: Some(Timestamp::now()),
         date_modified: None,
         authors: Vec::new(),
         attachments: Vec::new(),

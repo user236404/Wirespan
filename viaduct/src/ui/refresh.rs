@@ -481,7 +481,7 @@ impl ViaductWindow {
         }
         imp.refresh_progress_bar.get().set_visible(false);
         imp.refresh_progress_bar.get().set_fraction(0.0);
-        let now = chrono::Local::now();
+        let now = jiff::ZonedDateTime::now();
         imp.refresh_progress_label
             .get()
             .set_text(&format_last_refresh(Some(now)));
@@ -824,8 +824,8 @@ impl NewArticle {
             title,
             date: article
                 .date_published
-                .map(|d| d.timestamp())
-                .unwrap_or_else(|| chrono::Utc::now().timestamp()),
+                .map(|d| d.as_second())
+                .unwrap_or_else(|| jiff::Timestamp::now().as_second()),
         }
     }
 }
@@ -1156,7 +1156,7 @@ fn current_retention_days() -> i64 {
 /// The status bar's rest-state line. `None` (nothing checked this
 /// install) reads "Never refreshed"; today's stamps show the time only,
 /// older ones carry the date so a bar left over the weekend still reads.
-pub(crate) fn format_last_refresh(last: Option<chrono::DateTime<chrono::Local>>) -> String {
+pub(crate) fn format_last_refresh(last: Option<jiff::ZonedDateTime>) -> String {
     crate::nnw::statusbar::last_refresh_text(last)
 }
 

@@ -12,10 +12,10 @@
 //! Out of scope for v2.7.0: OR / NOT, nested groups, edit-existing
 //! (the sidebar right-click delete + recreate covers that for now).
 
-use chrono::Utc;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
+use jiff::Timestamp;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -347,7 +347,7 @@ pub fn present(parent: &ViaductWindow) {
             id: new_smart_feed_id(),
             name,
             rules: SmartFeedRules { conditions },
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         let account = window.account();
         let weak_window_inner = window.downgrade();

@@ -24,8 +24,8 @@ use crate::paths::{AccountKind, account_opml_path};
 
 use crate::database::delegate::{AccountDelegate, LocalAccountDelegate};
 use crate::database::sync::{SyncDbOp, SyncStatus};
-use chrono::Utc;
 use crossbeam_channel as cbc;
+use jiff::Timestamp;
 use std::sync::Arc;
 
 /// Minimum days between full `VACUUM`s. Port of NNW `4c85c907f`'s
@@ -400,7 +400,7 @@ impl Account {
     pub async fn fetch_unread_ids(
         &self,
         source: ArticleSource,
-        older_than: Option<chrono::DateTime<Utc>>,
+        older_than: Option<jiff::Timestamp>,
     ) -> Result<Vec<String>> {
         self.read(|reply| ArticlesDbOp::FetchUnreadIds {
             source,
@@ -494,9 +494,7 @@ impl Account {
 
     /// Each feed's newest article date (NNW `Account.fetchLastUpdateDates`,
     /// for Dinosaurs). Feeds with no articles are absent.
-    pub async fn latest_article_dates_by_feed(
-        &self,
-    ) -> Result<HashMap<String, chrono::DateTime<chrono::Utc>>> {
+    pub async fn latest_article_dates_by_feed(&self) -> Result<HashMap<String, jiff::Timestamp>> {
         self.read(ArticlesDbOp::LatestArticleDatesByFeed).await
     }
 
@@ -987,7 +985,7 @@ impl Account {
             return;
         }
         let due = match self.last_vacuum_date().await {
-            Ok(Some(last)) => Utc::now().timestamp() - last >= VACUUM_INTERVAL_DAYS * 86_400,
+            Ok(Some(last)) => Timestamp::now().as_second() - last >= VACUUM_INTERVAL_DAYS * 86_400,
             Ok(None) => true,
             Err(e) => {
                 tracing::warn!(?e, "last_vacuum_date failed; vacuuming");
@@ -1419,7 +1417,7 @@ fn status_flag_rows(
     flag: StatusFlag,
     value: bool,
 ) -> Vec<ArticleStatus> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for id in ids {
