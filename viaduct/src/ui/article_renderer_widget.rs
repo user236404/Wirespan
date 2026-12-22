@@ -24,12 +24,12 @@
 use gtk::glib;
 use gtk::glib::object::ObjectExt;
 use gtk::subclass::prelude::*;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 use webkit6::prelude::WebViewExt;
 
 use crate::network::ImageCache;
-use crate::ui::article_renderer;
+use crate::ui::article_renderer::{self, PageUpdate};
 
 mod imp {
     use super::*;
@@ -49,6 +49,14 @@ mod imp {
         /// Locked-down `WebKitWebView`. Constructed in `bootstrap` against
         /// `web_context` and parented as `overlay`'s main child.
         pub web_view: OnceCell<webkit6::WebView>,
+
+        /// How many times an article has been drawn.
+        pub draws: Cell<u32>,
+        /// The draw that last loaded a page whole; `None` before the first
+        /// and once that page is gone.
+        pub loaded: Cell<Option<u32>>,
+        /// Called when a page updated in place has other text or styles.
+        pub on_changed: OnceCell<Box<dyn Fn()>>,
     }
 
     #[glib::object_subclass]
@@ -170,35 +178,98 @@ impl ArticleRenderer {
         let weak = self.downgrade();
         view.connect_web_process_terminated(move |_, status| {
             if let Some(renderer) = weak.upgrade() {
+                renderer.imp().loaded.set(None);
                 f(&renderer, status);
             }
         });
     }
 
-    /// Render an article body through the NNW page-wrapper + theme
-    /// pipeline. Caller is responsible for picking the theme + building
-    /// the substitutions; this method just runs the macro engine and
-    /// loads the result. Mirrors the v1.1.0 free-function `render_themed`
-    /// signature exactly so the macro behaviour stays byte-for-byte the
-    /// same.
+    /// Draw an article through the NNW page-wrapper + theme pipeline.
+    /// Caller is responsible for picking the theme + building the
+    /// substitutions. The first article is loaded as a page; from then on
+    /// that page is updated in place ([`article_renderer::update_in_place`]).
     pub fn render_themed(
         &self,
         theme: article_renderer::Theme,
         substitutions: article_renderer::ArticleSubstitutions,
         base_uri: Option<&str>,
+        scroll: article_renderer::Scroll,
     ) {
-        let Some(view) = self.imp().web_view.get() else {
+        let imp = self.imp();
+        let Some(view) = imp.web_view.get() else {
             tracing::warn!("ArticleRenderer::render_themed before bootstrap");
             return;
         };
-        article_renderer::render_themed(view, theme, substitutions, base_uri);
+        let draw = imp.draws.get().wrapping_add(1);
+        imp.draws.set(draw);
+        // The link under the pointer belonged to the page as it was.
+        gtk::prelude::WidgetExt::set_visible(&imp.url_overlay.get(), false);
+
+        let html = article_renderer::themed_page(theme, substitutions, base_uri, draw);
+        let Some(loaded) = imp.loaded.get() else {
+            self.load_page(draw, &html, base_uri);
+            return;
+        };
+        let weak = self.downgrade();
+        let page = html.clone();
+        let page_base = base_uri.map(str::to_owned);
+        article_renderer::update_in_place(view, loaded, &html, base_uri, scroll, move |update| {
+            let Some(renderer) = weak.upgrade() else {
+                return;
+            };
+            // A later draw has its own update on the way.
+            if renderer.imp().draws.get() != draw {
+                return;
+            }
+            match update {
+                PageUpdate::Changed => {
+                    if let Some(on_changed) = renderer.imp().on_changed.get() {
+                        on_changed();
+                    }
+                }
+                PageUpdate::Same => {}
+                PageUpdate::NotLoaded => renderer.load_page(draw, &page, page_base.as_deref()),
+            }
+        });
+    }
+
+    /// Load `html`, the page of draw number `draw`, whole.
+    fn load_page(&self, draw: u32, html: &str, base_uri: Option<&str>) {
+        let imp = self.imp();
+        if let Some(view) = imp.web_view.get() {
+            imp.loaded.set(Some(draw));
+            view.load_html(html, base_uri);
+        }
+    }
+
+    /// Call `f` when the page was updated in place and its text or styles
+    /// changed; a page loaded whole reports through `load-changed`. Call
+    /// once.
+    pub fn connect_page_changed(&self, f: impl Fn() + 'static) {
+        if self.imp().on_changed.set(Box::new(f)).is_err() {
+            tracing::warn!("ArticleRenderer::connect_page_changed called twice");
+        }
+    }
+
+    /// Take the article off the page. The pane shows "No article selected"
+    /// over it, and the next article to open would fade in with this one
+    /// still on the page.
+    pub fn clear(&self) {
+        let imp = self.imp();
+        if let (Some(view), Some(_)) = (imp.web_view.get(), imp.loaded.get()) {
+            article_renderer::empty_page(view);
+        }
     }
 
     /// Load `about:blank` to free the active page state. The WebProcess
     /// itself stays attached so we don't pay the spawn cost on the next
     /// render. Used by `ArticlePaneView::idle_for_background` (Phase 17).
     pub fn idle(&self) {
-        if let Some(view) = self.imp().web_view.get() {
+        let imp = self.imp();
+        if let Some(view) = imp.web_view.get() {
+            // An update still on its way finds a newer draw and gives up.
+            imp.draws.set(imp.draws.get().wrapping_add(1));
+            imp.loaded.set(None);
             view.load_uri("about:blank");
         }
     }
@@ -224,5 +295,273 @@ impl ArticleRenderer {
     /// the raw view too.
     pub fn web_view(&self) -> Option<webkit6::WebView> {
         self.imp().web_view.get().cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::article_renderer::{
+        ArticleSubstitutions, Scroll, THEMES, Theme, sanitize_and_rewrite_image_srcs, theme_by_id,
+    };
+    use gtk::prelude::GtkWindowExt;
+    use std::time::Duration;
+
+    /// The tests' script world.
+    const WORLD: &str = "viaduct-test";
+    const ICON: &str = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+    const FIRST: &str = "https://example.com/first";
+    const SECOND: &str = "https://example.com/second";
+
+    /// A renderer in a window of its own, as the article pane has it.
+    fn renderer() -> (gtk::Window, ArticleRenderer) {
+        let renderer = ArticleRenderer::default();
+        let dir = std::env::temp_dir().join("viaduct-article-test");
+        renderer.bootstrap(Arc::new(ImageCache::new(
+            dir.join("favicons"),
+            dir.join("images"),
+            dir.join("thumbs"),
+        )));
+        // A script of its own keeps the world, and what it knows of the
+        // page's elements, from one call to the next.
+        let keep = webkit6::UserScript::for_world(
+            "",
+            webkit6::UserContentInjectedFrames::TopFrame,
+            webkit6::UserScriptInjectionTime::Start,
+            WORLD,
+            &[],
+            &[],
+        );
+        let view = renderer.web_view().expect("bootstrapped");
+        view.user_content_manager()
+            .expect("a web view has one")
+            .add_script(&keep);
+        let window = gtk::Window::builder()
+            .default_width(700)
+            .default_height(500)
+            .child(&renderer)
+            .build();
+        window.present();
+        (window, renderer)
+    }
+
+    fn article(title: &str, url: &str, body: &str) -> ArticleSubstitutions {
+        ArticleSubstitutions {
+            title: title.to_owned(),
+            body: sanitize_and_rewrite_image_srcs(&format!("{body}<p>End of {url}</p>")),
+            preferred_link: url.to_owned(),
+            feed_link_title: "The Feed".to_owned(),
+            byline: "An Author".to_owned(),
+            datetime_medium: "Dec 21, 2026 at 5:20 PM".to_owned(),
+            avatar_src: ICON.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn first() -> ArticleSubstitutions {
+        let text = "<p>Some <b>bold</b> text and <i>more</i> of it.</p>".repeat(40);
+        article(
+            "First",
+            FIRST,
+            &format!("{text}<p><a href='#note'>1</a></p>"),
+        )
+    }
+
+    fn second() -> ArticleSubstitutions {
+        article(
+            "Second <em>article</em>",
+            SECOND,
+            "<h2>Heading</h2><p>Other <b>text</b> with a <a href='#note'>note</a>, an \
+             <a href='https://example.com/first'>older article</a> and <code>code</code>.</p>\
+             <ul><li>One</li><li>Two</li></ul>",
+        )
+    }
+
+    async fn run(renderer: &ArticleRenderer, script: &str) -> String {
+        let view = renderer.web_view().expect("bootstrapped");
+        let value = view
+            .evaluate_javascript_future(script, Some(WORLD), None)
+            .await
+            .expect("script runs");
+        value.to_str().to_string()
+    }
+
+    /// Wait until the script `check` writes gives "true". It is written
+    /// anew for each try: a page may be loaded again meanwhile.
+    async fn until(renderer: &ArticleRenderer, check: impl Fn() -> String) {
+        for _ in 0..500 {
+            if run(renderer, &check()).await == "true" {
+                return;
+            }
+            glib::timeout_future(Duration::from_millis(10)).await;
+        }
+        panic!("never came true: {}", check());
+    }
+
+    /// Draw `article` and wait until it is on screen, fonts and all.
+    async fn show(
+        renderer: &ArticleRenderer,
+        theme: Theme,
+        article: ArticleSubstitutions,
+        url: &str,
+        scroll: Scroll,
+    ) {
+        renderer.render_themed(theme, article, Some(url), scroll);
+        until(renderer, || {
+            let loaded = renderer.imp().loaded.get().expect("a page is loaded");
+            format!(
+                "String(document.querySelector('meta[name=viaduct-load]')?.content === '{loaded}'
+                    && document.body.textContent.includes('End of {url}')
+                    && document.body.offsetHeight > 0
+                    && document.readyState === 'complete'
+                    && document.fonts.status === 'loaded'
+                    && [...document.images].every((image) => image.complete))"
+            )
+        })
+        .await;
+    }
+
+    /// Every element of the page with its place, its color and the
+    /// address it links to.
+    async fn layout(renderer: &ArticleRenderer) -> String {
+        run(
+            renderer,
+            "[document.title, ...[...document.querySelectorAll('body, body *')].map((e) => {
+                const { x, y, width, height } = e.getBoundingClientRect();
+                const { color, fontFamily } = getComputedStyle(e);
+                const link = e.childNodes.length ? (e.href ?? '') : '';
+                return [e.nodeName, x, y, width, height, color, fontFamily, link].join(' ');
+            })].join('\\n')",
+        )
+        .await
+    }
+
+    /// In every theme, an article drawn over another looks exactly as it
+    /// does on a page of its own, links included, without another load.
+    #[gtk::test]
+    fn an_article_drawn_in_place_matches_a_page_of_its_own() {
+        if gtk::Settings::default().is_none() {
+            return; // no display
+        }
+        glib::MainContext::default().block_on(async {
+            let (window, renderer) = renderer();
+            for theme in THEMES.iter().copied() {
+                renderer.imp().loaded.set(None);
+                show(&renderer, theme, second(), SECOND, Scroll::ToTop).await;
+                let whole = layout(&renderer).await;
+
+                renderer.imp().loaded.set(None);
+                show(&renderer, theme, first(), FIRST, Scroll::ToTop).await;
+                let loaded = renderer.imp().loaded.get();
+                show(&renderer, theme, second(), SECOND, Scroll::ToTop).await;
+                assert_eq!(renderer.imp().loaded.get(), loaded, "{}", theme.id);
+                let in_place = layout(&renderer).await;
+                for (whole, in_place) in whole.lines().zip(in_place.lines()) {
+                    assert_eq!(in_place, whole, "{}", theme.id);
+                }
+                assert_eq!(in_place.lines().count(), whole.lines().count());
+                assert!(in_place.contains("https://example.com/second#note"));
+            }
+            window.destroy();
+        });
+    }
+
+    /// What two articles share stays the very same element, and another
+    /// article starts at its top; the same one stays where it was.
+    #[gtk::test]
+    fn only_what_differs_is_drawn_again() {
+        if gtk::Settings::default().is_none() {
+            return;
+        }
+        glib::MainContext::default().block_on(async {
+            let (window, renderer) = renderer();
+            let theme = theme_by_id("default");
+            show(&renderer, theme, first(), FIRST, Scroll::ToTop).await;
+            run(
+                &renderer,
+                "document.getElementById('nnwImageIcon').kept = true;
+                 document.querySelector('.articleBody p').kept = true;
+                 scrollTo(0, 200); ''",
+            )
+            .await;
+            const KEPT: &str = "[document.getElementById('nnwImageIcon').kept ?? false, \
+                document.querySelector('.articleBody p').kept ?? false, scrollY].join(' ')";
+            assert_eq!(run(&renderer, KEPT).await, "true true 200");
+
+            // The feed's icon arrives: the text isn't touched.
+            let mut with_icon = first();
+            with_icon.avatar_src = "data:image/gif;base64,R0lGODlhAgABAAAAACw=".to_owned();
+            show(&renderer, theme, with_icon.clone(), FIRST, Scroll::Keep).await;
+            until(&renderer, || {
+                "String(document.getElementById('nnwImageIcon').src.includes('AgABAAAA'))"
+                    .to_owned()
+            })
+            .await;
+            assert_eq!(run(&renderer, KEPT).await, "false true 200");
+
+            // Another article of the feed: its icon isn't.
+            run(
+                &renderer,
+                "document.getElementById('nnwImageIcon').kept = true; ''",
+            )
+            .await;
+            let mut other = second();
+            other.avatar_src = with_icon.avatar_src;
+            show(&renderer, theme, other, SECOND, Scroll::ToTop).await;
+            assert_eq!(run(&renderer, KEPT).await, "true false 0");
+            window.destroy();
+        });
+    }
+
+    /// A cleared page holds no article to fade in again, and the next one
+    /// still needs no load.
+    #[gtk::test]
+    fn a_cleared_page_is_empty_until_the_next_article() {
+        if gtk::Settings::default().is_none() {
+            return;
+        }
+        glib::MainContext::default().block_on(async {
+            let (window, renderer) = renderer();
+            let theme = theme_by_id("default");
+            show(&renderer, theme, first(), FIRST, Scroll::ToTop).await;
+            let loaded = renderer.imp().loaded.get();
+            renderer.clear();
+            assert_eq!(run(&renderer, "document.body.innerHTML").await, "");
+            show(&renderer, theme, second(), SECOND, Scroll::ToTop).await;
+            assert_eq!(renderer.imp().loaded.get(), loaded);
+            window.destroy();
+        });
+    }
+
+    /// Articles picked faster than the first page loads: the last one is
+    /// what stays on screen.
+    #[gtk::test]
+    fn the_last_article_picked_wins() {
+        if gtk::Settings::default().is_none() {
+            return;
+        }
+        glib::MainContext::default().block_on(async {
+            let (window, renderer) = renderer();
+            let theme = theme_by_id("default");
+            for n in 0..6 {
+                let title = format!("Quick {n}");
+                renderer.render_themed(
+                    theme,
+                    article(&title, FIRST, "<p>Text</p>"),
+                    Some(FIRST),
+                    Scroll::ToTop,
+                );
+                if n % 2 == 1 {
+                    glib::timeout_future(Duration::from_millis(3)).await;
+                }
+            }
+            show(&renderer, theme, second(), SECOND, Scroll::ToTop).await;
+            glib::timeout_future(Duration::from_millis(300)).await;
+            assert_eq!(
+                run(&renderer, "document.querySelector('h1').textContent").await,
+                "Second article"
+            );
+            window.destroy();
+        });
     }
 }

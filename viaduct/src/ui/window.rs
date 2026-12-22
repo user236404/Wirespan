@@ -123,6 +123,9 @@ pub(crate) mod imp {
         /// the article that was already showing, so the selection handler
         /// neither re-renders it nor runs auto-mark-read again.
         pub restoring_selection: std::cell::Cell<bool>,
+        /// Each feed's icon as the article header last showed it, by feed
+        /// id, so the feed's next article opens with it.
+        pub article_avatars: std::cell::RefCell<std::collections::HashMap<String, String>>,
         /// Set when Next Unread moved the sidebar on to another feed: once
         /// that feed's timeline and statuses load, its first unread
         /// article is selected.
@@ -893,6 +896,13 @@ impl ViaductWindow {
                     feed_link_title,
                     feed_url,
                     feed_home_page_url,
+                    avatar_src: window
+                        .imp()
+                        .article_avatars
+                        .borrow()
+                        .get(&feed_id)
+                        .cloned()
+                        .unwrap_or_default(),
                     date_published: article.date_published,
                     video: detected,
                 },
@@ -924,7 +934,11 @@ impl ViaductWindow {
             let window_weak = window_weak_for_article.clone();
             let requested_id = article.article_id.clone();
             glib::spawn_future_local(async move {
-                let settings = account.fetch_feed_settings(feed_id).await.ok().flatten();
+                let settings = account
+                    .fetch_feed_settings(feed_id.clone())
+                    .await
+                    .ok()
+                    .flatten();
                 // Applied only if this article is still the one showing:
                 // pressing j during the lookup used to give the next
                 // article this feed's Reader View default and icon.
@@ -952,12 +966,14 @@ impl ViaductWindow {
                     let avatar = settings
                         .as_ref()
                         .and_then(|s| s.favicon_url.clone().or_else(|| s.icon_url.clone()))
-                        .map(|url| crate::ui::article_renderer::encode_image_url(&url));
+                        .map(|url| crate::ui::article_renderer::encode_image_url(&url))
+                        .unwrap_or_default();
                     window
                         .imp()
-                        .article_pane
-                        .get()
-                        .set_avatar_src(avatar.unwrap_or_default());
+                        .article_avatars
+                        .borrow_mut()
+                        .insert(feed_id, avatar.clone());
+                    window.imp().article_pane.get().set_avatar_src(avatar);
                 }
             });
         });

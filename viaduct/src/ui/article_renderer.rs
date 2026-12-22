@@ -50,7 +50,8 @@ use std::sync::Arc;
 use webkit6::prelude::*;
 
 /// Outer wrapper template — port of `.netnewswire/Mac/MainWindow/Detail/page.html`.
-/// Substitutions: `[[title]]`, `[[style]]`, `[[baseURL]]`, `[[body]]`.
+/// Substitutions: `[[title]]`, `[[style]]`, `[[baseURL]]`, `[[body]]`, and
+/// Viaduct's own `[[load]]`, which numbers the page for [`update_in_place`].
 const PAGE_HTML: &str = include_str!("../../../data/themes/page.html");
 
 /// CSS appended after every theme stylesheet so the WebKitWebView in the
@@ -121,18 +122,6 @@ pre, code {\n\
 }\n\
 ::-webkit-scrollbar-track {\n\
   background: transparent;\n\
-}\n\
-/* v2.0.0-pre6: 150 ms article-to-article fade-in. Matches the\n\
- * outer `article_stack` content/empty crossfade so within-content\n\
- * swaps no longer feel like an instant jump-cut. The animation\n\
- * runs on every `WebKitWebView::load_html` since each load is a\n\
- * fresh page render. */\n\
-@keyframes viaduct-fade-in {\n\
-  from { opacity: 0; }\n\
-  to   { opacity: 1; }\n\
-}\n\
-body {\n\
-  animation: viaduct-fade-in 150ms ease-out;\n\
 }\n\
 /* v2.3.0: user-controlled font scale + line height. The font\n\
  * scale ratio is multiplied against the body's base font-size so\n\
@@ -1825,7 +1814,7 @@ fn resolve_against_article(html: &str, base_uri: Option<&str>) -> String {
     }
 }
 
-/// Render an article with the NNW page-wrapper + theme. Two-pass macro
+/// The page for an article: the NNW page-wrapper + theme. Two-pass macro
 /// substitution (matches NNW): inner pass fills the article fields into
 /// the theme template; outer pass fills the result, the theme stylesheet,
 /// and the article's title and base URL into `page.html`. The body is
@@ -1837,12 +1826,12 @@ fn resolve_against_article(html: &str, base_uri: Option<&str>) -> String {
 /// `viaduct-img://` references and CSP can lock the pane down to our
 /// scheme alone. The instapaper pass must precede sanitize: ammonia
 /// strips the `class` attribute the scanner keys on.
-pub fn render_themed(
-    view: &webkit6::WebView,
+pub fn themed_page(
     theme: Theme,
     mut subs: ArticleSubstitutions,
     base_uri: Option<&str>,
-) {
+    load: u32,
+) -> String {
     subs.body = sanitize_and_rewrite_image_srcs(&resolve_against_article(
         &remove_instapaper_ignore_elements(&extract_body_fragment(&subs.body)),
         base_uri,
@@ -1938,9 +1927,101 @@ pub fn render_themed(
     outer_subs.insert("style", style);
     outer_subs.insert("baseURL", safe_article_url(base_uri.unwrap_or_default()));
     outer_subs.insert("body", inner_html);
-    let final_html = render_with_macros(PAGE_HTML, &outer_subs);
+    outer_subs.insert("load", load.to_string());
+    render_with_macros(PAGE_HTML, &outer_subs)
+}
 
-    view.load_html(&final_html, base_uri);
+/// Where the article is scrolled to once it is drawn again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    /// Its top: another article, or Reader View switched on or off.
+    ToTop,
+    /// Where it was: the same article with its feed's icon, another theme
+    /// or another text size.
+    Keep,
+}
+
+/// What [`update_in_place`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageUpdate {
+    /// The page's text or styles changed.
+    Changed,
+    /// Only the feed's icon or link addresses did, if anything.
+    Same,
+    /// Nothing: load the page whole.
+    NotLoaded,
+}
+
+/// The script that brings the page on screen up to date. It works out what
+/// differs itself, so it takes the whole page.
+const UPDATE_SCRIPT: &str = include_str!("article_update.js");
+
+/// Viaduct's own script world for [`UPDATE_SCRIPT`]. App scripts run with
+/// the page's JavaScript off, as the arrow keys' scrolling does
+/// (`nnw/motion.rs`).
+const UPDATE_WORLD: &str = "viaduct-article";
+
+/// Turn the page on screen into `html` (a [`themed_page`]) without loading
+/// it again, so whatever two articles share stays as it is: the feed's name
+/// and icon, the theme and its fonts.
+///
+/// NetNewsWire loads every article as a new page, which on a Mac swaps in
+/// one step because its fonts belong to the system. The stand-ins here
+/// come with the page (`nnw/article.rs`), and a new page is drawn once
+/// without its bold and italic text while WebKit gets them again.
+///
+/// `loaded` is the `[[load]]` number of the page last given to `load_html`;
+/// with another page on screen (that one is still loading) `done` gets
+/// [`PageUpdate::NotLoaded`].
+pub fn update_in_place(
+    view: &webkit6::WebView,
+    loaded: u32,
+    html: &str,
+    base_uri: Option<&str>,
+    scroll: Scroll,
+    done: impl FnOnce(PageUpdate) + 'static,
+) {
+    let update = serde_json::json!({
+        "load": loaded.to_string(),
+        "html": html,
+        "base": base_uri.unwrap_or("about:blank"),
+        "toTop": scroll == Scroll::ToTop,
+    });
+    view.evaluate_javascript(
+        &format!("({UPDATE_SCRIPT})({update})"),
+        Some(UPDATE_WORLD),
+        None,
+        None::<&gio::Cancellable>,
+        move |result| {
+            done(match result {
+                Ok(outcome) => match outcome.to_str().as_str() {
+                    "changed" => PageUpdate::Changed,
+                    "same" => PageUpdate::Same,
+                    _ => PageUpdate::NotLoaded,
+                },
+                Err(e) => {
+                    tracing::warn!(%e, "article update failed; loading the page whole");
+                    PageUpdate::NotLoaded
+                }
+            });
+        },
+    );
+}
+
+/// Remove the article from the page on screen, leaving the page itself for
+/// the next [`update_in_place`].
+pub fn empty_page(view: &webkit6::WebView) {
+    view.evaluate_javascript(
+        "document.body?.replaceChildren()",
+        Some(UPDATE_WORLD),
+        None,
+        None::<&gio::Cancellable>,
+        |result| {
+            if let Err(e) = result {
+                tracing::debug!(%e, "article page not emptied");
+            }
+        },
+    );
 }
 
 /// Render plain HTML without a theme — used for the loading / no-selection
