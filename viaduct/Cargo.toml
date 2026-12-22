@@ -22,7 +22,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 jiff.workspace = true
-readability.workspace = true
+dom_smoothie.workspace = true
 ksni = "0.3"
 # v2.6.12: replace glibc malloc with mimalloc for the binary. glibc
 # retains freed memory in per-thread arenas that don't return to the

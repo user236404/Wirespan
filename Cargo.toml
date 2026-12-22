@@ -33,10 +33,7 @@ url = "2.5"
 jiff = { version = "1", features = ["serde"] }
 md-5 = "0.10"
 lru = "0.19"
-# default-features off: the default `reqwest` feature (reqwest 0.11 with
-# blocking + native-tls/OpenSSL) only backs `extractor::scrape`, which we
-# don't use; `extractor::extract` works on the HTML we already fetched.
-readability = { version = "0.3.0", default-features = false }
+dom_smoothie = "0.20"
 oo7 = "0.6.0"
 ashpd = { version = "0.13", default-features = false, features = ["tokio", "background"] }
 gtk = { version = "0.11", package = "gtk4", features = ["v4_16"] }

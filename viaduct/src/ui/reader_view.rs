@@ -7,7 +7,7 @@
 //! Port of NNW's `ArticleExtractor` (`.netnewswire/Shared/Article Extractor/`),
 //! with one deliberate deviation: NNW calls a hosted Mercury endpoint
 //! (`extract.feedbin.com/parser`). We run the Mozilla Readability port
-//! locally via the `readability` crate so we don't depend on an external
+//! locally via the `dom_smoothie` crate so we don't depend on an external
 //! service. The state machine matches NNW:
 //! `Ready → Processing → (Complete | Failed | Cancelled)`.
 //!
@@ -24,7 +24,6 @@
 //! it a 20 MB tracker-blob page blows the 600 MB envelope. If we need to
 //! raise this cap, re-run `mem_check` first.
 
-use std::io::Cursor;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -74,16 +73,17 @@ pub async fn extract(
         return Err(ReaderError::TooLarge);
     }
 
-    // `readability::extractor::extract` is CPU-bound (html5ever parse +
-    // scoring tree walk). `spawn_blocking` keeps tokio worker threads free.
+    // Extraction is CPU-bound (html5ever parse + scoring tree walk).
+    // `spawn_blocking` keeps tokio worker threads free.
     let task = tokio::task::spawn_blocking(move || {
         let html = limit_nesting(&html);
-        let mut reader = Cursor::new(html.as_bytes());
-        readability::extractor::extract(&mut reader, &parsed_url)
+        dom_smoothie::Readability::new(html.as_ref(), Some(parsed_url.as_str()), None)?
+            .parse()
+            .map(|article| article.content.to_string())
     });
 
     match task.await {
-        Ok(Ok(product)) => Ok(product.content),
+        Ok(Ok(content)) => Ok(content),
         Ok(Err(e)) => Err(ReaderError::Extraction(e.to_string())),
         Err(e) => Err(ReaderError::Join(e.to_string())),
     }
@@ -141,6 +141,26 @@ async fn fetch_article_html(url: &str) -> Result<String, ReaderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A feed that carries whole articles sends the body alone: no
+    /// `<html>`, no title. Relative links resolve against the article.
+    #[tokio::test]
+    async fn a_feeds_own_full_text_is_extracted() {
+        let paragraph = "A sentence with some words, a comma and an end. ".repeat(8);
+        let html = format!(
+            "<p>{paragraph}</p><p><a href=\"/more\">More</a> {paragraph}</p>\
+             <p><img src=\"pic.png\"> {paragraph}</p>"
+        );
+        let content = extract("https://example.com/news/a", Some(&html))
+            .await
+            .expect("extracted");
+        assert_eq!(content.matches("A sentence with").count(), 24, "{content}");
+        assert!(content.contains("https://example.com/more"), "{content}");
+        assert!(
+            content.contains("https://example.com/news/pic.png"),
+            "{content}"
+        );
+    }
 
     /// A page nested deeper than any real one. It must come back as an
     /// answer: running out of stack would take the whole app down.
