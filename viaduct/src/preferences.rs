@@ -59,65 +59,67 @@ pub fn settings() -> Option<gio::Settings> {
     thread_local! {
         static CELL: OnceCell<Option<gio::Settings>> = const { OnceCell::new() };
     }
-    CELL.with(|cell| {
-        cell.get_or_init(|| {
-            // Preferred path: the schema is installed (system or
-            // GSETTINGS_SCHEMA_DIR, which GLib folds into the default
-            // source).
-            if let Some(source) = gio::SettingsSchemaSource::default()
-                && source.lookup(APP_ID, true).is_some()
-            {
-                return Some(gio::Settings::new(APP_ID));
-            }
-            // Dev fallback: resolve the schema explicitly from the source
-            // tree's data/ (build.rs's gschemas.compiled). GLib reads
-            // GSETTINGS_SCHEMA_DIR exactly once at default-source init, so
-            // a stale env value or an init-order surprise silently defeats
-            // it; this path is immune to both. (The October 2026 bug hunt:
-            // Preferences rendered as empty husks and refresh silently
-            // never ran because of exactly that failure, with zero log
-            // output.)
-            let manifest_dir = env!("CARGO_MANIFEST_DIR");
-            let schema_dir = std::path::Path::new(manifest_dir)
-                .parent()
-                .map(|p| p.join("data"))
-                .unwrap_or_else(|| std::path::Path::new(manifest_dir).join("data"));
-            if !schema_dir.join("gschemas.compiled").exists() {
-                tracing::warn!(
-                    ?schema_dir,
-                    "GSettings schema not installed and no dev gschemas.compiled; \
-                     preferences fall back to defaults"
-                );
-                return None;
-            }
-            let dev_source = match gio::SettingsSchemaSource::from_directory(
-                &schema_dir,
-                gio::SettingsSchemaSource::default().as_ref(),
-                true,
-            ) {
-                Ok(source) => source,
-                Err(err) => {
-                    tracing::warn!(?err, ?schema_dir, "dev schema dir failed to load");
-                    return None;
-                }
-            };
-            match dev_source.lookup(APP_ID, true) {
-                Some(schema) => {
-                    tracing::info!(?schema_dir, "GSettings schema resolved from the dev tree");
-                    Some(gio::Settings::new_full(
-                        &schema,
-                        None as Option<&gio::SettingsBackend>,
-                        None,
-                    ))
-                }
-                None => {
-                    tracing::warn!(?schema_dir, "dev schema dir lacks our schema id");
-                    None
-                }
-            }
-        })
-        .clone()
-    })
+    CELL.with(|cell| cell.get_or_init(open_settings).clone())
+}
+
+/// A `gio::Settings` of the caller's own. For writes that go out together
+/// (`delay` and `apply`): a delayed object stays delayed, so the shared
+/// one from [`settings`] can't be used for that.
+pub fn open_settings() -> Option<gio::Settings> {
+    // Preferred path: the schema is installed (system or
+    // GSETTINGS_SCHEMA_DIR, which GLib folds into the default
+    // source).
+    if let Some(source) = gio::SettingsSchemaSource::default()
+        && source.lookup(APP_ID, true).is_some()
+    {
+        return Some(gio::Settings::new(APP_ID));
+    }
+    // Dev fallback: resolve the schema explicitly from the source
+    // tree's data/ (build.rs's gschemas.compiled). GLib reads
+    // GSETTINGS_SCHEMA_DIR exactly once at default-source init, so
+    // a stale env value or an init-order surprise silently defeats
+    // it; this path is immune to both. (The October 2026 bug hunt:
+    // Preferences rendered as empty husks and refresh silently
+    // never ran because of exactly that failure, with zero log
+    // output.)
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    let schema_dir = std::path::Path::new(manifest_dir)
+        .parent()
+        .map(|p| p.join("data"))
+        .unwrap_or_else(|| std::path::Path::new(manifest_dir).join("data"));
+    if !schema_dir.join("gschemas.compiled").exists() {
+        tracing::warn!(
+            ?schema_dir,
+            "GSettings schema not installed and no dev gschemas.compiled; \
+             preferences fall back to defaults"
+        );
+        return None;
+    }
+    let dev_source = match gio::SettingsSchemaSource::from_directory(
+        &schema_dir,
+        gio::SettingsSchemaSource::default().as_ref(),
+        true,
+    ) {
+        Ok(source) => source,
+        Err(err) => {
+            tracing::warn!(?err, ?schema_dir, "dev schema dir failed to load");
+            return None;
+        }
+    };
+    match dev_source.lookup(APP_ID, true) {
+        Some(schema) => {
+            tracing::info!(?schema_dir, "GSettings schema resolved from the dev tree");
+            Some(gio::Settings::new_full(
+                &schema,
+                None as Option<&gio::SettingsBackend>,
+                None,
+            ))
+        }
+        None => {
+            tracing::warn!(?schema_dir, "dev schema dir lacks our schema id");
+            None
+        }
+    }
 }
 
 /// Drive the GTK chrome's dark/light from the resolved scheme. Phase 20c:

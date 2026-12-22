@@ -265,7 +265,13 @@ impl ViaductWindow {
             let Some(window) = weak_for_close.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            crate::nnw::restore::save(&window);
+            // Everything below can take a while (the disk, the teardown of
+            // the whole window), and the compositor hears that the window
+            // is gone only once the main loop runs again. So the window
+            // leaves the screen first.
+            let state = crate::nnw::restore::State::of(&window);
+            window.leave_screen();
+            state.save();
 
             // Phase 17 background mode: when the user has enabled
             // run-in-background, hide the window instead of quitting so
@@ -347,7 +353,14 @@ impl ViaductWindow {
         self.refresh_specific_feeds(feeds);
     }
 
-    /// Hide the window for the run-in-background mode (Phase 17). The
+    /// Take the window off the screen now, not when the main loop next
+    /// runs: hiding only queues the request, and flushing sends it.
+    fn leave_screen(&self) {
+        self.set_visible(false);
+        gtk::prelude::WidgetExt::display(self).flush();
+    }
+
+    /// Idle the hidden window for the run-in-background mode (Phase 17). The
     /// process keeps running so the periodic-refresh `glib::timeout`
     /// keeps firing; reopening via the dock icon routes through
     /// `Application::activate` which re-presents this same window.
@@ -371,8 +384,6 @@ impl ViaductWindow {
         // `connect_items_changed` flips the stack to the empty page
         // automatically, so no explicit stack call is needed.
         imp.timeline_view.get().clear();
-
-        self.set_visible(false);
 
         // v2.6.3 diagnostics: snapshot post-clear RSS and arm the
         // hidden-state ticker. Verifies v1.10.0's "≤ 100 MB hidden"
@@ -2525,7 +2536,9 @@ impl ViaductWindow {
     /// a backgrounded viaduct could only be killed. Same path as the tray's
     /// Quit: `Application::quit` skips the hide-on-close branch.
     pub(crate) fn act_quit(&self) {
-        crate::nnw::restore::save(self);
+        let state = crate::nnw::restore::State::of(self);
+        self.leave_screen();
+        state.save();
         crate::tray::stop_service();
         let imp = self.imp();
         imp.sidebar_view.get().unparent_popovers();

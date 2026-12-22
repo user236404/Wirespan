@@ -8,11 +8,13 @@
 //! sidebar row and article, and which folders are collapsed.
 //!
 //! Everything is saved when the window closes (or hides for background
-//! mode) and read back once, while the window is being built.
+//! mode) and read back once, while the window is being built. The state is
+//! read while the window is still up ([`State::of`]) and written once it is
+//! off the screen ([`State::save`]): writing waits for the disk.
 
-use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
+use gtk::{gio, glib};
 
 use crate::ui::sidebar::SidebarItem;
 use crate::ui::tree::TreeNode;
@@ -150,64 +152,107 @@ pub fn select_pending_article(window: &ViaductWindow) {
     }
 }
 
-/// Save everything this module restores.
-pub fn save(window: &ViaductWindow) {
-    let Some(settings) = crate::preferences::settings() else {
-        return;
-    };
-    let imp = window.imp();
+/// Everything this module restores, as it is right now.
+#[derive(Debug, PartialEq)]
+pub struct State {
+    maximized: bool,
+    /// `None` leaves the saved size alone (maximized, fullscreen, too small).
+    size: Option<(i32, i32)>,
+    /// `None` leaves the saved width alone (the pane is hidden or sliding).
+    sidebar_width: Option<i32>,
+    timeline_width: Option<i32>,
+    sidebar_item: String,
+    article_id: String,
+    collapsed_folders: Vec<String>,
+}
 
-    let maximized = window.is_maximized();
-    let _ = settings.set_boolean(keys::WINDOW_MAXIMIZED, maximized);
-    if !maximized && !window.is_fullscreen() {
-        let (width, height) = window.default_size();
-        if width >= MIN_WIDTH && height >= MIN_HEIGHT {
-            let _ = settings.set_int(keys::WINDOW_WIDTH, width);
-            let _ = settings.set_int(keys::WINDOW_HEIGHT, height);
+impl State {
+    pub fn of(window: &ViaductWindow) -> Self {
+        let imp = window.imp();
+        let maximized = window.is_maximized();
+        let size = Some(window.default_size()).filter(|(width, height)| {
+            !maximized && !window.is_fullscreen() && *width >= MIN_WIDTH && *height >= MIN_HEIGHT
+        });
+
+        // A hidden or sliding sidebar reports a width of zero or less; keep
+        // the last real one.
+        let sidebar = imp.sidebar_view.get();
+        let sidebar_width =
+            Some(imp.outer_split_view.position()).filter(|w| sidebar.is_visible() && *w > 0);
+        let timeline_width = Some(imp.inner_split_view.position()).filter(|w| *w > 0);
+
+        let sidebar_item = sidebar
+            .selection()
+            .selected_item()
+            .as_ref()
+            .and_then(row_item)
+            .and_then(|item| sidebar_item_key(&item))
+            .unwrap_or_default();
+        let article_id = imp
+            .timeline_view
+            .get()
+            .current_article_node()
+            .and_then(|node| node.article())
+            .map(|article| article.article_id)
+            .unwrap_or_default();
+
+        sidebar.remember_collapsed_folders();
+        let mut collapsed_folders: Vec<String> = sidebar
+            .imp()
+            .collapsed_folders
+            .borrow()
+            .iter()
+            .cloned()
+            .collect();
+        collapsed_folders.sort();
+
+        Self {
+            maximized,
+            size,
+            sidebar_width,
+            timeline_width,
+            sidebar_item,
+            article_id,
+            collapsed_folders,
         }
     }
 
-    // A hidden or sliding sidebar reports a width of zero or less; keep
-    // the last real one.
-    let sidebar = imp.sidebar_view.get();
-    let sidebar_width = imp.outer_split_view.position();
-    if sidebar.is_visible() && sidebar_width > 0 {
-        let _ = settings.set_int(keys::SIDEBAR_WIDTH, sidebar_width);
-    }
-    let timeline_width = imp.inner_split_view.position();
-    if timeline_width > 0 {
-        let _ = settings.set_int(keys::TIMELINE_WIDTH, timeline_width);
+    /// Write what changed, in one go. In a Flatpak every write rewrites
+    /// the settings file and waits until it is on the disk, so eight
+    /// separate ones made closing wait for the disk eight times.
+    pub fn save(&self) {
+        if let Some(settings) = crate::preferences::open_settings() {
+            self.write(&settings);
+        }
     }
 
-    let selection = sidebar.selection();
-    let selected_key = selection
-        .selected_item()
-        .as_ref()
-        .and_then(row_item)
-        .and_then(|item| sidebar_item_key(&item))
-        .unwrap_or_default();
-    let _ = settings.set_string(keys::SELECTED_SIDEBAR_ITEM, &selected_key);
-
-    let article_id = imp
-        .timeline_view
-        .get()
-        .current_article_node()
-        .and_then(|node| node.article())
-        .map(|article| article.article_id)
-        .unwrap_or_default();
-    let _ = settings.set_string(keys::SELECTED_ARTICLE_ID, &article_id);
-
-    sidebar.remember_collapsed_folders();
-    let mut collapsed: Vec<String> = sidebar
-        .imp()
-        .collapsed_folders
-        .borrow()
-        .iter()
-        .cloned()
-        .collect();
-    collapsed.sort();
-    let collapsed: Vec<&str> = collapsed.iter().map(String::as_str).collect();
-    let _ = settings.set_strv(keys::COLLAPSED_FOLDERS, collapsed.as_slice());
+    fn write(&self, settings: &gio::Settings) {
+        let mut values = vec![
+            (keys::WINDOW_MAXIMIZED, self.maximized.to_variant()),
+            (keys::SELECTED_SIDEBAR_ITEM, self.sidebar_item.to_variant()),
+            (keys::SELECTED_ARTICLE_ID, self.article_id.to_variant()),
+            (keys::COLLAPSED_FOLDERS, self.collapsed_folders.to_variant()),
+        ];
+        if let Some((width, height)) = self.size {
+            values.push((keys::WINDOW_WIDTH, width.to_variant()));
+            values.push((keys::WINDOW_HEIGHT, height.to_variant()));
+        }
+        if let Some(width) = self.sidebar_width {
+            values.push((keys::SIDEBAR_WIDTH, width.to_variant()));
+        }
+        if let Some(width) = self.timeline_width {
+            values.push((keys::TIMELINE_WIDTH, width.to_variant()));
+        }
+        settings.delay();
+        for (key, value) in values {
+            if settings.value(key) != value
+                && let Err(e) = settings.set_value(key, &value)
+            {
+                tracing::warn!(?e, key, "couldn't save the window's state");
+            }
+        }
+        settings.apply();
+    }
 }
 
 #[cfg(test)]
@@ -243,5 +288,60 @@ mod tests {
         );
         assert_eq!(sidebar_item_key(&SidebarItem::SmartFeedGroup), None);
         assert_eq!(sidebar_item_key(&SidebarItem::CustomSmartFeedsGroup), None);
+    }
+
+    /// Closing waits for the disk at most once, and not at all when the
+    /// window closes as it opened. (`#[gtk::test]`: a `gio::Settings`
+    /// belongs to the thread whose main loop runs.)
+    #[gtk::test]
+    fn the_state_is_written_in_one_go_and_only_when_it_changed() {
+        let dir = std::env::temp_dir().join(format!("viaduct-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("keyfile");
+        let schema = crate::preferences::open_settings()
+            .and_then(|settings| settings.settings_schema())
+            .expect("the schema is in data/");
+        let backend = gio::functions::keyfile_settings_backend_new(
+            file.to_str().unwrap(),
+            "/io/github/virinvictus/Viaduct/",
+            Some("Viaduct"),
+        );
+        let open = || gio::Settings::new_full(&schema, Some(&backend), None);
+        let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let shared = open();
+        let counted = writes.clone();
+        // One `change-event` for each write to the store, however many keys
+        // it holds.
+        shared.connect_local("change-event", false, move |_| {
+            counted.set(counted.get() + 1);
+            Some(false.to_value())
+        });
+
+        let mut state = State {
+            maximized: false,
+            size: Some((1111, 777)),
+            sidebar_width: Some(222),
+            timeline_width: None,
+            sidebar_item: "folder:News".into(),
+            article_id: "article".into(),
+            collapsed_folders: vec!["News".into(), "Tech".into()],
+        };
+        state.write(&open());
+        assert_eq!(writes.get(), 1);
+        assert_eq!(shared.int(keys::WINDOW_WIDTH), 1111);
+        assert_eq!(shared.int(keys::WINDOW_HEIGHT), 777);
+        assert_eq!(shared.int(keys::SIDEBAR_WIDTH), 222);
+        assert_eq!(shared.string(keys::SELECTED_SIDEBAR_ITEM), "folder:News");
+        assert_eq!(shared.string(keys::SELECTED_ARTICLE_ID), "article");
+        assert_eq!(shared.strv(keys::COLLAPSED_FOLDERS).len(), 2);
+
+        state.write(&open());
+        assert_eq!(writes.get(), 1);
+
+        state.article_id = "another".into();
+        state.write(&open());
+        assert_eq!(writes.get(), 2);
+        assert_eq!(shared.string(keys::SELECTED_ARTICLE_ID), "another");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
