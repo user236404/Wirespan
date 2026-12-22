@@ -14,7 +14,7 @@
 //! the per-cycle delta budget of the v2.6.16 instrumentation arc and
 //! well under what we already keep in the ImageCache LRU.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -92,7 +92,7 @@ impl ActivityKind {
 
 #[derive(Debug, Clone)]
 pub struct ActivityEvent {
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub feed_id: String,
     pub feed_url: String,
     pub feed_name: Option<String>,
@@ -134,7 +134,7 @@ impl ActivityLog {
     /// on `service`.
     pub fn push_sync(service: &str, detail: impl Into<String>) {
         Self::global().push(ActivityEvent {
-            at: Utc::now(),
+            at: Timestamp::now(),
             feed_id: String::new(),
             feed_url: String::new(),
             feed_name: Some(format!("{service} sync")),
@@ -216,7 +216,7 @@ mod tests {
 
     fn ev(feed: &str, kind: ActivityKind) -> ActivityEvent {
         ActivityEvent {
-            at: Utc::now(),
+            at: Timestamp::now(),
             feed_id: feed.to_string(),
             feed_url: format!("https://example.com/{feed}"),
             feed_name: None,

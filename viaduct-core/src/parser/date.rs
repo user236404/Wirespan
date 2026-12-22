@@ -2,15 +2,17 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc};
+use jiff::Timestamp;
+use jiff::civil::{Date, Time};
+use jiff::tz::Offset;
 
 /// Parse a date string. Returns None for empty input.
-pub fn parse_date(date_string: &str) -> Option<DateTime<Utc>> {
+pub fn parse_date(date_string: &str) -> Option<Timestamp> {
     parse_date_bytes(date_string.as_bytes())
 }
 
 /// Parse a date from a byte slice — the hot path for the feed parsers.
-pub fn parse_date_bytes(bytes: &[u8]) -> Option<DateTime<Utc>> {
+pub fn parse_date_bytes(bytes: &[u8]) -> Option<Timestamp> {
     let count = bytes.len();
     if !(6..=150).contains(&count) {
         return None;
@@ -64,7 +66,7 @@ fn looks_like_w3c_date(slice: &[u8]) -> bool {
 /// no date here (upstream `ec7ea1713`'s `maxDayDigits` guard).
 const MAX_DAY_DIGITS: usize = 2;
 
-fn parse_pub_date(slice: &[u8]) -> Option<DateTime<Utc>> {
+fn parse_pub_date(slice: &[u8]) -> Option<Timestamp> {
     let mut final_index = 0;
 
     // RFC 822 puts the day before the month (`Fri, 27 Nov 2026`), but
@@ -141,16 +143,7 @@ fn parse_pub_date(slice: &[u8]) -> Option<DateTime<Utc>> {
         }
     }
 
-    date_with_components(
-        year,
-        month as u32,
-        day as u32,
-        hour as u32,
-        minute as u32,
-        second as u32,
-        0,
-        time_zone_offset,
-    )
+    date_with_components(year, month, day, hour, minute, second, 0, time_zone_offset)
 }
 
 /// If the last word before the first digit is a month name and the day
@@ -262,7 +255,7 @@ fn parsed_meridiem(slice: &[u8], starting_index: usize) -> Option<(bool, usize)>
 
 // MARK: - W3C / ISO 8601
 
-fn parse_w3c_date(slice: &[u8]) -> Option<DateTime<Utc>> {
+fn parse_w3c_date(slice: &[u8]) -> Option<Timestamp> {
     let mut final_index = 0;
 
     let year = next_numeric_value(slice, 0, 4, &mut final_index).unwrap_or(1970);
@@ -290,12 +283,12 @@ fn parse_w3c_date(slice: &[u8]) -> Option<DateTime<Utc>> {
 
     date_with_components(
         year,
-        month as u32,
-        day as u32,
-        hour as u32,
-        minute as u32,
-        second as u32,
-        milliseconds as u32,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        milliseconds,
         time_zone_offset,
     )
 }
@@ -305,22 +298,32 @@ fn parse_w3c_date(slice: &[u8]) -> Option<DateTime<Utc>> {
 #[allow(clippy::too_many_arguments)]
 fn date_with_components(
     year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-    milliseconds: u32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+    milliseconds: i32,
     time_zone_offset: i32,
-) -> Option<DateTime<Utc>> {
-    // We're instructed to use chrono
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
-    let time = NaiveTime::from_hms_milli_opt(hour, minute, second, milliseconds)?;
-    let naive_dt = date.and_time(time);
-
-    let offset = FixedOffset::east_opt(time_zone_offset)?;
-    let dt_with_offset = offset.from_local_datetime(&naive_dt).single()?;
-    Some(dt_with_offset.with_timezone(&Utc))
+) -> Option<Timestamp> {
+    // The scanners read at most four digits, so only the ranges can be off.
+    let date = Date::new(
+        year.try_into().ok()?,
+        month.try_into().ok()?,
+        day.try_into().ok()?,
+    )
+    .ok()?;
+    let time = Time::new(
+        hour.try_into().ok()?,
+        minute.try_into().ok()?,
+        second.try_into().ok()?,
+        milliseconds * 1_000_000,
+    )
+    .ok()?;
+    Offset::from_seconds(time_zone_offset)
+        .ok()?
+        .to_timestamp(date.to_datetime(time))
+        .ok()
 }
 
 // MARK: - Numeric and alphabetic scanning
@@ -708,13 +711,13 @@ mod tests {
     #[test]
     fn test_parse_w3c() {
         let parsed = parse_date("2020-01-10T14:33:00Z").unwrap();
-        assert_eq!(parsed.to_rfc3339(), "2020-01-10T14:33:00+00:00");
+        assert_eq!(parsed.to_string(), "2020-01-10T14:33:00Z");
     }
 
     #[test]
     fn test_parse_pubdate() {
         let parsed = parse_date("Fri, 28 May 2010 21:03:38 GMT").unwrap();
-        assert_eq!(parsed.to_rfc3339(), "2010-05-28T21:03:38+00:00");
+        assert_eq!(parsed.to_string(), "2010-05-28T21:03:38Z");
     }
 
     /// Port of upstream's `pubDateMonthBeforeDay` tests (`46aa0e351`,
@@ -725,80 +728,78 @@ mod tests {
         assert_eq!(
             parse_date("Nov 25, 2026 00:00:00-0800")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-25T08:00:00+00:00"
+                .to_string(),
+            "2026-11-25T08:00:00Z"
         );
         // NBC New York: weekday, month first, 12-hour time, no zone.
         assert_eq!(
             parse_date("Fri, Nov 27 2026 02:07:36 PM")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-27T14:07:36+00:00"
+                .to_string(),
+            "2026-11-27T14:07:36Z"
         );
         // Aero-News Network: comma attached to the year, AM/PM attached.
         assert_eq!(
             parse_date("Wed, Oct 07,2026 08:06:32PM")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-10-07T20:06:32+00:00"
+                .to_string(),
+            "2026-10-07T20:06:32Z"
         );
         assert_eq!(
-            parse_date("Nov 25, 2026").unwrap().to_rfc3339(),
-            "2026-11-25T00:00:00+00:00"
+            parse_date("Nov 25, 2026").unwrap().to_string(),
+            "2026-11-25T00:00:00Z"
         );
         assert_eq!(
             parse_date("November 25, 2026 10:30 AM EST")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-25T15:30:00+00:00"
+                .to_string(),
+            "2026-11-25T15:30:00Z"
         );
         assert_eq!(
-            parse_date("Nov 25th, 2026").unwrap().to_rfc3339(),
-            "2026-11-25T00:00:00+00:00"
+            parse_date("Nov 25th, 2026").unwrap().to_string(),
+            "2026-11-25T00:00:00Z"
         );
         assert_eq!(
             parse_date("Friday, November 27, 2026 2:07 PM")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-27T14:07:00+00:00"
+                .to_string(),
+            "2026-11-27T14:07:00Z"
         );
         assert_eq!(
             parse_date("\n  Fri, Nov 27 2026 02:07:36 PM\n")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-27T14:07:36+00:00"
+                .to_string(),
+            "2026-11-27T14:07:36Z"
         );
     }
 
     #[test]
     fn pub_date_attached_offsets() {
-        let expected = "2026-11-25T08:00:00+00:00";
+        let expected = "2026-11-25T08:00:00Z";
         assert_eq!(
             parse_date("Nov 25, 2026 00:00:00-0800")
                 .unwrap()
-                .to_rfc3339(),
+                .to_string(),
             expected
         );
         assert_eq!(
             parse_date("Nov 25, 2026 00:00:00-08:00")
                 .unwrap()
-                .to_rfc3339(),
+                .to_string(),
             expected
         );
         assert_eq!(
-            parse_date("Nov 25, 2026 00:00-0800").unwrap().to_rfc3339(),
+            parse_date("Nov 25, 2026 00:00-0800").unwrap().to_string(),
             expected
         );
         assert_eq!(
             parse_date("Nov 25, 2026 12:00:00 AM-0800")
                 .unwrap()
-                .to_rfc3339(),
+                .to_string(),
             expected
         );
         assert_eq!(
-            parse_date("25 Nov 2026 10:00:00+0200")
-                .unwrap()
-                .to_rfc3339(),
+            parse_date("25 Nov 2026 10:00:00+0200").unwrap().to_string(),
             expected
         );
     }
@@ -811,36 +812,36 @@ mod tests {
         assert_eq!(
             parse_date("mar, 24 nov 2026 10:00:00 +0100")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-24T09:00:00+00:00"
+                .to_string(),
+            "2026-11-24T09:00:00Z"
         );
         assert_eq!(
             parse_date("Mar, 13 Jan 2026 10:00:00 GMT")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-01-13T10:00:00+00:00"
+                .to_string(),
+            "2026-01-13T10:00:00Z"
         );
         assert_eq!(
-            parse_date("mardi 24 novembre 2026").unwrap().to_rfc3339(),
-            "2026-11-24T00:00:00+00:00"
+            parse_date("mardi 24 novembre 2026").unwrap().to_string(),
+            "2026-11-24T00:00:00Z"
         );
         assert_eq!(
             parse_date("mar, 01 dic 2026 10:00:00 GMT")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-12-01T10:00:00+00:00"
+                .to_string(),
+            "2026-12-01T10:00:00Z"
         );
         assert_eq!(
             parse_date("mar, 03 f\u{e9}vr. 2026 10:00:00 GMT")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-02-03T10:00:00+00:00"
+                .to_string(),
+            "2026-02-03T10:00:00Z"
         );
         assert_eq!(
             parse_date("Fri, (March) 27 Nov 2026 10:00:00 GMT")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-27T10:00:00+00:00"
+                .to_string(),
+            "2026-11-27T10:00:00Z"
         );
     }
 
@@ -849,33 +850,33 @@ mod tests {
         assert_eq!(
             parse_date("27 Nov 2026 12:00:00 AM GMT")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-27T00:00:00+00:00"
+                .to_string(),
+            "2026-11-27T00:00:00Z"
         );
         assert_eq!(
             parse_date("27 Nov 2026 12:00:00 PM GMT")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-27T12:00:00+00:00"
+                .to_string(),
+            "2026-11-27T12:00:00Z"
         );
         assert_eq!(
-            parse_date("27 Nov 2026 12:30 am").unwrap().to_rfc3339(),
-            "2026-11-27T00:30:00+00:00"
+            parse_date("27 Nov 2026 12:30 am").unwrap().to_string(),
+            "2026-11-27T00:30:00Z"
         );
         assert_eq!(
-            parse_date("27 Nov 2026 11:59:59 PM").unwrap().to_rfc3339(),
-            "2026-11-27T23:59:59+00:00"
+            parse_date("27 Nov 2026 11:59:59 PM").unwrap().to_string(),
+            "2026-11-27T23:59:59Z"
         );
         assert_eq!(
             parse_date("27 Nov 2026 01:15:00 pm +0100")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-27T12:15:00+00:00"
+                .to_string(),
+            "2026-11-27T12:15:00Z"
         );
         // Already a 24-hour time: PM doesn't add another 12 hours.
         assert_eq!(
-            parse_date("27 Nov 2026 14:07:36 PM").unwrap().to_rfc3339(),
-            "2026-11-27T14:07:36+00:00"
+            parse_date("27 Nov 2026 14:07:36 PM").unwrap().to_string(),
+            "2026-11-27T14:07:36Z"
         );
     }
 
@@ -884,14 +885,12 @@ mod tests {
     #[test]
     fn time_zone_starting_with_am_is_not_meridiem() {
         assert_eq!(
-            parse_date("27 Nov 2026 10:00:00 AMT").unwrap().to_rfc3339(),
-            "2026-11-27T06:00:00+00:00"
+            parse_date("27 Nov 2026 10:00:00 AMT").unwrap().to_string(),
+            "2026-11-27T06:00:00Z"
         );
         assert_eq!(
-            parse_date("27 Nov 2026 10:00:00 AMST")
-                .unwrap()
-                .to_rfc3339(),
-            "2026-11-27T05:00:00+00:00"
+            parse_date("27 Nov 2026 10:00:00 AMST").unwrap().to_string(),
+            "2026-11-27T05:00:00Z"
         );
     }
 
@@ -912,8 +911,8 @@ mod tests {
         assert_eq!(parse_date("Fri, Nov 2026"), None);
         // A four-digit number before `:` is still the year.
         assert_eq!(
-            parse_date("28 May 2010:21:03:38 GMT").unwrap().to_rfc3339(),
-            "2010-05-28T21:03:38+00:00"
+            parse_date("28 May 2010:21:03:38 GMT").unwrap().to_string(),
+            "2010-05-28T21:03:38Z"
         );
         // No month or year at all: None, not epoch (#5469).
         assert_eq!(parse_date("the quick brown fox jumped over"), None);
@@ -926,26 +925,26 @@ mod tests {
         assert_eq!(
             parse_date("Mon, 01 Dec 2026 00:00:00 GMT-0800")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-12-01T08:00:00+00:00"
+                .to_string(),
+            "2026-12-01T08:00:00Z"
         );
         assert_eq!(
             parse_date("Mon, 01 Dec 2026 00:00:00 GMT+0530")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-30T18:30:00+00:00"
+                .to_string(),
+            "2026-11-30T18:30:00Z"
         );
         assert_eq!(
             parse_date("Mon, 01 Dec 2026 00:00:00 UTC+0200")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-11-30T22:00:00+00:00"
+                .to_string(),
+            "2026-11-30T22:00:00Z"
         );
         assert_eq!(
             parse_date("Mon, 01 Dec 2026 00:00:00 GMT")
                 .unwrap()
-                .to_rfc3339(),
-            "2026-12-01T00:00:00+00:00"
+                .to_string(),
+            "2026-12-01T00:00:00Z"
         );
     }
 }

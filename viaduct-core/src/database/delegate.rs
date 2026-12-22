@@ -31,7 +31,7 @@ fn zone1_usage_near_limit(usage: i64, limit: i64) -> bool {
 struct SyncRateLimiter {
     /// The service's name, for the Activity Log.
     service: &'static str,
-    resume_at: tokio::sync::RwLock<Option<chrono::DateTime<chrono::Utc>>>,
+    resume_at: tokio::sync::RwLock<Option<jiff::Timestamp>>,
 }
 
 impl SyncRateLimiter {
@@ -82,7 +82,7 @@ impl SyncRateLimiter {
         let mut guard = self.resume_at.write().await;
         match *guard {
             None => false,
-            Some(resume_at) if resume_at > chrono::Utc::now() => true,
+            Some(resume_at) if resume_at > jiff::Timestamp::now() => true,
             Some(_) => {
                 *guard = None;
                 false
@@ -91,8 +91,9 @@ impl SyncRateLimiter {
     }
 
     /// Arm (or extend) the pause. Returns the resume time for logging.
-    async fn note_rate_limited(&self, retry_after_secs: u64) -> chrono::DateTime<chrono::Utc> {
-        let resume_at = chrono::Utc::now() + chrono::Duration::seconds(retry_after_secs as i64);
+    async fn note_rate_limited(&self, retry_after_secs: u64) -> jiff::Timestamp {
+        let resume_at =
+            jiff::Timestamp::now() + jiff::SignedDuration::from_secs(retry_after_secs as i64);
         tracing::warn!(
             service = self.service,
             ?resume_at,
@@ -102,7 +103,9 @@ impl SyncRateLimiter {
             self.service,
             format!(
                 "Sync paused until {} (rate limited)",
-                resume_at.to_rfc2822()
+                resume_at
+                    .to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%b %-d, %H:%M")
             ),
         );
         *self.resume_at.write().await = Some(resume_at);
@@ -422,7 +425,7 @@ impl ReaderAPIAccountDelegate {
         let Some(limits) = self.caller.usage_limits().await else {
             return false;
         };
-        if limits.reset_at <= chrono::Utc::now() {
+        if limits.reset_at <= jiff::Timestamp::now() {
             return false;
         }
         if !zone1_usage_near_limit(limits.zone1_usage, limits.zone1_limit) {
@@ -660,7 +663,7 @@ impl ReaderAPIAccountDelegate {
             // back the ones still unread, and step 4 fetches the bodies.
             // Without it only unread and starred items ever arrived, so a
             // new profile had none of the account's read history.
-            let fetch_start = chrono::Utc::now().timestamp();
+            let fetch_start = jiff::Timestamp::now().as_second();
             let last_fetch_key = self.key(ReaderAPIMarker::LastArticleFetch);
             let since = account
                 .db_info_get(&last_fetch_key)
@@ -781,7 +784,7 @@ impl ReaderAPIAccountDelegate {
 
                         let date_published = entry
                             .published_timestamp
-                            .and_then(|ts| chrono::DateTime::from_timestamp(ts as i64, 0));
+                            .and_then(|ts| jiff::Timestamp::from_second(ts as i64).ok());
 
                         let external_url = entry
                             .alternates
@@ -1386,7 +1389,7 @@ impl MinifluxAccountDelegate {
         let endpoint = self.endpoint(account).await?;
         let credentials = self.credentials().await?;
 
-        let fetch_start = chrono::Utc::now().timestamp();
+        let fetch_start = jiff::Timestamp::now().as_second();
         let last_fetch = account
             .db_info_get(MINIFLUX_LAST_ARTICLE_FETCH_KEY)
             .await?
@@ -1953,7 +1956,8 @@ mod tests {
 
         // Force the pause into the past: an expired pause clears itself
         // and lets the next cycle through (NNW clears resumeDate too).
-        *limiter.resume_at.write().await = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
+        *limiter.resume_at.write().await =
+            Some(jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1));
         assert!(!limiter.should_skip().await);
         assert!(
             limiter.resume_at.read().await.is_none(),

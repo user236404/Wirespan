@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use md5::{Digest, Md5};
 use reqwest::{Client, StatusCode, header};
 use std::collections::HashMap;
@@ -53,15 +53,15 @@ pub const FEED_BODY_MAX_BYTES: usize = 10 * 1024 * 1024;
 /// minutes). Successful discovery also persists `favicon_url`, which
 /// ends the probes; this interval is what keeps *failing* probes (dead
 /// home pages, 404 favicons) from re-running on every refresh cycle.
-const FAVICON_DISCOVERY_RETRY_INTERVAL: Duration = Duration::minutes(30);
+const FAVICON_DISCOVERY_RETRY_INTERVAL: SignedDuration = SignedDuration::from_mins(30);
 
 /// Whether a feed is due for a discovery attempt: never attempted, or
 /// the interval since the last attempt has elapsed. (Upstream checks
 /// `iconImage == nil` first; our analogue is the caller's
 /// `favicon_url.is_none()` gate, kept at the call site.)
-fn favicon_discovery_due(last_attempt: Option<DateTime<Utc>>) -> bool {
+fn favicon_discovery_due(last_attempt: Option<Timestamp>) -> bool {
     last_attempt
-        .map(|at| Utc::now() - at >= FAVICON_DISCOVERY_RETRY_INTERVAL)
+        .map(|at| Timestamp::now() - at >= FAVICON_DISCOVERY_RETRY_INTERVAL)
         .unwrap_or(true)
 }
 
@@ -70,7 +70,7 @@ fn favicon_discovery_due(last_attempt: Option<DateTime<Utc>>) -> bool {
 /// cycle, so cycle-scoped cooldowns evaporated at cycle end and a host
 /// that had asked for a backoff was hit again on the very next cycle.
 /// NNW's `DownloadSession` is app-scoped; this matches it.
-type CooldownMap = Arc<Mutex<HashMap<String, DateTime<Utc>>>>;
+type CooldownMap = Arc<Mutex<HashMap<String, Timestamp>>>;
 
 fn shared_cooldowns() -> CooldownMap {
     static COOLDOWNS: std::sync::OnceLock<CooldownMap> = std::sync::OnceLock::new();
@@ -143,7 +143,7 @@ impl Fetcher {
         let host = parsed_url.host_str().unwrap_or("").to_string();
 
         if let Some(until) = self.cooldowns.lock().await.get(&host) {
-            let left = (*until - Utc::now()).num_seconds();
+            let left = (*until - Timestamp::now()).as_secs();
             if left > 0 {
                 return Err(NetworkError::RateLimited {
                     retry_after_secs: left as u64,
@@ -174,10 +174,10 @@ impl Fetcher {
         let headers = response.headers();
         if status == StatusCode::TOO_MANY_REQUESTS {
             let secs = crate::network::http::retry_after_secs(headers, DEFAULT_RETRY_AFTER_SECS);
-            self.cooldowns
-                .lock()
-                .await
-                .insert(host, Utc::now() + Duration::seconds(secs as i64));
+            self.cooldowns.lock().await.insert(
+                host,
+                Timestamp::now() + SignedDuration::from_secs(secs as i64),
+            );
         }
         let mut result = FetchResult {
             status: status.as_u16(),
@@ -292,7 +292,7 @@ impl AccountRefresher {
     }
 
     async fn refresh_feeds_inner(&self, feeds: Vec<(Feed, FeedSettings)>, force: bool) {
-        let special_case_cutoff_date = Utc::now() - Duration::hours(25);
+        let special_case_cutoff_date = Timestamp::now() - SignedDuration::from_hours(25);
         let total_input = feeds.len();
         let mut skipped = 0usize;
 
@@ -343,7 +343,7 @@ impl AccountRefresher {
                 skipped += 1;
                 if let Some(log) = self.activity_log.as_ref() {
                     log.push(crate::network::activity::ActivityEvent {
-                        at: Utc::now(),
+                        at: Timestamp::now(),
                         feed_id: feed.id.clone(),
                         feed_url: feed.url.clone(),
                         feed_name: Some(feed.display_name()),
@@ -417,7 +417,7 @@ impl AccountRefresher {
     fn skip_reason(
         feed: &Feed,
         settings: &FeedSettings,
-        special_case_cutoff_date: DateTime<Utc>,
+        special_case_cutoff_date: Timestamp,
         openrss_url_to_refresh: Option<&str>,
     ) -> Option<crate::network::activity::SkipReason> {
         use crate::network::activity::SkipReason;
@@ -443,7 +443,7 @@ impl AccountRefresher {
         }
 
         if let (Some(last_check), Some(max_age)) = (settings.last_check_date, settings.max_age) {
-            let elapsed = (Utc::now() - last_check).num_seconds();
+            let elapsed = (Timestamp::now() - last_check).as_secs();
             if elapsed < max_age {
                 return Some(SkipReason::CacheControl);
             }
@@ -477,7 +477,7 @@ impl AccountRefresher {
                     return Some(SkipReason::Throttled);
                 }
             } else {
-                let minutes_elapsed = (Utc::now() - last_check).num_minutes();
+                let minutes_elapsed = (Timestamp::now() - last_check).as_mins();
                 if minutes_elapsed < MINIMUM_TIME_BETWEEN_CHECKS_MINUTES {
                     return Some(SkipReason::Throttled);
                 }
@@ -499,7 +499,7 @@ impl AccountRefresher {
             .min_by_key(|(_, settings)| {
                 settings
                     .last_check_date
-                    .map(|dt| dt.timestamp())
+                    .map(|dt| dt.as_second())
                     .unwrap_or(i64::MIN)
             })
             .map(|(feed, _)| feed.url.clone())
@@ -528,14 +528,17 @@ impl AccountRefresher {
             .ok()
             .flatten()
             .and_then(|v| v.parse::<i64>().ok());
-        if !openrss_eligible(last_check, Utc::now().timestamp()) {
+        if !openrss_eligible(last_check, Timestamp::now().as_second()) {
             debug!("openrss.org still within its client-hour; skipping their feeds");
             return None;
         }
         let pick = Self::lru_url_for_domain(feeds, OPENRSS_DOMAIN);
         let _ = self
             .account
-            .db_info_set(OPENRSS_LAST_CHECK_KEY, &Utc::now().timestamp().to_string())
+            .db_info_set(
+                OPENRSS_LAST_CHECK_KEY,
+                &Timestamp::now().as_second().to_string(),
+            )
             .await;
         pick
     }
@@ -656,7 +659,8 @@ fn maybe_expire_conditional_get_info(
         return (settings.etag.clone(), settings.last_modified.clone());
     }
     if let Some(created) = settings.date_created
-        && (Utc::now() - created) > Duration::days(CONDITIONAL_GET_EXPIRY_DAYS)
+        && (Timestamp::now() - created)
+            > SignedDuration::from_hours(24 * CONDITIONAL_GET_EXPIRY_DAYS)
     {
         debug!(
             "Dropping conditional-GET info for {} — older than {} days",
@@ -686,12 +690,12 @@ async fn refresh_one_feed(
         maybe_expire_conditional_get_info(&feed, &settings)
     };
     let mut new_settings = settings.clone();
-    new_settings.last_check_date = Some(Utc::now());
+    new_settings.last_check_date = Some(Timestamp::now());
 
     let log_event = |kind: crate::network::activity::ActivityKind| {
         if let Some(log) = activity_log.as_ref() {
             log.push(crate::network::activity::ActivityEvent {
-                at: Utc::now(),
+                at: Timestamp::now(),
                 feed_id: feed.id.clone(),
                 feed_url: feed.url.clone(),
                 feed_name: Some(feed.display_name()),
@@ -773,7 +777,7 @@ async fn refresh_one_feed(
                     new_settings.last_modified = result.last_modified.clone();
                 }
                 if got_conditional {
-                    new_settings.date_created = Some(Utc::now());
+                    new_settings.date_created = Some(Timestamp::now());
                 }
                 debug!("Feed content hash unchanged: {}", feed.url);
                 let _ = account.record_feed_refresh(new_settings).await;
@@ -803,7 +807,7 @@ async fn refresh_one_feed(
                     // the retry interval (below): dead hosts used to
                     // re-probe on every cycle forever.
                     if favicon_discovery_due(new_settings.favicon_discovery_at) {
-                        new_settings.favicon_discovery_at = Some(Utc::now());
+                        new_settings.favicon_discovery_at = Some(Timestamp::now());
                         if new_settings.favicon_url.is_none()
                             && let Some(home) = new_settings.home_page_url.as_deref()
                             && let Some(found) =
@@ -830,7 +834,7 @@ async fn refresh_one_feed(
                                 new_settings.last_modified = result.last_modified.clone();
                             }
                             if got_conditional {
-                                new_settings.date_created = Some(Utc::now());
+                                new_settings.date_created = Some(Timestamp::now());
                             }
                             new_settings.content_hash = Some(hash);
                             debug!(
@@ -898,11 +902,11 @@ mod tests {
     fn favicon_discovery_honours_the_retry_interval() {
         assert!(favicon_discovery_due(None));
         assert!(!favicon_discovery_due(Some(
-            Utc::now() - Duration::minutes(29)
+            Timestamp::now() - SignedDuration::from_mins(29)
         )));
-        assert!(!favicon_discovery_due(Some(Utc::now())));
+        assert!(!favicon_discovery_due(Some(Timestamp::now())));
         assert!(favicon_discovery_due(Some(
-            Utc::now() - Duration::minutes(31)
+            Timestamp::now() - SignedDuration::from_mins(31)
         )));
     }
 
@@ -1003,7 +1007,7 @@ mod tests {
         }
     }
 
-    fn throttle_settings(last_check: Option<DateTime<Utc>>) -> FeedSettings {
+    fn throttle_settings(last_check: Option<Timestamp>) -> FeedSettings {
         FeedSettings {
             last_check_date: last_check,
             ..Default::default()
@@ -1016,7 +1020,7 @@ mod tests {
     fn reddit_feeds_skip_unconditionally() {
         let feed = throttle_feed("https://old.reddit.com/r/rust/.rss");
         let settings = throttle_settings(None);
-        let cutoff = Utc::now() - Duration::hours(1);
+        let cutoff = Timestamp::now() - SignedDuration::from_hours(1);
 
         // Never-checked Reddit feed: no pick to consult, skips.
         let reason = AccountRefresher::skip_reason(&feed, &settings, cutoff, None);
@@ -1024,7 +1028,7 @@ mod tests {
 
         // Even inside a cache-control freshness window the Reddit gate
         // runs first (upstream moved the check to the front).
-        let mut fresh = throttle_settings(Some(Utc::now()));
+        let mut fresh = throttle_settings(Some(Timestamp::now()));
         fresh.max_age = Some(3600);
         let reason = AccountRefresher::skip_reason(&feed, &fresh, cutoff, None);
         assert_eq!(reason, Some(SkipReason::RedditNoRss));
@@ -1060,7 +1064,7 @@ mod tests {
     fn openrss_feeds_skip_unless_this_session_pick() {
         let feed = throttle_feed("https://openrss.org/www.example.com");
         let settings = throttle_settings(None);
-        let cutoff = Utc::now() - Duration::hours(1);
+        let cutoff = Timestamp::now() - SignedDuration::from_hours(1);
 
         let reason = AccountRefresher::skip_reason(&feed, &settings, cutoff, None);
         assert_eq!(reason, Some(SkipReason::OpenRssThrottle));
@@ -1081,15 +1085,15 @@ mod tests {
         let feeds = vec![
             (
                 throttle_feed("https://old.reddit.com/r/a/.rss"),
-                throttle_settings(Some(Utc::now() - Duration::hours(3))),
+                throttle_settings(Some(Timestamp::now() - SignedDuration::from_hours(3))),
             ),
             (
                 throttle_feed("https://old.reddit.com/r/b/.rss"),
-                throttle_settings(Some(Utc::now() - Duration::hours(9))),
+                throttle_settings(Some(Timestamp::now() - SignedDuration::from_hours(9))),
             ),
             (
                 throttle_feed("https://example.com/feed.xml"),
-                throttle_settings(Some(Utc::now() - Duration::hours(100))),
+                throttle_settings(Some(Timestamp::now() - SignedDuration::from_hours(100))),
             ),
             (
                 throttle_feed("https://old.reddit.com/r/c/.rss"),

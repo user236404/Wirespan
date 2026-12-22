@@ -23,11 +23,11 @@ Viaduct is built with the following open-source libraries:
 - **thiserror**: A derive macro for the standard library's error trait. (MIT/Apache 2.0)
 - **tracing**: A framework for application-level tracing. (MIT License)
 - **url**: URL library for Rust. (MIT/Apache 2.0)
-- **chrono**: Date and time library for Rust. (MIT/Apache 2.0)
+- **jiff**: Date and time library for Rust. (MIT/Unlicense)
 - **md-5**: MD5 hash function. (MIT/Apache 2.0)
 - **lru**: A LRU cache implementation. (MIT License)
-- **readability**: A port of Mozilla's readability to Rust. (MIT License)
-- **vir-gtk**: VirInvictus's own shared widget kit (portal dark/light, base stylesheet, rows and alert dialogs). MIT, consumed as a lock-pinned git dependency.
+- **dom_smoothie**: A port of Mozilla's Readability.js to Rust. (MIT License)
+- **vir-gtk**: VirInvictus's own shared widget kit (base stylesheet, rows and alert dialogs). MIT, consumed as a lock-pinned git dependency.
 - **oo7**: Freedesktop Secret Service credential storage (the Inoreader account credentials). (MIT License)
 - **ashpd**: xdg-desktop-portal client (Background portal for run-in-background). (MIT License)
 - **ksni**: StatusNotifierItem system tray. (MIT License)

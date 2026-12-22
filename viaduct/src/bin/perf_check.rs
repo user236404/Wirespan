@@ -23,7 +23,7 @@
 //!
 //! Run in release mode; debug timings are meaningless.
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -79,9 +79,9 @@ fn articles_per_feed() -> usize {
 
 /// The library's "now", fixed at build time and saved beside it, so a
 /// refresh days later still delivers byte-identical articles.
-static BASE: OnceLock<DateTime<Utc>> = OnceLock::new();
+static BASE: OnceLock<Timestamp> = OnceLock::new();
 
-fn base() -> DateTime<Utc> {
+fn base() -> Timestamp {
     *BASE.get().expect("base time set")
 }
 
@@ -190,7 +190,7 @@ fn synth_item(f: usize, i: usize, per_feed: usize, generation: usize) -> ParsedI
         external_url: None,
         summary: None,
         image_url: None,
-        date_published: Some(base() - chrono::Duration::minutes(age_minutes)),
+        date_published: Some(base() - jiff::SignedDuration::from_mins(age_minutes)),
         date_modified: None,
         authors: vec![Author {
             name: Some(format!("Author {}", f % 40)),
@@ -219,9 +219,9 @@ async fn build(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::remove_dir_all(dir)?;
     }
     std::fs::create_dir_all(dir)?;
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     std::fs::write(base_file(dir), now.to_string())?;
-    let _ = BASE.set(Utc.timestamp_opt(now, 0).single().expect("valid time"));
+    let _ = BASE.set(Timestamp::from_second(now).expect("valid time"));
     redirect_xdg(dir);
     write_opml(&dir.join("data"), feeds)?;
     let (h, _) = open_account().await?;
@@ -242,7 +242,7 @@ async fn build(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 read: i >= unread_per_feed,
                 starred: (f * per_feed + i) % STAR_EVERY == 0,
-                date_arrived: base() - chrono::Duration::minutes(age_minutes(f, i, per_feed)),
+                date_arrived: base() - jiff::SignedDuration::from_mins(age_minutes(f, i, per_feed)),
             });
         }
     }
@@ -361,7 +361,7 @@ async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
     let saved = std::fs::read_to_string(base_file(dir))?;
     let saved: i64 = saved.trim().parse()?;
-    let _ = BASE.set(Utc.timestamp_opt(saved, 0).single().expect("valid time"));
+    let _ = BASE.set(Timestamp::from_second(saved).expect("valid time"));
     let work = std::env::temp_dir().join(format!("viaduct-perf-run-{}", std::process::id()));
     if work.exists() {
         std::fs::remove_dir_all(&work)?;

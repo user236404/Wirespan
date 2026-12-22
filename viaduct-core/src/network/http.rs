@@ -13,7 +13,8 @@
 //!   flags the result as `UnknownFormat` (see passionweiss.com,
 //!   the-decoder.com, and many YouTube channel feeds — those all fail
 //!   without compression even though NewsFlash works against them).
-//! - **`rustls-tls`** for TLS — no system OpenSSL dependency.
+//! - **`rustls`** for TLS, so no system OpenSSL dependency. It trusts the
+//!   certificates the system trusts, including ones the user has added.
 //! - **Descriptive `User-Agent`** following NNW / NewsFlash convention:
 //!   product name + version + contact URL. Some hosts (e.g. the-decoder)
 //!   403 short / unrecognized UAs.
@@ -25,6 +26,7 @@
 //! `ACCEPT_HTML`.
 
 use reqwest::Client;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const VIADUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -151,15 +153,33 @@ pub fn sensitive_header(value: &str) -> Option<reqwest::header::HeaderValue> {
 /// per-subsystem tweaks before `.build()`. Returns the same baseline
 /// (UA + rustls + gzip + brotli).
 pub fn client_builder() -> reqwest::ClientBuilder {
-    Client::builder()
+    let builder = Client::builder()
         .user_agent(user_agent())
-        .use_rustls_tls()
         .gzip(true)
         .brotli(true)
         .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
-        .connect_timeout(CONNECT_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT);
+    if system_certificates_load() {
+        builder
+    } else {
+        builder.tls_certs_only([])
+    }
+}
+
+/// With no certificate to trust, as when `SSL_CERT_FILE` names a file that
+/// isn't there, `build` fails and the app couldn't open. Trusting none
+/// instead opens it: what is saved can be read, and https requests fail.
+fn system_certificates_load() -> bool {
+    static LOADED: OnceLock<bool> = OnceLock::new();
+    *LOADED.get_or_init(|| match Client::builder().build() {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!(?error, "no certificates to trust, so https won't work");
+            false
+        }
+    })
 }
 
 /// Longest pause a server's `Retry-After` can earn it. The header can hold

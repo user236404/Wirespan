@@ -30,6 +30,13 @@ async fn open(delegate: Arc<dyn AccountDelegate>) -> Arc<Account> {
     Arc::new(Account::open(delegate).await.expect("account"))
 }
 
+/// The next account moves or deletes these files, so wait until this one
+/// has let go of them, as the end of the app does between two starts.
+async fn close(account: Arc<Account>) {
+    let account = Arc::into_inner(account).expect("the last reference");
+    account.close().await.expect("close");
+}
+
 fn item(id: &str) -> ParsedItem {
     ParsedItem {
         id: id.to_string(),
@@ -40,7 +47,7 @@ fn item(id: &str) -> ParsedItem {
         external_url: None,
         summary: None,
         image_url: None,
-        date_published: Some(chrono::Utc::now()),
+        date_published: Some(jiff::Timestamp::now()),
         date_modified: None,
         authors: Vec::new(),
         attachments: Vec::new(),
@@ -105,7 +112,7 @@ async fn signing_in_to_a_sync_account_keeps_local_articles() {
         .set_articles_starred(vec![ids[0].clone()], true)
         .await
         .unwrap();
-    drop(local);
+    close(local).await;
 
     // A sync account with its own subscription, started twice: the
     // second start runs the clean-up against that subscription list.
@@ -115,8 +122,8 @@ async fn signing_in_to_a_sync_account_keeps_local_articles() {
         sync.fetch_unread_article_ids().await.unwrap().is_empty(),
         "the sync account sees the local account's unread articles"
     );
-    drop(sync);
-    drop(open(miniflux()).await);
+    close(sync).await;
+    close(open(miniflux()).await).await;
 
     let local = open(Arc::new(LocalAccountDelegate)).await;
     assert_eq!(
@@ -126,7 +133,7 @@ async fn signing_in_to_a_sync_account_keeps_local_articles() {
     );
     let starred = local.fetch_starred_article_ids().await.unwrap();
     assert!(starred.contains(&ids[0]), "the local star was lost");
-    drop(local);
+    close(local).await;
 
     // The sign-in window saves the server's address for the account that
     // takes over at the next start, not for the one that's running.
@@ -140,7 +147,7 @@ async fn signing_in_to_a_sync_account_keeps_local_articles() {
         .await
         .unwrap();
     assert_eq!(local.db_info_get("miniflux-endpoint").await.unwrap(), None);
-    drop(local);
+    close(local).await;
     let sync = open(miniflux()).await;
     assert_eq!(
         sync.db_info_get("miniflux-endpoint")
@@ -149,7 +156,7 @@ async fn signing_in_to_a_sync_account_keeps_local_articles() {
             .as_deref(),
         Some("https://m.example")
     );
-    drop(sync);
+    close(sync).await;
 
     a_sync_account_takes_over_the_shared_databases().await;
 }
@@ -169,7 +176,7 @@ async fn a_sync_account_takes_over_the_shared_databases() {
         .await
         .unwrap();
     subscribe(&shared, "other", "https://other.example/feed").await;
-    drop(shared);
+    close(shared).await;
     let shared = open(Arc::new(LocalAccountDelegate)).await;
     assert!(article_ids(&shared, local_feed).await.is_empty());
     shared
@@ -182,7 +189,7 @@ async fn a_sync_account_takes_over_the_shared_databases() {
     ] {
         shared.db_info_set(key, value).await.unwrap();
     }
-    drop(shared);
+    close(shared).await;
 
     let sync = open(miniflux()).await;
     assert_eq!(article_ids(&sync, "7").await.len(), 2);
@@ -194,7 +201,7 @@ async fn a_sync_account_takes_over_the_shared_databases() {
         Some("https://m.example")
     );
     assert!(articles_db_path(AccountKind::Miniflux).unwrap().exists());
-    drop(sync);
+    close(sync).await;
     let local = open(Arc::new(LocalAccountDelegate)).await;
     assert!(local.fetch_unread_article_ids().await.unwrap().is_empty());
 }

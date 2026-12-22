@@ -332,7 +332,7 @@ impl MinifluxEntry {
     /// ("2026-07-07T05:13:22.668113Z"), which is exactly the permissive
     /// ISO 8601 family `parser::date` already handles (the ported
     /// `DateParser`).
-    pub fn parsed_date_published(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+    pub fn parsed_date_published(&self) -> Option<jiff::Timestamp> {
         crate::parser::date::parse_date(self.date_published.as_deref()?)
     }
 
@@ -1145,7 +1145,7 @@ mod tests {
         // precision (the 668113 microseconds truncate to 668000);
         // sub-millisecond precision is below the second-precision DB
         // storage, so nothing downstream cares.
-        assert_eq!(published.timestamp_subsec_millis(), 668);
+        assert_eq!(published.subsec_millisecond(), 668);
         assert_eq!(entry.image_url(), Some("https://e.example/a.png"));
 
         // A missing optional field decodes as absent, not an error.

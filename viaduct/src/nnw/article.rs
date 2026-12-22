@@ -170,6 +170,21 @@ pub fn guard_generic_fonts(view: &webkit6::WebView) {
     }
 }
 
+/// WebKit sizes the whole page by GTK's `gtk-xft-dpi`, and draws nothing
+/// when that isn't above zero. GTK has no value for it where the desktop
+/// doesn't say how large text is: 0 on Wayland when the settings portal
+/// leaves it out, as KDE's does without GTK's portal beside it. There this
+/// sets the size GTK falls back to itself, 96 dots per inch. Call it before
+/// a web view exists: WebKit scales from the old size to a new one, and
+/// from nothing it never recovers.
+pub fn guard_text_size() {
+    if let Some(settings) = gtk::Settings::default()
+        && settings.gtk_xft_dpi() <= 0
+    {
+        settings.set_gtk_xft_dpi(96 * 1024);
+    }
+}
+
 /// The class NetNewsWire puts on the article body for its default text
 /// size, which every theme sizes for itself.
 pub const TEXT_SIZE_CLASS: &str = "mediumText";

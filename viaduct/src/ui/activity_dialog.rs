@@ -15,7 +15,8 @@
 
 use gtk::prelude::*;
 
-use chrono::{DateTime, Local, Utc};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use std::sync::Arc;
 
 use crate::network::activity::{ActivityEvent, ActivityKind, ActivityLog, SkipReason};
@@ -211,31 +212,33 @@ fn trim(s: &str) -> String {
     }
 }
 
-fn format_when(at: DateTime<Utc>) -> String {
-    let now = Utc::now();
-    let delta = now.signed_duration_since(at);
-    if delta.num_seconds() < 60 {
+fn format_when(at: Timestamp) -> String {
+    let now = Timestamp::now();
+    let delta = now.duration_since(at);
+    if delta.as_secs() < 60 {
         return "Just now".to_string();
     }
-    if delta.num_minutes() < 60 {
-        let m = delta.num_minutes();
+    if delta.as_mins() < 60 {
+        let m = delta.as_mins();
         return format!("{m} min ago");
     }
-    if delta.num_hours() < 24 {
-        let h = delta.num_hours();
+    if delta.as_hours() < 24 {
+        let h = delta.as_hours();
         return format!("{h}h ago");
     }
-    at.with_timezone(&Local).format("%b %-d, %H:%M").to_string()
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%b %-d, %H:%M")
+        .to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
     fn ev(kind: ActivityKind) -> ActivityEvent {
         ActivityEvent {
-            at: Utc::now(),
+            at: Timestamp::now(),
             feed_id: "f1".to_string(),
             feed_url: "https://example.com/feed".to_string(),
             feed_name: Some("Example".to_string()),
@@ -311,12 +314,12 @@ mod tests {
 
     #[test]
     fn relative_time_just_now() {
-        assert_eq!(format_when(Utc::now()), "Just now");
+        assert_eq!(format_when(Timestamp::now()), "Just now");
     }
 
     #[test]
     fn relative_time_hours() {
-        let t = Utc::now() - Duration::hours(3);
+        let t = Timestamp::now() - SignedDuration::from_hours(3);
         assert_eq!(format_when(t), "3h ago");
     }
 

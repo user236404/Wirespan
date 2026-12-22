@@ -122,31 +122,6 @@ pub fn open_settings() -> Option<gio::Settings> {
     }
 }
 
-/// Drive the GTK chrome's dark/light from the resolved scheme. Phase 20c:
-/// with libadwaita gone there is no `AdwStyleManager`; `theme::is_dark()`
-/// (portal preference folded with the `color-scheme` GSetting, from 20b) is
-/// the source, and `gtk::Settings::gtk-application-prefer-dark-theme` is how
-/// plain GTK is told to render dark. `theme::init` already subscribes to
-/// both the portal and the GSetting, so this only re-applies on a resolved
-/// flip. Idempotent + safe with no display (headless dev).
-pub fn apply_color_scheme(_settings: &gio::Settings) {
-    apply_prefer_dark();
-    crate::theme::connect_dark_changed(&global_theme_owner(), |_| apply_prefer_dark());
-}
-
-fn apply_prefer_dark() {
-    if let Some(gtk_settings) = gtk::Settings::default() {
-        gtk_settings.set_gtk_application_prefer_dark_theme(crate::theme::is_dark());
-    }
-}
-
-/// A process-lifetime owner for the `theme::connect_dark_changed` listener,
-/// so it lives as long as the app rather than being pruned early. The GTK
-/// `Settings` singleton fits: it outlives every window.
-fn global_theme_owner() -> gtk::Settings {
-    gtk::Settings::default().expect("GtkSettings requires a display")
-}
-
 /// Apply typography overrides to the GTK application chrome via a
 /// global CSS provider. Three GSettings keys are honored:
 ///

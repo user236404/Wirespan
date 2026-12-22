@@ -34,6 +34,7 @@ use crate::ui::article_video;
 
 mod imp {
     use super::*;
+    use gtk::prelude::WidgetExt;
 
     #[derive(Default, gtk::CompositeTemplate)]
     #[template(file = "article_renderer_widget.ui")]
@@ -82,10 +83,14 @@ mod imp {
     }
 
     impl ObjectImpl for ArticleRenderer {
-        // `adw::Bin` unparented its child for us; plain `gtk::Widget` does
-        // not, and GTK warns about surviving children at finalize.
+        // `dispose_template` lets go of the children that have a name here,
+        // which the outermost one may not. Left behind, it would still
+        // point to this widget once it is freed.
         fn dispose(&self) {
             self.dispose_template();
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
         }
     }
     impl WidgetImpl for ArticleRenderer {}
@@ -139,6 +144,7 @@ impl ArticleRenderer {
         let policies = webkit6::WebsitePolicies::builder()
             .autoplay(webkit6::AutoplayPolicy::Allow)
             .build();
+        crate::nnw::article::guard_text_size();
         let web_view = webkit6::WebView::builder()
             .web_context(&context)
             .network_session(&network_session)
@@ -590,6 +596,31 @@ mod tests {
             assert_eq!(run(&renderer, KEPT).await, "true false 0");
             window.destroy();
         });
+    }
+
+    /// On a desktop that doesn't tell GTK how large text is.
+    #[gtk::test]
+    fn a_page_has_its_size_when_the_text_size_is_unknown() {
+        let Some(settings) = gtk::Settings::default() else {
+            return;
+        };
+        glib::MainContext::default().block_on(async {
+            for unknown in [0, -1] {
+                settings.set_gtk_xft_dpi(unknown);
+                let (window, renderer) = renderer();
+                show(
+                    &renderer,
+                    theme_by_id("default"),
+                    first(),
+                    FIRST,
+                    Scroll::ToTop,
+                )
+                .await;
+                assert_eq!(run(&renderer, "String(innerWidth)").await, "700");
+                window.destroy();
+            }
+        });
+        settings.reset_property("gtk-xft-dpi");
     }
 
     /// A cleared page holds no article to fade in again, and the next one

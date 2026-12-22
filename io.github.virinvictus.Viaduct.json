@@ -1,7 +1,7 @@
 {
     "app-id": "io.github.virinvictus.Viaduct",
     "runtime": "org.gnome.Platform",
-    "runtime-version": "50",
+    "runtime-version": "51",
     "sdk": "org.gnome.Sdk",
     "sdk-extensions": [
         "org.freedesktop.Sdk.Extension.rust-stable"
@@ -15,7 +15,9 @@
         "--share=network",
         "--filesystem=xdg-run/dconf",
         "--talk-name=org.freedesktop.secrets",
-        "--talk-name=org.freedesktop.portal.Background"
+        "--talk-name=org.freedesktop.portal.Background",
+        "--unset-env=SSL_CERT_FILE",
+        "--unset-env=SSL_CERT_DIR"
     ],
     "build-options": {
         "append-path": "/usr/lib/sdk/rust-stable/bin",

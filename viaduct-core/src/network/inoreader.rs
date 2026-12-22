@@ -415,7 +415,7 @@ pub struct ReaderAPIUsageLimits {
     pub zone1_limit: i64,
     /// When the daily limits reset: now + `X-Reader-Limits-Reset-After`
     /// (defaulting to 24 h when the header is absent, like upstream).
-    pub reset_at: chrono::DateTime<chrono::Utc>,
+    pub reset_at: jiff::Timestamp,
 }
 
 /// Etag / Last-Modified pair sent as the account-level conditional GET on
@@ -475,7 +475,7 @@ fn header_i64(
 /// and a positive limit are present (upstream guards `limit > 0` too).
 fn parse_usage_limits(
     headers: &reqwest::header::HeaderMap,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) -> Option<ReaderAPIUsageLimits> {
     let zone1_usage = header_i64(headers, usage_limit_header::ZONE1_USAGE)?;
     let zone1_limit = header_i64(headers, usage_limit_header::ZONE1_LIMIT)?;
@@ -488,7 +488,7 @@ fn parse_usage_limits(
     Some(ReaderAPIUsageLimits {
         zone1_usage,
         zone1_limit,
-        reset_at: now + chrono::Duration::seconds(reset_after),
+        reset_at: now + jiff::SignedDuration::from_secs(reset_after),
     })
 }
 
@@ -596,7 +596,7 @@ impl ReaderAPICaller {
     /// Record the usage-limit headers of a response, if present. Mirrors
     /// NNW `noteUsageLimits(from:)`.
     fn note_usage_limits(&self, headers: &reqwest::header::HeaderMap) {
-        if let Some(limits) = parse_usage_limits(headers, chrono::Utc::now())
+        if let Some(limits) = parse_usage_limits(headers, jiff::Timestamp::now())
             && let Ok(mut slot) = self.usage_limits.try_write()
         {
             *slot = Some(limits);
@@ -1430,7 +1430,7 @@ mod tests {
     /// limits are daily, so a day is the longest it can mean.
     #[test]
     fn usage_limits_reset_within_a_day() {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let limits = parse_usage_limits(
             &headers_from(&[
                 ("X-Reader-Zone1-Usage", "1"),
@@ -1440,14 +1440,14 @@ mod tests {
             now,
         )
         .expect("limits");
-        assert_eq!(limits.reset_at, now + chrono::Duration::days(1));
+        assert_eq!(limits.reset_at, now + jiff::SignedDuration::from_hours(24));
     }
 
     /// NNW `2cd0e1781`: the Zone 1 triple parses into the usage struct,
     /// with upstream's 24-hour default when the reset header is absent.
     #[test]
     fn usage_limits_parse_from_inoreader_headers() {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let full = parse_usage_limits(
             &headers_from(&[
                 (usage_limit_header::ZONE1_USAGE, "950"),
@@ -1460,7 +1460,7 @@ mod tests {
         assert_eq!(full.zone1_usage, 950);
         assert_eq!(full.zone1_limit, 1000);
         assert_eq!(
-            (full.reset_at - now).num_minutes(),
+            (full.reset_at - now).as_mins(),
             60,
             "reset-after header wins over the default"
         );
@@ -1474,7 +1474,7 @@ mod tests {
         )
         .expect("parses");
         assert!(
-            (defaulted.reset_at - now).num_seconds() - DEFAULT_USAGE_LIMITS_RESET_AFTER_SECS <= 1,
+            (defaulted.reset_at - now).as_secs() - DEFAULT_USAGE_LIMITS_RESET_AFTER_SECS <= 1,
             "absent reset header falls back to 24 h"
         );
     }
@@ -1484,7 +1484,7 @@ mod tests {
     /// bogus limit.
     #[test]
     fn usage_limits_require_both_headers_and_positive_limit() {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         assert!(parse_usage_limits(&headers_from(&[]), now).is_none());
         assert!(
             parse_usage_limits(

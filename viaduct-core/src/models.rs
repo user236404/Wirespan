@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -20,9 +20,9 @@ pub struct FeedSettings {
     pub content_hash: Option<String>,
     pub last_modified: Option<String>,
     pub etag: Option<String>,
-    pub date_created: Option<DateTime<Utc>>,
+    pub date_created: Option<Timestamp>,
     pub max_age: Option<i64>,
-    pub last_check_date: Option<DateTime<Utc>>,
+    pub last_check_date: Option<Timestamp>,
     pub reader_view_always_enabled: bool,
     /// v2.4.0: per-feed opt-in for desktop notifications. When `true`,
     /// new articles fetched from this feed during a refresh cycle
@@ -42,7 +42,7 @@ pub struct FeedSettings {
     /// host retries no faster than the interval instead of on every
     /// refresh cycle; a success also sets `favicon_url`, ending the
     /// probes entirely.
-    pub favicon_discovery_at: Option<DateTime<Utc>>,
+    pub favicon_discovery_at: Option<Timestamp>,
 }
 
 impl FeedSettings {
@@ -130,8 +130,8 @@ pub struct Article {
     pub external_url: Option<String>,
     pub summary: Option<String>,
     pub image_url: Option<String>,
-    pub date_published: Option<DateTime<Utc>>,
-    pub date_modified: Option<DateTime<Utc>>,
+    pub date_published: Option<Timestamp>,
+    pub date_modified: Option<Timestamp>,
     pub authors: Vec<Author>,
     pub attachments: Vec<Attachment>,
 }
@@ -149,7 +149,7 @@ pub struct ArticleStatus {
     pub article_id: String,
     pub read: bool,
     pub starred: bool,
-    pub date_arrived: DateTime<Utc>,
+    pub date_arrived: Timestamp,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -162,8 +162,8 @@ pub struct ParsedItem {
     pub external_url: Option<String>,
     pub summary: Option<String>,
     pub image_url: Option<String>,
-    pub date_published: Option<DateTime<Utc>>,
-    pub date_modified: Option<DateTime<Utc>>,
+    pub date_published: Option<Timestamp>,
+    pub date_modified: Option<Timestamp>,
     pub authors: Vec<Author>,
     pub attachments: Vec<Attachment>,
 }

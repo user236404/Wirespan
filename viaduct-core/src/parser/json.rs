@@ -287,7 +287,7 @@ fn parse_rss_in_json(root: &Value, feed_url: &str) -> Result<ParsedFeed> {
         if unique_id.is_none() {
             let mut s = String::new();
             if let Some(date) = date_published {
-                s.push_str(&date.timestamp().to_string());
+                s.push_str(&date.as_second().to_string());
             }
             if let Some(ref t) = item_title {
                 s.push_str(t);

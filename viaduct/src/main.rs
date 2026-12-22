@@ -331,15 +331,13 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
         return;
     }
 
-    // Phase 20b: dark/light resolves through theme.rs, the shim over
-    // vir_gtk::portal, before anything below reads `theme::is_dark()`.
+    // Light or dark comes first: everything below reads `theme::is_dark()`.
     viaduct::theme::init(viaduct::preferences::settings());
     // Install the owned stylesheet at USER+1 (beating any system gtk.css),
     // and keep it following dark/light flips.
     viaduct::theme::install_stylesheet();
 
     if let Some(settings) = viaduct::preferences::settings() {
-        viaduct::preferences::apply_color_scheme(&settings);
         viaduct::preferences::apply_fonts(&settings);
     }
     let window = ui::window::ViaductWindow::new(app, account.clone());

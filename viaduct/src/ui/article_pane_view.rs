@@ -55,6 +55,14 @@ fn current_video_playback_mode() -> VideoPlaybackMode {
 /// "1000+ matches" (WebKit reports `G_MAXUINT` then).
 const MAX_FIND_MATCHES: u32 = 1000;
 
+/// A date in the article's header, in the `strftime` format the theme's
+/// macro stands for. `%y` on its own only takes the years 1969 to 2068,
+/// and a feed can send any.
+fn format_date(format: &str, date: &jiff::ZonedDateTime) -> String {
+    let year = format!("{:02}", date.year().rem_euclid(100));
+    jiff::fmt::strtime::format(format.replace("%y", &year), date).unwrap_or_default()
+}
+
 /// Find in Article's search: ignore case and wrap past the end, as
 /// NSTextFinder's default "Contains" search does.
 fn find_options() -> u32 {
@@ -97,7 +105,7 @@ pub struct ArticleRenderContext {
     /// The feed's icon as far as it is known (see
     /// [`ArticleDisplayState::avatar_src`]).
     pub avatar_src: String,
-    pub date_published: Option<chrono::DateTime<chrono::Utc>>,
+    pub date_published: Option<jiff::Timestamp>,
     /// Detected video source (if any) used to drive `play_video_btn`.
     pub video: Option<VideoSource>,
     /// The video the article is about, shown at its top unless its text
@@ -125,7 +133,7 @@ pub struct ArticleDisplayState {
     pub feed_link_title: String,
     pub feed_url: Option<String>,
     pub feed_home_page_url: Option<String>,
-    pub date_published: Option<chrono::DateTime<chrono::Utc>>,
+    pub date_published: Option<jiff::Timestamp>,
     pub lead_video: Option<VideoSource>,
 }
 
@@ -191,10 +199,14 @@ mod imp {
     }
 
     impl ObjectImpl for ArticlePaneView {
-        // `adw::Bin` unparented its child for us; plain `gtk::Widget`
-        // does not, and GTK warns about surviving children at finalize.
+        // `dispose_template` lets go of the children that have a name here,
+        // which the outermost one may not. Left behind, it would still
+        // point to this widget once it is freed.
         fn dispose(&self) {
             self.dispose_template();
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
         }
     }
     impl WidgetImpl for ArticlePaneView {}
@@ -932,7 +944,13 @@ impl ArticlePaneView {
         // 7:00 AM post in UTC-5 at "12:00 PM".
         let published = state
             .date_published
-            .map(|d| d.with_timezone(&chrono::Local));
+            .map(|d| d.to_zoned_datetime(jiff::tz::TimeZone::system()));
+        let date = |format| {
+            published
+                .as_ref()
+                .map(|date| format_date(format, date))
+                .unwrap_or_default()
+        };
         let subs = article_renderer::ArticleSubstitutions {
             // NNW sanitizedTitle port (v3.2.0): the harmless inline
             // subset (<em>, <b>, <abbr>…) renders as markup instead of
@@ -954,33 +972,15 @@ impl ArticlePaneView {
             },
             feed_link_title: article_renderer::escape_html(&state.feed_link_title),
             byline: article_renderer::escape_html(&state.byline),
-            datetime_long: published
-                .map(|d| d.format("%A, %B %e, %Y at %l:%M:%S %p").to_string())
-                .unwrap_or_default(),
-            datetime_medium: published
-                .map(|d| d.format("%b %e, %Y at %l:%M %p").to_string())
-                .unwrap_or_default(),
-            datetime_short: published
-                .map(|d| d.format("%-m/%-d/%y, %l:%M %p").to_string())
-                .unwrap_or_default(),
-            date_long: published
-                .map(|d| d.format("%A, %B %e, %Y").to_string())
-                .unwrap_or_default(),
-            date_medium: published
-                .map(|d| d.format("%b %e, %Y").to_string())
-                .unwrap_or_default(),
-            date_short: published
-                .map(|d| d.format("%-m/%-d/%y").to_string())
-                .unwrap_or_default(),
-            time_long: published
-                .map(|d| d.format("%l:%M:%S %p").to_string())
-                .unwrap_or_default(),
-            time_medium: published
-                .map(|d| d.format("%l:%M:%S %p").to_string())
-                .unwrap_or_default(),
-            time_short: published
-                .map(|d| d.format("%l:%M %p").to_string())
-                .unwrap_or_default(),
+            datetime_long: date("%A, %B %e, %Y at %l:%M:%S %p"),
+            datetime_medium: date("%b %e, %Y at %l:%M %p"),
+            datetime_short: date("%-m/%-d/%y, %l:%M %p"),
+            date_long: date("%A, %B %e, %Y"),
+            date_medium: date("%b %e, %Y"),
+            date_short: date("%-m/%-d/%y"),
+            time_long: date("%l:%M:%S %p"),
+            time_medium: date("%l:%M:%S %p"),
+            time_short: date("%l:%M %p"),
             external_link: String::new(),
             external_link_label: String::new(),
             external_link_stripped: String::new(),
@@ -1045,6 +1045,28 @@ impl ArticlePaneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_dates_read_as_before_for_any_year() {
+        let at = |year| {
+            jiff::civil::date(year, 3, 7)
+                .at(16, 5, 9, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .unwrap()
+        };
+        for (format, expected) in [
+            (
+                "%A, %B %e, %Y at %l:%M:%S %p",
+                "Saturday, March  7, 2026 at  4:05:09 PM",
+            ),
+            ("%b %e, %Y at %l:%M %p", "Mar  7, 2026 at  4:05 PM"),
+            ("%-m/%-d/%y, %l:%M %p", "3/7/26,  4:05 PM"),
+        ] {
+            assert_eq!(format_date(format, &at(2026)), expected);
+        }
+        assert_eq!(format_date("%-m/%-d/%y", &at(1905)), "3/7/05");
+        assert_eq!(format_date("%-m/%-d/%y", &at(2099)), "3/7/99");
+    }
 
     /// Reader View leaves the page alone until it has its text to show, and
     /// a feed icon already on display isn't drawn again.

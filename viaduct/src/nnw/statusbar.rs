@@ -15,10 +15,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use chrono::{DateTime, Local};
 use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{gio, glib};
+use jiff::ZonedDateTime;
 use webkit6::prelude::*;
 
 use super::icons;
@@ -39,12 +39,12 @@ const LEFT_INSET_WITHOUT_SIDEBAR: i32 = 6;
 /// The count label at rest (`countText()`, last-refresh mode): the time
 /// alone today, otherwise the numeric date and the time; "Not updated
 /// yet" before the first refresh.
-pub fn last_refresh_text(last: Option<DateTime<Local>>) -> String {
+pub fn last_refresh_text(last: Option<ZonedDateTime>) -> String {
     let Some(last) = last else {
         return "Not updated yet".to_owned();
     };
     let time = super::timeline::short_time(&last);
-    if last.date_naive() == Local::now().date_naive() {
+    if last.date() == ZonedDateTime::now().date() {
         format!("Updated {time}")
     } else {
         format!("Updated {}, {time}", numeric_date(&last))
@@ -57,12 +57,12 @@ pub fn progress_text(completed: usize, total: usize) -> String {
 }
 
 /// The locale's numeric date ("12/17/26", "17.12.26").
-fn numeric_date(when: &DateTime<Local>) -> String {
-    glib::DateTime::from_unix_local(when.timestamp())
+fn numeric_date(when: &ZonedDateTime) -> String {
+    glib::DateTime::from_unix_local(when.timestamp().as_second())
         .ok()
         .and_then(|d| d.format("%x").ok())
         .map(|s| s.to_string())
-        .unwrap_or_else(|| when.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| when.strftime("%Y-%m-%d").to_string())
 }
 
 /// The link as the bar shows it: without an http or https scheme.
@@ -776,13 +776,13 @@ mod tests {
     #[test]
     fn last_refresh_reads_like_netnewswire() {
         assert_eq!(last_refresh_text(None), "Not updated yet");
-        let now = Local::now();
+        let now = ZonedDateTime::now();
         assert_eq!(
-            last_refresh_text(Some(now)),
+            last_refresh_text(Some(now.clone())),
             format!("Updated {}", super::super::timeline::short_time(&now))
         );
-        let older = now - chrono::Duration::days(3);
-        let text = last_refresh_text(Some(older));
+        let older = &now - jiff::SignedDuration::from_hours(24 * 3);
+        let text = last_refresh_text(Some(older.clone()));
         assert!(text.starts_with("Updated "), "{text}");
         assert!(
             text.ends_with(&super::super::timeline::short_time(&older)),

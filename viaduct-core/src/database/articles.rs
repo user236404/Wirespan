@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use jiff::{SignedDuration, Timestamp};
 use md5::{Digest, Md5};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -268,7 +268,7 @@ pub enum ArticlesDbOp {
     /// whose logical date is before it (undated ones are left out then).
     FetchUnreadIds {
         source: ArticleSource,
-        older_than: Option<DateTime<Utc>>,
+        older_than: Option<Timestamp>,
         reply: oneshot::Sender<Result<Vec<String>>>,
     },
     /// How many of a source's articles are unread.
@@ -301,7 +301,7 @@ pub enum ArticlesDbOp {
     /// Each feed's newest article date, keyed by `feed_id` (NNW
     /// `ArticlesTable.fetchLastUpdateDates`, for Dinosaurs); feeds with no
     /// articles are absent.
-    LatestArticleDatesByFeed(oneshot::Sender<Result<HashMap<String, DateTime<Utc>>>>),
+    LatestArticleDatesByFeed(oneshot::Sender<Result<HashMap<String, Timestamp>>>),
     /// Counts for the three Smart Feed rows. Today / All Unread match the
     /// timeline-fetch queries; Starred narrows to starred-and-unread (NNW
     /// `BuiltinSmartFeed.unreadCount`).
@@ -379,9 +379,8 @@ pub fn article_id_for(feed_id: &str, unique_id: &str) -> String {
 fn parsed_to_article(p: ParsedItem, feed_id: &str) -> Article {
     // Truncate dates to second precision to match the DB's integer storage —
     // otherwise every refresh flags every article as "updated" on the round-trip.
-    let trunc = |d: Option<chrono::DateTime<Utc>>| {
-        d.and_then(|d| Utc.timestamp_opt(d.timestamp(), 0).single())
-    };
+    let trunc =
+        |d: Option<jiff::Timestamp>| d.and_then(|d| Timestamp::from_second(d.as_second()).ok());
     Article {
         article_id: article_id_for(feed_id, &p.id),
         feed_id: feed_id.to_string(),
@@ -444,8 +443,8 @@ fn write_article(stmt: &mut rusqlite::Statement, a: &Article) -> Result<()> {
         a.external_url,
         a.summary,
         a.image_url,
-        a.date_published.map(|d| d.timestamp()),
-        a.date_modified.map(|d| d.timestamp()),
+        a.date_published.map(|d| d.as_second()),
+        a.date_modified.map(|d| d.as_second()),
         json(&a.authors)?,
         json(&a.attachments)?,
     ])?;
@@ -749,7 +748,7 @@ fn upsert_synced_articles(
     articles: Vec<Article>,
     default_read: bool,
 ) -> Result<HashMap<String, usize>> {
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     let mut per_feed_new: HashMap<String, usize> = HashMap::new();
 
     let tx = conn.transaction()?;
@@ -869,7 +868,7 @@ fn upsert_statuses(conn: &mut Connection, statuses: Vec<ArticleStatus>) -> Resul
                 status.article_id,
                 status.read,
                 status.starred,
-                status.date_arrived.timestamp(),
+                status.date_arrived.as_second(),
             ])?;
         }
     }
@@ -904,10 +903,10 @@ fn row_to_article(row: &rusqlite::Row) -> rusqlite::Result<Article> {
         image_url: row.get("image_url")?,
         date_published: row
             .get::<_, Option<i64>>("date_published")?
-            .and_then(|t| Utc.timestamp_opt(t, 0).single()),
+            .and_then(|t| Timestamp::from_second(t).ok()),
         date_modified: row
             .get::<_, Option<i64>>("date_modified")?
-            .and_then(|t| Utc.timestamp_opt(t, 0).single()),
+            .and_then(|t| Timestamp::from_second(t).ok()),
         authors,
         attachments,
     })
@@ -984,13 +983,13 @@ fn fetch(
 fn fetch_unread_ids(
     conn: &mut Connection,
     source: &ArticleSource,
-    older_than: Option<DateTime<Utc>>,
+    older_than: Option<Timestamp>,
 ) -> Result<Vec<String>> {
     let (from, mut values) = source.sql();
     let mut sql = format!("SELECT a.article_id {from}{AND_UNREAD}");
     if let Some(date) = older_than {
         sql.push_str(" AND COALESCE(a.date_published, a.date_modified) < ?");
-        values.push(date.timestamp().into());
+        values.push(date.as_second().into());
     }
     let mut stmt = conn.prepare_cached(&sql)?;
     let ids = stmt.query_map(rusqlite::params_from_iter(values), |row| row.get(0))?;
@@ -1039,7 +1038,7 @@ fn update_statuses_column(
     if ids.is_empty() {
         return Ok(());
     }
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     let val_int: i64 = if value { 1 } else { 0 };
     let (sql, read_default, starred_default) = match column {
         "read" => (
@@ -1092,24 +1091,12 @@ fn fetch_missing_article_ids(conn: &mut Connection) -> Result<Vec<String>> {
 /// of articles arriving in the boundary hours. Funneling both through
 /// this helper prevents the drift.
 ///
-/// Returns 0 if the local TZ DB lookup fails (DST gap on midnight,
-/// extremely unlikely; standard transitions happen at 02:00 local).
+/// Where a clock change skips midnight, the day starts at the first time
+/// after it.
 fn local_midnight_utc_seconds() -> i64 {
-    use chrono::TimeZone;
-    let local_today = chrono::Local::now().date_naive();
-    let Some(local_midnight) = local_today.and_hms_opt(0, 0, 0) else {
-        return 0;
-    };
-    match chrono::Local.from_local_datetime(&local_midnight) {
-        chrono::LocalResult::Single(dt) => dt.with_timezone(&chrono::Utc).timestamp(),
-        // Ambiguous: pick the earlier instance — DST fall-back at
-        // midnight is vanishingly rare but let the boundary be
-        // permissive in that case rather than dropping articles.
-        chrono::LocalResult::Ambiguous(early, _) => early.with_timezone(&chrono::Utc).timestamp(),
-        // Gap: spring-forward at midnight isn't a real-world scenario
-        // (transitions happen at 02:00) but guard anyway.
-        chrono::LocalResult::None => 0,
-    }
+    jiff::ZonedDateTime::now()
+        .start_of_day()
+        .map_or(0, |midnight| midnight.timestamp().as_second())
 }
 
 /// What "Today" shows and counts ([`ArticleSource::Today`]). An article is "today" when EITHER its arrival OR
@@ -1237,7 +1224,7 @@ fn unread_counts_by_feed(conn: &mut Connection) -> Result<HashMap<String, i64>> 
 
 /// Port of NNW `ArticlesTable.fetchLastUpdateDates`: each feed's newest
 /// article by `MAX(COALESCE(datePublished, dateModified, dateArrived))`.
-fn latest_article_dates_by_feed(conn: &mut Connection) -> Result<HashMap<String, DateTime<Utc>>> {
+fn latest_article_dates_by_feed(conn: &mut Connection) -> Result<HashMap<String, Timestamp>> {
     let mut stmt = conn.prepare_cached(
         "SELECT a.feed_id, MAX(COALESCE(a.date_published, a.date_modified, s.date_arrived))
          FROM articles a
@@ -1252,7 +1239,7 @@ fn latest_article_dates_by_feed(conn: &mut Connection) -> Result<HashMap<String,
     let mut out = HashMap::new();
     for row in rows {
         let (feed_id, latest) = row?;
-        if let Some(date) = latest.and_then(|t| Utc.timestamp_opt(t, 0).single()) {
+        if let Some(date) = latest.and_then(|t| Timestamp::from_second(t).ok()) {
             out.insert(feed_id, date);
         }
     }
@@ -1349,7 +1336,7 @@ fn update_feed(
     //    without a status row stays, as before.
     let mut deleted_ids: HashSet<String> = HashSet::new();
     if delete_older {
-        let retention_cutoff = Utc::now() - Duration::days(retention_days);
+        let retention_cutoff = Timestamp::now() - SignedDuration::from_hours(24 * retention_days);
         let mut stmt = conn.prepare_cached(
             "SELECT a.article_id, s.starred, s.date_arrived
              FROM articles a
@@ -1369,9 +1356,8 @@ fn update_feed(
                 continue;
             }
             if let (Some(0), Some(date_arrived)) = (starred, date_arrived)
-                && Utc
-                    .timestamp_opt(date_arrived, 0)
-                    .single()
+                && Timestamp::from_second(date_arrived)
+                    .ok()
                     .map(|t| t < retention_cutoff)
                     .unwrap_or(true)
             {
@@ -1383,8 +1369,8 @@ fn update_feed(
     // 5. Write everything in a single transaction.
     let tx = conn.transaction()?;
     {
-        let stale_cutoff = Utc::now() - Duration::days(STALE_INTERVAL_DAYS);
-        let now = Utc::now();
+        let stale_cutoff = Timestamp::now() - SignedDuration::from_hours(24 * STALE_INTERVAL_DAYS);
+        let now = Timestamp::now();
 
         let mut article_stmt = tx.prepare_cached(ARTICLE_UPSERT_SQL)?;
         let mut status_stmt = tx.prepare_cached(
@@ -1405,7 +1391,7 @@ fn update_feed(
             status_stmt.execute(params![
                 a.article_id,
                 if is_stale { 1 } else { 0 },
-                now.timestamp(),
+                now.as_second(),
             ])?;
         }
 
@@ -1457,7 +1443,7 @@ fn delete_not_in_feeds_sql(feeds: usize) -> String {
 /// reaps the long tail of orphaned status rows after retention has
 /// removed the underlying article.
 fn delete_old_statuses(conn: &mut Connection, retention_days: i64) -> Result<usize> {
-    let cutoff = (Utc::now() - Duration::days(retention_days)).timestamp();
+    let cutoff = (Timestamp::now() - SignedDuration::from_hours(24 * retention_days)).as_second();
     let count = conn.execute(
         "DELETE FROM statuses
          WHERE date_arrived < ?
@@ -1497,7 +1483,7 @@ fn stamp_vacuum_date(conn: &Connection) -> Result<()> {
     conn.execute(
         "INSERT INTO db_info (key, value) VALUES ('last_vacuum_date', ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![Utc::now().timestamp().to_string()],
+        params![Timestamp::now().as_second().to_string()],
     )?;
     Ok(())
 }
@@ -1603,34 +1589,19 @@ mod tests {
         }
     }
 
-    /// `local_midnight_utc_seconds()` must agree with a manual
-    /// `Local::now()` → midnight → to_utc round-trip. The pre-v2.6.1
-    /// `smart_feed_counts` had `.and_utc()` here which silently used
-    /// midnight-UTC instead of midnight-local-converted-to-UTC; this
-    /// test locks the helper to the correct semantic so a regression
-    /// would fail loudly.
+    /// The helper once used midnight in UTC instead of local midnight.
+    /// SQLite works the local day out on its own.
     #[test]
-    fn local_midnight_helper_matches_explicit_local_midnight() {
-        use chrono::{Local, NaiveDate, TimeZone};
-        let helper = local_midnight_utc_seconds();
-        let today_local: NaiveDate = Local::now().date_naive();
-        let expected = match Local.from_local_datetime(
-            &today_local
-                .and_hms_opt(0, 0, 0)
-                .expect("midnight is always representable"),
-        ) {
-            chrono::LocalResult::Single(dt) => dt.with_timezone(&chrono::Utc).timestamp(),
-            chrono::LocalResult::Ambiguous(early, _) => {
-                early.with_timezone(&chrono::Utc).timestamp()
-            }
-            chrono::LocalResult::None => 0,
-        };
-        assert_eq!(helper, expected);
-
-        // Sanity: the helper's value matches the local clock — at any
-        // moment of the day, the local clock should be on or after
-        // local midnight, so `Local::now().timestamp() >= helper`.
-        assert!(Local::now().timestamp() >= helper);
+    fn local_midnight_matches_sqlites() {
+        let conn = Connection::open_in_memory().unwrap();
+        let expected: i64 = conn
+            .query_row(
+                "SELECT CAST(strftime('%s', 'now', 'localtime', 'start of day', 'utc') AS INTEGER)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_midnight_utc_seconds(), expected);
     }
 
     fn item(id: &str, title: &str, body: &str) -> ParsedItem {
@@ -1643,7 +1614,7 @@ mod tests {
             external_url: None,
             summary: None,
             image_url: None,
-            date_published: Some(Utc::now()),
+            date_published: Some(Timestamp::now()),
             date_modified: None,
             authors: Vec::new(),
             attachments: Vec::new(),
@@ -1708,9 +1679,9 @@ mod tests {
         insert(&conn, "a2", "feed-a", Some(300));
         insert(&conn, "b1", "feed-b", None);
         let dates = latest_article_dates_by_feed(&mut conn).expect("query");
-        assert_eq!(dates["feed-a"].timestamp(), 300);
+        assert_eq!(dates["feed-a"].as_second(), 300);
         // No published or modified date: falls back to the arrival date.
-        assert_eq!(dates["feed-b"].timestamp(), 500);
+        assert_eq!(dates["feed-b"].as_second(), 500);
         assert!(!dates.contains_key("feed-c"));
     }
 
@@ -1736,7 +1707,7 @@ mod tests {
             "INSERT INTO statuses (article_id, read, starred, date_arrived) VALUES (?, 0, 0, ?)",
             params![
                 "orphan-status-id-with-no-matching-article",
-                Utc::now().timestamp(),
+                Timestamp::now().as_second(),
             ],
         )
         .expect("insert orphan status");
@@ -1765,7 +1736,7 @@ mod tests {
             "INSERT INTO statuses (article_id, read, starred, date_arrived) VALUES (?, 0, 1, ?)",
             params![
                 "orphan-starred-id-with-no-matching-article",
-                Utc::now().timestamp(),
+                Timestamp::now().as_second(),
             ],
         )
         .expect("insert orphan starred status");
@@ -1784,14 +1755,14 @@ mod tests {
     /// which must neither match the publication branch nor block the
     /// arrival branch; an article qualifying through BOTH branches
     /// counts once. 25 h ago is always before today's local midnight,
-    /// and `Utc::now()` is always on/after it, so the window boundaries
+    /// and `Timestamp::now()` is always on/after it, so the window boundaries
     /// are deterministic regardless of when the test runs.
     #[test]
     fn today_queries_select_the_union_window_without_double_counting() {
         let mut conn = in_memory();
         let feed_id = "https://example.com/feed";
-        let now = Utc::now();
-        let before_window = now - Duration::hours(25);
+        let now = Timestamp::now();
+        let before_window = now - SignedDuration::from_hours(25);
 
         // Four boundary articles (upstream's per-feed trio plus the
         // always-excluded one):
@@ -1823,7 +1794,7 @@ mod tests {
             conn.execute(
                 "UPDATE statuses SET date_arrived = ? WHERE article_id = ?",
                 params![
-                    before_window.timestamp(),
+                    before_window.as_second(),
                     article_id_for(feed_id, unique_id)
                 ],
             )
@@ -1921,7 +1892,7 @@ mod tests {
         let feed_a = "https://example.com/a";
         let feed_b = "https://example.com/b";
         // Distinct publish dates so newest-first order is unambiguous.
-        let mins_ago = |m: i64| Some(Utc::now() - chrono::Duration::minutes(m));
+        let mins_ago = |m: i64| Some(Timestamp::now() - jiff::SignedDuration::from_mins(m));
         let mk = |id: &str, title: &str, m: i64| {
             let mut it = item(id, title, "body");
             it.date_published = mins_ago(m);
@@ -2030,7 +2001,8 @@ mod tests {
         conn.execute(
             "UPDATE statuses SET date_arrived = ? WHERE article_id = ?",
             params![
-                (Utc::now() - Duration::days(DEFAULT_RETENTION_DAYS + 5)).timestamp(),
+                (Timestamp::now() - SignedDuration::from_hours(24 * (DEFAULT_RETENTION_DAYS + 5)))
+                    .as_second(),
                 a_id,
             ],
         )
@@ -2068,7 +2040,10 @@ mod tests {
         let a_id = article_id_for(feed_id, "a");
         conn.execute(
             "UPDATE statuses SET date_arrived = ? WHERE article_id = ?",
-            params![(Utc::now() - Duration::days(10)).timestamp(), a_id],
+            params![
+                (Timestamp::now() - SignedDuration::from_hours(24 * 10)).as_second(),
+                a_id
+            ],
         )
         .unwrap();
 
@@ -2132,7 +2107,8 @@ mod tests {
         let feed_id = "https://example.com/feed";
 
         let mut old = item("old", "Old", "body");
-        old.date_published = Some(Utc::now() - Duration::days(STALE_INTERVAL_DAYS + 1));
+        old.date_published =
+            Some(Timestamp::now() - SignedDuration::from_hours(24 * (STALE_INTERVAL_DAYS + 1)));
 
         update_feed(&mut conn, feed_id, vec![old], false, DEFAULT_RETENTION_DAYS).unwrap();
 
@@ -2242,7 +2218,10 @@ mod tests {
         for id in [&old_id, &starred_id_for_back] {
             conn.execute(
                 "UPDATE statuses SET date_arrived = ? WHERE article_id = ?",
-                params![(Utc::now() - Duration::days(60)).timestamp(), id],
+                params![
+                    (Timestamp::now() - SignedDuration::from_hours(24 * 60)).as_second(),
+                    id
+                ],
             )
             .unwrap();
         }
@@ -2292,14 +2271,13 @@ mod tests {
     /// not get dumped at the NULL end of the list.
     #[test]
     fn timeline_sort_uses_logical_date_when_published_is_missing() {
-        use chrono::Duration;
         let mut conn = in_memory();
         let feed_id = "https://example.com/feed";
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let mk = |guid: &str,
-                  published: Option<chrono::DateTime<Utc>>,
-                  modified: Option<chrono::DateTime<Utc>>| ParsedItem {
+                  published: Option<jiff::Timestamp>,
+                  modified: Option<jiff::Timestamp>| ParsedItem {
             id: guid.to_string(),
             title: Some(guid.to_string()),
             content_html: Some("body".to_string()),
@@ -2318,9 +2296,13 @@ mod tests {
             &mut conn,
             feed_id,
             vec![
-                mk("recent", Some(now - Duration::hours(1)), None),
-                mk("modified-only", None, Some(now - Duration::hours(3))),
-                mk("oldest", Some(now - Duration::hours(5)), None),
+                mk("recent", Some(now - SignedDuration::from_hours(1)), None),
+                mk(
+                    "modified-only",
+                    None,
+                    Some(now - SignedDuration::from_hours(3)),
+                ),
+                mk("oldest", Some(now - SignedDuration::from_hours(5)), None),
             ],
             false,
             DEFAULT_RETENTION_DAYS,
@@ -2349,7 +2331,7 @@ mod tests {
         title: Option<&str>,
         content_text: Option<&str>,
         summary: Option<&str>,
-        published: Option<chrono::DateTime<Utc>>,
+        published: Option<jiff::Timestamp>,
     ) -> ParsedItem {
         ParsedItem {
             id: id.to_string(),
@@ -2371,7 +2353,7 @@ mod tests {
     fn title_sort_orders_displayed_titles_case_insensitively() {
         let mut conn = in_memory();
         let feed_id = "https://example.com/feed";
-        let base = Utc::now();
+        let base = Timestamp::now();
         update_feed(
             &mut conn,
             feed_id,
@@ -2381,21 +2363,21 @@ mod tests {
                     Some("  Zebra  "),
                     None,
                     None,
-                    Some(base - Duration::hours(1)),
+                    Some(base - SignedDuration::from_hours(1)),
                 ),
                 sort_item(
                     "a",
                     Some("apple"),
                     None,
                     None,
-                    Some(base - Duration::hours(2)),
+                    Some(base - SignedDuration::from_hours(2)),
                 ),
                 sort_item(
                     "b",
                     Some("Banana"),
                     None,
                     None,
-                    Some(base - Duration::hours(3)),
+                    Some(base - SignedDuration::from_hours(3)),
                 ),
             ],
             false,
@@ -2430,7 +2412,7 @@ mod tests {
         // empty string does upstream).
         let mut conn = in_memory();
         let feed_id = "https://example.com/feed";
-        let base = Utc::now();
+        let base = Timestamp::now();
         update_feed(
             &mut conn,
             feed_id,
@@ -2440,23 +2422,29 @@ mod tests {
                     None,
                     Some("walnut body"),
                     None,
-                    Some(base - Duration::hours(1)),
+                    Some(base - SignedDuration::from_hours(1)),
                 ),
                 sort_item(
                     "n2",
                     Some(""),
                     None,
                     Some("mango summary"),
-                    Some(base - Duration::hours(2)),
+                    Some(base - SignedDuration::from_hours(2)),
                 ),
                 sort_item(
                     "n3",
                     None,
                     Some("   "),
                     Some("kiwi summary"),
-                    Some(base - Duration::hours(3)),
+                    Some(base - SignedDuration::from_hours(3)),
                 ),
-                sort_item("n4", None, None, None, Some(base - Duration::hours(4))),
+                sort_item(
+                    "n4",
+                    None,
+                    None,
+                    None,
+                    Some(base - SignedDuration::from_hours(4)),
+                ),
             ],
             false,
             DEFAULT_RETENTION_DAYS,
@@ -2493,7 +2481,7 @@ mod tests {
     fn title_sort_excerpt_caps_at_300_characters_then_ties_by_date() {
         let mut conn = in_memory();
         let feed_id = "https://example.com/feed";
-        let base = Utc::now();
+        let base = Timestamp::now();
         // long1 and long2 share their first 300 characters, so the SQL
         // excerpt key cannot tell them apart: the tie falls to the
         // logical date, newest first. `other` differs inside the window
@@ -2509,21 +2497,21 @@ mod tests {
                     None,
                     Some(&long1),
                     None,
-                    Some(base - Duration::hours(2)),
+                    Some(base - SignedDuration::from_hours(2)),
                 ),
                 sort_item(
                     "long2",
                     None,
                     Some(&long2),
                     None,
-                    Some(base - Duration::hours(1)),
+                    Some(base - SignedDuration::from_hours(1)),
                 ),
                 sort_item(
                     "other",
                     None,
                     Some(&"a".repeat(50)),
                     None,
-                    Some(base - Duration::hours(3)),
+                    Some(base - SignedDuration::from_hours(3)),
                 ),
             ],
             false,
@@ -2544,7 +2532,7 @@ mod tests {
     fn title_sort_ties_break_newest_first_in_both_directions() {
         let mut conn = in_memory();
         let feed_id = "https://example.com/feed";
-        let base = Utc::now();
+        let base = Timestamp::now();
         update_feed(
             &mut conn,
             feed_id,
@@ -2554,21 +2542,21 @@ mod tests {
                     Some("Same"),
                     None,
                     None,
-                    Some(base - Duration::hours(2)),
+                    Some(base - SignedDuration::from_hours(2)),
                 ),
                 sort_item(
                     "new-same",
                     Some("Same"),
                     None,
                     None,
-                    Some(base - Duration::hours(1)),
+                    Some(base - SignedDuration::from_hours(1)),
                 ),
                 sort_item(
                     "alpha",
                     Some("Alpha"),
                     None,
                     None,
-                    Some(base - Duration::hours(3)),
+                    Some(base - SignedDuration::from_hours(3)),
                 ),
             ],
             false,
@@ -2580,26 +2568,26 @@ mod tests {
             fetch_by_feed(&mut conn, feed_id, sort, 0, true)
                 .unwrap()
                 .into_iter()
-                .map(|a| a.date_published.unwrap().timestamp())
+                .map(|a| a.date_published.unwrap().as_second())
                 .collect()
         };
         // Upstream hardcodes `.orderedDescending` for the title tiebreak,
         // so equal titles sit newest-first under A to Z and Z to A alike.
         assert_eq!(
             order(SortOrder::TitleAscending)[1],
-            (base - Duration::hours(1)).timestamp()
+            (base - SignedDuration::from_hours(1)).as_second()
         );
         assert_eq!(
             order(SortOrder::TitleAscending)[2],
-            (base - Duration::hours(2)).timestamp()
+            (base - SignedDuration::from_hours(2)).as_second()
         );
         assert_eq!(
             order(SortOrder::TitleDescending)[0],
-            (base - Duration::hours(1)).timestamp()
+            (base - SignedDuration::from_hours(1)).as_second()
         );
         assert_eq!(
             order(SortOrder::TitleDescending)[1],
-            (base - Duration::hours(2)).timestamp()
+            (base - SignedDuration::from_hours(2)).as_second()
         );
     }
 
@@ -2607,7 +2595,7 @@ mod tests {
     fn title_sort_runs_on_the_joined_queries() {
         let mut conn = in_memory();
         let feed_id = "https://example.com/feed";
-        let base = Utc::now();
+        let base = Timestamp::now();
         update_feed(
             &mut conn,
             feed_id,
@@ -2617,21 +2605,21 @@ mod tests {
                     Some("Cherry"),
                     None,
                     None,
-                    Some(base - Duration::hours(1)),
+                    Some(base - SignedDuration::from_hours(1)),
                 ),
                 sort_item(
                     "a",
                     Some("Apple"),
                     None,
                     None,
-                    Some(base - Duration::hours(2)),
+                    Some(base - SignedDuration::from_hours(2)),
                 ),
                 sort_item(
                     "b",
                     Some("banana"),
                     None,
                     None,
-                    Some(base - Duration::hours(3)),
+                    Some(base - SignedDuration::from_hours(3)),
                 ),
             ],
             false,
@@ -2687,7 +2675,7 @@ mod tests {
         let mut conn = in_memory();
         let feed_a = "https://example.com/a";
         let feed_b = "https://example.com/b";
-        let base = Utc::now();
+        let base = Timestamp::now();
         update_feed(
             &mut conn,
             feed_a,
@@ -2697,14 +2685,14 @@ mod tests {
                     Some("Fig"),
                     None,
                     None,
-                    Some(base - Duration::hours(1)),
+                    Some(base - SignedDuration::from_hours(1)),
                 ),
                 sort_item(
                     "c",
                     Some("Cherry"),
                     None,
                     None,
-                    Some(base - Duration::hours(2)),
+                    Some(base - SignedDuration::from_hours(2)),
                 ),
             ],
             false,
@@ -2720,14 +2708,14 @@ mod tests {
                     Some("Elderberry"),
                     None,
                     None,
-                    Some(base - Duration::hours(3)),
+                    Some(base - SignedDuration::from_hours(3)),
                 ),
                 sort_item(
                     "d",
                     Some("Date"),
                     None,
                     None,
-                    Some(base - Duration::hours(4)),
+                    Some(base - SignedDuration::from_hours(4)),
                 ),
             ],
             false,
@@ -2767,7 +2755,7 @@ mod tests {
     fn fetch_by_feed_honors_read_filter() {
         let mut conn = in_memory();
         let feed_id = "https://example.com/rss";
-        let base = Utc::now();
+        let base = Timestamp::now();
         update_feed(
             &mut conn,
             feed_id,
@@ -2777,14 +2765,14 @@ mod tests {
                     Some("Still Unread"),
                     None,
                     None,
-                    Some(base - Duration::hours(1)),
+                    Some(base - SignedDuration::from_hours(1)),
                 ),
                 sort_item(
                     "read-1",
                     Some("Already Read"),
                     None,
                     None,
-                    Some(base - Duration::hours(2)),
+                    Some(base - SignedDuration::from_hours(2)),
                 ),
             ],
             false,
@@ -2844,7 +2832,7 @@ mod tests {
         let mut conn = in_memory();
         let feed_a = "https://example.com/a";
         let feed_b = "https://example.com/b";
-        let base = Utc::now();
+        let base = Timestamp::now();
         update_feed(
             &mut conn,
             feed_a,
@@ -2854,14 +2842,14 @@ mod tests {
                     None,
                     Some("\n\n alpha body"),
                     None,
-                    Some(base - Duration::hours(2)),
+                    Some(base - SignedDuration::from_hours(2)),
                 ),
                 sort_item(
                     "a2",
                     None,
                     Some("aardvark"),
                     None,
-                    Some(base - Duration::hours(3)),
+                    Some(base - SignedDuration::from_hours(3)),
                 ),
             ],
             false,
@@ -2876,7 +2864,7 @@ mod tests {
                 None,
                 Some("alpha body"),
                 None,
-                Some(base - Duration::hours(1)),
+                Some(base - SignedDuration::from_hours(1)),
             )],
             false,
             DEFAULT_RETENTION_DAYS,
@@ -3117,8 +3105,8 @@ mod tests {
             fts_article("2", "b", "b"),
             fts_article("3", "c", "c"),
         ];
-        articles[0].date_published = Utc.timestamp_opt(1_000, 0).single();
-        articles[2].date_published = Utc.timestamp_opt(2_000, 0).single();
+        articles[0].date_published = Timestamp::from_second(1_000).ok();
+        articles[2].date_published = Timestamp::from_second(2_000).ok();
         insert_articles(&conn, articles);
         // 3 has no status row, which counts as unread.
         conn.execute(
@@ -3148,7 +3136,7 @@ mod tests {
             );
         }
         let feed = ArticleSource::Feed("feed".into());
-        let cutoff = Utc.timestamp_opt(2_000, 0).single();
+        let cutoff = Timestamp::from_second(2_000).ok();
         assert_eq!(fetch_unread_ids(&mut conn, &feed, cutoff).unwrap(), ["1"]);
     }
 
@@ -3326,7 +3314,7 @@ mod tests {
         let items: Vec<ParsedItem> = (0..5)
             .map(|i| {
                 let mut it = item(&format!("g{i}"), &format!("T{i}"), "body");
-                it.date_published = Some(Utc::now() - Duration::hours(i));
+                it.date_published = Some(Timestamp::now() - SignedDuration::from_hours(i));
                 it
             })
             .collect();
@@ -3356,7 +3344,9 @@ mod tests {
         let feed = "https://example.com/feed";
         let all = ["a", "b", "c", "d"].map(|g| item(g, g, "x")).to_vec();
         update_feed(&mut conn, feed, all, false, DEFAULT_RETENTION_DAYS).unwrap();
-        let old = (Utc::now() - Duration::days(DEFAULT_RETENTION_DAYS + 5)).timestamp();
+        let old = (Timestamp::now()
+            - SignedDuration::from_hours(24 * (DEFAULT_RETENTION_DAYS + 5)))
+        .as_second();
         conn.execute("UPDATE statuses SET date_arrived = ?", [old])
             .unwrap();
         let id = |g: &str| article_id_for(feed, g);

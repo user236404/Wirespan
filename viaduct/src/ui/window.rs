@@ -457,8 +457,9 @@ impl ViaductWindow {
                     return;
                 };
                 let stamp = stamp.and_then(|secs| {
-                    chrono::DateTime::from_timestamp(secs, 0)
-                        .map(|utc| utc.with_timezone(&chrono::Local))
+                    jiff::Timestamp::from_second(secs)
+                        .ok()
+                        .map(|utc| utc.to_zoned_datetime(jiff::tz::TimeZone::system()))
                 });
                 if let Some(window) = window_weak.upgrade() {
                     window
@@ -1358,7 +1359,7 @@ impl ViaductWindow {
     /// `older_than` only those published before it. Search results are
     /// marked as shown; otherwise it is everything the sidebar row holds,
     /// also what is past the timeline's 1,000 rows.
-    fn mark_timeline_read(&self, older_than: Option<chrono::DateTime<chrono::Utc>>) {
+    fn mark_timeline_read(&self, older_than: Option<jiff::Timestamp>) {
         let timeline = self.imp().timeline_view.get();
         let store = timeline.store();
         let shown: Vec<ArticleNode> = (0..store.n_items())
@@ -1393,7 +1394,7 @@ impl ViaductWindow {
     fn mark_source_read(
         &self,
         source: ArticleSource,
-        older_than: Option<chrono::DateTime<chrono::Utc>>,
+        older_than: Option<jiff::Timestamp>,
         mut ids: Vec<String>,
         reload: bool,
     ) {
@@ -3128,13 +3129,13 @@ async fn fetch_timeline_articles(
 
 /// The date Mark Older as Read compares, NNW's `logicalDatePublished`
 /// minus the arrival-date fallback (articles don't carry it here).
-fn article_age_key(article: &crate::models::Article) -> Option<chrono::DateTime<chrono::Utc>> {
+fn article_age_key(article: &crate::models::Article) -> Option<jiff::Timestamp> {
     article.date_published.or(article.date_modified)
 }
 
 /// Whether Mark Older as Read should mark `article`: strictly older than
 /// `cutoff`. Undated articles are left alone, since their age is unknown.
-fn is_older_than(article: &crate::models::Article, cutoff: chrono::DateTime<chrono::Utc>) -> bool {
+fn is_older_than(article: &crate::models::Article, cutoff: jiff::Timestamp) -> bool {
     article_age_key(article).is_some_and(|d| d < cutoff)
 }
 
@@ -3143,7 +3144,7 @@ mod tests {
     use super::*;
 
     fn dated(published: Option<i64>, modified: Option<i64>) -> crate::models::Article {
-        let at = |t: i64| chrono::DateTime::from_timestamp(t, 0);
+        let at = |t: i64| jiff::Timestamp::from_second(t).ok();
         crate::models::Article {
             article_id: "id".into(),
             feed_id: "feed".into(),
@@ -3166,7 +3167,7 @@ mod tests {
     /// don't; the modified date stands in for a missing published one.
     #[test]
     fn mark_older_compares_dates() {
-        let cutoff = chrono::DateTime::from_timestamp(1_000, 0).unwrap();
+        let cutoff = jiff::Timestamp::from_second(1_000).ok().unwrap();
         assert!(is_older_than(&dated(Some(999), None), cutoff));
         assert!(!is_older_than(&dated(Some(1_000), None), cutoff));
         assert!(!is_older_than(&dated(Some(2_000), None), cutoff));

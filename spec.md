@@ -224,14 +224,15 @@ To enforce the memory and disk footprint, the database is regularly vacuumed.
 
 ### Rust Crates (Backend)
 * `tokio`: Async runtime.
-* `reqwest`: HTTP client (with `rustls-tls`, `gzip`, `brotli`).
+* `reqwest`: HTTP client (with `rustls`, `gzip`, `brotli`).
 * `quick-xml`: Zero-allocation XML parsing.
 * `ammonia`: Strict HTML sanitization with `viaduct-img://` allowlisted via `Builder::add_url_schemes`.
 * `rusqlite`: SQLite bindings (bundled, FTS5).
 * `crossbeam-channel`: Main/Worker thread communication.
-* `readability`: Local Reader View extraction.
+* `dom_smoothie`: Local Reader View extraction (a port of Mozilla's Readability.js).
+* `jiff`: Dates and local time.
 * `oo7`: Secret Service credential storage. Note: the shipped Inoreader client is **ClientLogin** (email + password exchanged for a bearer token), not OAuth; what oo7 stores is the account password. The app id/key pair the API requires is resolved per request (v4.4.3): `$XDG_CONFIG_HOME/viaduct/inoreader.json` (`{"app_id": "…", "app_key": "…"}`) → runtime `INOREADER_APP_ID` / `INOREADER_APP_KEY` environment variables → build-time `option_env!` (how release builds inject the pair, the NNW `SecretKey` model) → empty strings, which make every Reader-API request 403 until one of the above exists. The pair rides every Reader-API request as `AppId`/`AppKey` headers. The developer API is not free: it requires an Inoreader Pro subscription, and registration runs through the Developer API section of Inoreader preferences (accounts without API access see an Upgrade to Pro button there instead). When the pair resolves empty, the refresh cycle surfaces an actionable toast instead of the doomed network call.
-* `vir-gtk` (git dependency, lock-pinned): the shared VirInvictus widget kit: portal-based dark/light, the crate-tier base stylesheet, and the `rows`/`Alert` widget replacements since v3.8.0.
+* `vir-gtk` (git dependency, lock-pinned): the shared VirInvictus widget kit: the crate-tier base stylesheet, and the `rows`/`Alert` widget replacements since v3.8.0.
 * `ksni`: StatusNotifierItem system tray (run-in-background mode).
 * `ashpd`: xdg-desktop-portal client (Background portal for run-in-background).
 * `mimalloc`: the binary crate's global allocator (`viaduct-core` stays allocator-agnostic).
@@ -356,11 +357,11 @@ Two rules bind throughout, unchanged: **no regression for a GNOME user** (behavi
 
 ### 12.3 Dark/light resolution
 
-`adw::StyleManager` / `adw::ColorScheme` are replaced by a synchronous `ReadOne` on `org.freedesktop.portal.Settings` over gio D-Bus at startup, plus a `SettingChanged` subscription. Carried over verbatim from the pilot, each point earned: 1000 ms timeout; a `Read` fallback for portals predating `ReadOne` (its reply wraps the value in a second variant layer); the connection held so the subscription outlives startup; a default that degrades to a working theme rather than failing when no portal answers; and **only an explicit `1` means dark**, matching `AdwStyleManager`. Fixed themes force polarity via `set_gtk_application_prefer_dark_theme` so stock-widget internals (text selection, spinners) follow a palette the owned sheet cannot reach.
+`adw::StyleManager` / `adw::ColorScheme` are replaced by a synchronous `ReadOne` on `org.freedesktop.portal.Settings` over gio D-Bus at startup, plus a `SettingChanged` subscription. Carried over verbatim from the pilot, each point earned: 1000 ms timeout; a `Read` fallback for portals predating `ReadOne` (its reply wraps the value in a second variant layer); the connection held so the subscription outlives startup; a default that degrades to a working theme rather than failing when no portal answers; and **only an explicit `1` means dark**, matching `AdwStyleManager`. The resolved polarity goes to GTK through `gtk-interface-color-scheme` (GTK 4.20 and later) or `gtk-application-prefer-dark-theme` (before that) so stock-widget internals (text selection, spinners) follow a palette the owned sheet cannot reach.
 
 Take the pilot's **weak-ref redraw registry** with it: the migration there exposed a real leak where per-widget `connect_dark_notify` closures accumulated on the singleton and were never disconnected.
 
-**Since the vir-gtk adoption (2026-09-06):** this machinery lives in the shared `vir_gtk::portal` crate; viaduct's `theme.rs` is a delegating shim (`init` passes the `color-scheme` key and `default_dark = false`, keeping the recorded light default). The behavior contract above is unchanged.
+**Where it lives:** `theme/portal.rs`, adapted from `vir_gtk::portal`. The shared module can only set `gtk-application-prefer-dark-theme`, which GTK 4.20 replaced and later versions warn about. The read is asynchronous, as in vir-gtk: the app starts on the light default and the portal's answer arrives through the main loop. The rest of the contract above is unchanged.
 
 **The eight NNW article themes are byte-for-byte cargo and do not change.** Their resolution path did: `select_for_dark_mode` (`article_renderer.rs`) and the Adwaita theme's `prefers-color-scheme` handling now read `theme::is_dark()` (portal) instead of `AdwStyleManager`. **Resolved in v3.0.0:** the Adwaita article theme's `accent_hex: None` used to inherit the libadwaita system accent; with libadwaita gone it contributes no accent override at all (the theme's own stylesheet colours apply), and the whole GTK chrome is Kanagawa via the owned sheet rather than following the article theme.
 

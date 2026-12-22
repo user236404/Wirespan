@@ -34,7 +34,7 @@ jobs:
     # pull rate limit is shared across all GitHub runner IPs and started
     # 429ing the job before a single step could run (2026-10-09, the
     # v4.3.0 release push). Same image, canonical source, no limit.
-    container: registry.fedoraproject.org/fedora:43
+    container: registry.fedoraproject.org/fedora:45
     steps:
       - name: Install system dependencies
         # --disablerepo=fedora-cisco-openh264: webkitgtk6.0-devel pulls

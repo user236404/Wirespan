@@ -156,10 +156,14 @@ mod imp {
     }
 
     impl ObjectImpl for SidebarView {
-        // `adw::Bin` unparented its child for us; plain `gtk::Widget`
-        // does not, and GTK warns about surviving children at finalize.
+        // `dispose_template` lets go of the children that have a name here,
+        // which the outermost one may not. Left behind, it would still
+        // point to this widget once it is freed.
         fn dispose(&self) {
             self.dispose_template();
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
         }
     }
     impl WidgetImpl for SidebarView {}
@@ -1253,7 +1257,7 @@ mod tests {
             id: "sf-1".to_string(),
             name: "SF".to_string(),
             rules: Default::default(),
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
         });
         assert_eq!(initial_add_feed_folder(&custom, None), None);
         // A feed whose parent is a non-folder row is not a real

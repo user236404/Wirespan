@@ -99,14 +99,14 @@ fn calculate_id(
     link: Option<&str>,
     title: Option<&str>,
     body: Option<&str>,
-    date_published: Option<chrono::DateTime<chrono::Utc>>,
+    date_published: Option<jiff::Timestamp>,
 ) -> String {
     if let Some(g) = guid
         && !g.is_empty()
     {
         return g.to_string();
     }
-    let dp_string = date_published.map(|d| format!("{:.0}", d.timestamp() as f64));
+    let dp_string = date_published.map(|d| format!("{:.0}", d.as_second() as f64));
     let mut s = String::new();
 
     if let (Some(p), Some(d)) = (permalink, &dp_string)
@@ -215,7 +215,7 @@ fn rss_handle_text_or_cdata(
     current_item_body: &mut Option<String>,
     current_item_guid: &mut Option<String>,
     current_item_permalink: &mut Option<String>,
-    current_item_date: &mut Option<chrono::DateTime<chrono::Utc>>,
+    current_item_date: &mut Option<jiff::Timestamp>,
     current_item_authors: &mut Vec<Author>,
     icon_url: &mut Option<String>,
     title: &mut Option<String>,
@@ -773,8 +773,8 @@ fn atom_handle_text_or_cdata(
     current_item_body: &mut Option<String>,
     current_item_summary: &mut Option<String>,
     current_item_guid: &mut Option<String>,
-    current_item_date: &mut Option<chrono::DateTime<chrono::Utc>>,
-    current_item_date_modified: &mut Option<chrono::DateTime<chrono::Utc>>,
+    current_item_date: &mut Option<jiff::Timestamp>,
+    current_item_date_modified: &mut Option<jiff::Timestamp>,
     title: &mut Option<String>,
     icon_url: &mut Option<String>,
     logo_url: &mut Option<String>,
