@@ -754,7 +754,7 @@ fn install_link(
     let menu = gio::Menu::new();
     menu.append(Some("Copy"), Some("nnw.copy-link"));
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
-    popover.set_parent(label);
+    super::attach_menu(&popover, label);
     popover.set_has_arrow(false);
     let click = gtk::GestureClick::builder().button(3).build();
     {

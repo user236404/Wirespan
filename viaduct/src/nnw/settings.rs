@@ -122,7 +122,8 @@ fn build(parent: &ViaductWindow, settings: &gio::Settings) -> gtk::Window {
         .width_request(PANE_WIDTH)
         .build();
     for tab in TABS {
-        stack.add_named(&(tab.build)(settings, parent), Some(tab.name));
+        let pane = any_height(&(tab.build)(settings, parent));
+        stack.add_named(&pane, Some(tab.name));
     }
 
     let title = gtk::Label::new(None);
@@ -182,6 +183,21 @@ fn build(parent: &ViaductWindow, settings: &gio::Settings) -> gtk::Window {
     buttons[start].emit_by_name::<()>("toggled", &[]);
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     window
+}
+
+/// `pane`, allowed to be shorter than it needs. From one tab to the next
+/// the window passes every height between the two panes', and GTK warns
+/// about a widget it measures at less than its minimum. A scroller has no
+/// minimum; this one shows no bar, and the window always ends at the
+/// pane's full height.
+fn any_height(pane: &gtk::Widget) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .child(pane)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
+        .propagate_natural_height(true)
+        .focusable(false)
+        .build()
 }
 
 /// A toolbar tab: its glyph over its name, lit while chosen.
@@ -751,6 +767,21 @@ mod tests {
             Some(&gio::memory_settings_backend_new()),
             None,
         ))
+    }
+
+    #[gtk::test]
+    fn a_pane_can_be_shorter_than_it_needs() {
+        let pane = Pane::new();
+        pane.row("Videos:", &gtk::Label::new(Some("Play in viaduct")));
+        pane.help("For videos in articles. A second sentence wraps this text onto another line.");
+        let pane = pane.widget();
+        let scroller = any_height(&pane);
+        let vertical = gtk::Orientation::Vertical;
+        let (needed, natural, _, _) = pane.measure(vertical, PANE_WIDTH);
+        assert!(needed > 0);
+        let (least, full, _, _) = scroller.measure(vertical, PANE_WIDTH);
+        assert_eq!(least, 0, "GTK warns while the window changes height");
+        assert_eq!(full, natural, "the window ends at another height");
     }
 
     #[gtk::test]

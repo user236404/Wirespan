@@ -107,6 +107,20 @@ pub fn menu_at_pointer(popover: &impl IsA<gtk::Popover>) {
     popover.as_ref().set_position(gtk::PositionType::Bottom);
 }
 
+/// Attach a menu to `widget` for as long as the widget lives. GTK leaves
+/// letting go of it to the app, and warns about a menu left on a widget
+/// that is gone.
+pub fn attach_menu(popover: &impl IsA<gtk::Popover>, widget: &impl IsA<gtk::Widget>) {
+    let popover = popover.as_ref();
+    popover.set_parent(widget);
+    let popover = popover.downgrade();
+    widget.connect_destroy(move |_| {
+        if let Some(popover) = popover.upgrade() {
+            popover.unparent();
+        }
+    });
+}
+
 /// Apply this look's layout to the main window. Called once, from
 /// `ViaductWindow::new`.
 pub fn install(window: &crate::ui::window::ViaductWindow) {
@@ -196,4 +210,19 @@ fn empty_states(window: &crate::ui::window::ViaductWindow) {
         .get();
     timeline.set_opacity(0.0);
     timeline.set_can_target(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk::test]
+    fn a_menu_goes_with_its_widget() {
+        let label = gtk::Label::new(None);
+        let popover = gtk::PopoverMenu::from_model(gtk::gio::MenuModel::NONE);
+        attach_menu(&popover, &label);
+        assert!(popover.parent().is_some());
+        drop(label);
+        assert!(popover.parent().is_none(), "the menu was left behind");
+    }
 }
