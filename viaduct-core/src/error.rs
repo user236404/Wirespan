@@ -38,11 +38,11 @@ pub enum ViaductError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    #[error("credentials error: {0}")]
-    Credentials(String),
+    #[error("the desktop's keyring failed: {0}")]
+    Keyring(#[from] oo7::dbus::Error),
 
-    #[error(transparent)]
-    Generic(#[from] anyhow::Error),
+    #[error("the background permission request failed: {0}")]
+    Background(#[from] ashpd::Error),
 }
 
 impl From<rusqlite::Error> for ViaductError {

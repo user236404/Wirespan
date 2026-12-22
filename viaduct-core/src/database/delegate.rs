@@ -4,6 +4,7 @@
 
 use crate::database::accounts::Account;
 use crate::error::{NetworkError, Result, ViaductError};
+use crate::network::activity::ActivityLog;
 use crate::network::credentials::fetch_credentials;
 use crate::network::inoreader::{
     ConditionalGetHeaders, ItemIDType, ReaderAPICaller, ReaderAPIListResult, ReaderAPIVariant,
@@ -28,14 +29,51 @@ fn zone1_usage_near_limit(usage: i64, limit: i64) -> bool {
 /// (upstream passes `treatsForbiddenAsRateLimited: false`; a 403 here is
 /// an auth/token problem that `with_write_token` already retries).
 struct SyncRateLimiter {
+    /// The service's name, for the Activity Log.
+    service: &'static str,
     resume_at: tokio::sync::RwLock<Option<chrono::DateTime<chrono::Utc>>>,
 }
 
 impl SyncRateLimiter {
-    fn new() -> Self {
+    fn new(service: &'static str) -> Self {
         Self {
+            service,
             resume_at: tokio::sync::RwLock::new(None),
         }
+    }
+
+    /// Run a sync cycle unless a pause is in force. A 429 anywhere in it
+    /// pauses syncing instead of failing the refresh, mirroring NNW's
+    /// `catch where rateLimiter.isRateLimitError(error)`; other failures
+    /// go to the Activity Log.
+    async fn run(&self, sync: impl Future<Output = Result<()>> + Send) -> Result<()> {
+        if self.should_skip().await {
+            tracing::info!(
+                service = self.service,
+                "skipping sync; rate-limit pause still in force"
+            );
+            return Ok(());
+        }
+        let Err(e) = sync.await else {
+            return Ok(());
+        };
+        if let Some(retry_after_secs) = Self::retry_after_of(&e) {
+            self.note_rate_limited(retry_after_secs).await;
+            return Ok(());
+        }
+        // NNW `49dbebf67`: the error body rides the message, exactly
+        // upstream's `AccountError.message` append.
+        let server_response = match &e {
+            ViaductError::Network(n) => n
+                .server_response()
+                .map(|body| format!(" -- server response: {body}")),
+            _ => None,
+        };
+        ActivityLog::push_sync(
+            self.service,
+            format!("Sync failed: {e}{}", server_response.unwrap_or_default()),
+        );
+        Err(e)
     }
 
     /// True while a rate-limit pause is in force; an expired pause
@@ -56,13 +94,17 @@ impl SyncRateLimiter {
     async fn note_rate_limited(&self, retry_after_secs: u64) -> chrono::DateTime<chrono::Utc> {
         let resume_at = chrono::Utc::now() + chrono::Duration::seconds(retry_after_secs as i64);
         tracing::warn!(
+            service = self.service,
             ?resume_at,
-            "inoreader: rate limited; pausing syncing until then"
+            "rate limited; pausing syncing until then"
         );
-        crate::network::activity::ActivityLog::push_sync(format!(
-            "Sync paused until {} (rate limited)",
-            resume_at.to_rfc2822()
-        ));
+        ActivityLog::push_sync(
+            self.service,
+            format!(
+                "Sync paused until {} (rate limited)",
+                resume_at.to_rfc2822()
+            ),
+        );
         *self.resume_at.write().await = Some(resume_at);
         resume_at
     }
@@ -360,7 +402,7 @@ impl ReaderAPIAccountDelegate {
     pub fn for_variant(variant: ReaderAPIVariant, endpoint: Option<&str>) -> Self {
         Self {
             caller: ReaderAPICaller::with_endpoint(variant, endpoint),
-            rate_limiter: SyncRateLimiter::new(),
+            rate_limiter: SyncRateLimiter::new(variant.display_name()),
         }
     }
 
@@ -389,10 +431,11 @@ impl ReaderAPIAccountDelegate {
         tracing::info!(
             usage = limits.zone1_usage,
             limit = limits.zone1_limit,
-            "inoreader: skipping status downloads; Zone 1 API usage near the daily limit"
+            "skipping status downloads; Zone 1 API usage near the daily limit"
         );
-        crate::network::activity::ActivityLog::push_sync(
-            "Status downloads skipped: Inoreader API quota near the daily limit",
+        ActivityLog::push_sync(
+            self.variant().display_name(),
+            "Status downloads skipped: the API quota is near its daily limit",
         );
         true
     }
@@ -492,9 +535,7 @@ impl ReaderAPIAccountDelegate {
             // a list): nothing changed server-side, so skipping loses
             // nothing.
             _ => {
-                tracing::debug!(
-                    "inoreader: subscription/tag lists unmodified (304); reconcile skipped"
-                );
+                tracing::debug!("subscription/tag lists unmodified (304); reconcile skipped");
             }
         }
 
@@ -511,10 +552,7 @@ impl ReaderAPIAccountDelegate {
             let feed_ids = crate::database::accounts::opml_feed_ids(&account.load_opml().await?);
             if !feed_ids.is_empty() {
                 let removed = account.delete_non_decimal_articles(feed_ids).await?;
-                tracing::info!(
-                    removed,
-                    "inoreader: dropped articles stored under hashed ids"
-                );
+                tracing::info!(removed, "dropped articles stored under hashed ids");
                 account.db_info_set(&decimal_ids_key, "1").await?;
             }
         }
@@ -614,7 +652,7 @@ impl ReaderAPIAccountDelegate {
         // upstream treats the mark-as-read + unread-download pair as
         // atomic, so we skip or run the whole step, never half.
         if self.should_skip_status_downloads_to_conserve_quota().await {
-            tracing::debug!("inoreader: status reconcile skipped for quota");
+            tracing::debug!("status reconcile skipped for quota");
         } else {
             // NNW's `allForAccount` step: every item in the reading list
             // since the last article fetch (three months back on the
@@ -799,42 +837,12 @@ impl ReaderAPIAccountDelegate {
 impl AccountDelegate for ReaderAPIAccountDelegate {
     fn refresh_all(&self, account: Arc<Account>) -> DelegateFuture<'_, ()> {
         Box::pin(async move {
-            if self.rate_limiter.should_skip().await {
-                // NNW `52e78b29c` logs this skip to its Activity Log;
-                // ours rides the process-global log's Sync event.
-                tracing::info!("inoreader: skipping sync; rate-limit pause still in force");
-                return Ok(());
-            }
-            let auth_token = self.get_auth_token().await?;
-
-            // A 429 anywhere in the cycle pauses syncing instead of failing
-            // the refresh, mirroring NNW's
-            // `catch where rateLimiter.isRateLimitError(error)`.
-            match self.refresh_all_inner(&account, &auth_token).await {
-                Err(e) => match SyncRateLimiter::retry_after_of(&e) {
-                    Some(retry_after_secs) => {
-                        self.rate_limiter.note_rate_limited(retry_after_secs).await;
-                        Ok(())
-                    }
-                    None => {
-                        // NNW `49dbebf67`: the error body rides the
-                        // message — `-- server response: …`, exactly
-                        // upstream's `AccountError.message` append.
-                        let server_response = match &e {
-                            ViaductError::Network(n) => n
-                                .server_response()
-                                .map(|body| format!(" -- server response: {body}")),
-                            _ => None,
-                        };
-                        crate::network::activity::ActivityLog::push_sync(format!(
-                            "Sync failed: {e}{}",
-                            server_response.unwrap_or_default()
-                        ));
-                        Err(e)
-                    }
-                },
-                Ok(()) => Ok(()),
-            }
+            self.rate_limiter
+                .run(async {
+                    let auth_token = self.get_auth_token().await?;
+                    self.refresh_all_inner(&account, &auth_token).await
+                })
+                .await
         })
     }
 
@@ -980,26 +988,16 @@ impl AccountDelegate for ReaderAPIAccountDelegate {
             // subscriptions the upload never delivered, so an offline
             // import needs a re-run once online.
             let feeds = account.import_opml_internal(&path).await?;
-            match self.get_auth_token().await {
-                Ok(token) => match tokio::fs::read(&path).await {
-                    Ok(xml) => {
-                        if let Err(e) = self.caller.import_opml(&token, &xml).await {
-                            tracing::warn!(
-                                ?e,
-                                "inoreader: OPML upload failed; re-run the import once online or the subscriptions will be dropped at the next reconcile"
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(?e, "inoreader: could not re-read OPML for upload")
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(
-                        ?e,
-                        "inoreader: OPML upload skipped (no auth); subscriptions are local-only until an upload succeeds"
-                    );
-                }
+            let upload = async {
+                let token = self.get_auth_token().await?;
+                let xml = tokio::fs::read(&path).await?;
+                self.caller.import_opml(&token, &xml).await
+            };
+            if let Err(e) = upload.await {
+                tracing::warn!(
+                    ?e,
+                    "OPML upload failed; re-run the import once online or the subscriptions will be dropped at the next reconcile"
+                );
             }
             Ok(feeds)
         })
@@ -1059,7 +1057,7 @@ impl MinifluxAccountDelegate {
     pub fn new() -> Self {
         Self {
             caller: crate::network::miniflux::MinifluxAPICaller::new(),
-            rate_limiter: SyncRateLimiter::new(),
+            rate_limiter: SyncRateLimiter::new("Miniflux"),
             sending_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -1636,34 +1634,9 @@ impl MinifluxAccountDelegate {
 impl AccountDelegate for MinifluxAccountDelegate {
     fn refresh_all(&self, account: Arc<Account>) -> DelegateFuture<'_, ()> {
         Box::pin(async move {
-            if self.rate_limiter.should_skip().await {
-                tracing::info!("miniflux: skipping sync; rate-limit pause still in force");
-                return Ok(());
-            }
-            // A 429 anywhere in the cycle pauses syncing instead of
-            // failing the refresh, mirroring the Inoreader delegate.
-            match self.refresh_all_inner(&account).await {
-                Err(e) => match SyncRateLimiter::retry_after_of(&e) {
-                    Some(retry_after_secs) => {
-                        self.rate_limiter.note_rate_limited(retry_after_secs).await;
-                        Ok(())
-                    }
-                    None => {
-                        let server_response = match &e {
-                            ViaductError::Network(n) => n
-                                .server_response()
-                                .map(|body| format!(" -- server response: {body}")),
-                            _ => None,
-                        };
-                        crate::network::activity::ActivityLog::push_sync(format!(
-                            "Sync failed: {e}{}",
-                            server_response.unwrap_or_default()
-                        ));
-                        Err(e)
-                    }
-                },
-                Ok(()) => Ok(()),
-            }
+            self.rate_limiter
+                .run(self.refresh_all_inner(&account))
+                .await
         })
     }
 
@@ -1680,26 +1653,15 @@ impl AccountDelegate for MinifluxAccountDelegate {
             // the next reconcile adopts it; an upload that failed needs
             // a re-run once online.
             let feeds = account.import_opml_internal(&path).await?;
-            match (self.endpoint(&account).await, self.credentials().await) {
-                (Ok(endpoint), Ok(credentials)) => match tokio::fs::read(&path).await {
-                    Ok(bytes) => {
-                        let xml = String::from_utf8_lossy(&bytes).into_owned();
-                        if let Err(e) = self.caller.import_opml(&endpoint, &credentials, &xml).await
-                        {
-                            tracing::warn!(
-                                ?e,
-                                "miniflux: OPML upload failed; re-run the import once online"
-                            );
-                        }
-                    }
-                    Err(e) => tracing::warn!(?e, "miniflux: could not re-read OPML for upload"),
-                },
-                (Err(e), _) | (_, Err(e)) => {
-                    tracing::warn!(
-                        ?e,
-                        "miniflux: OPML upload skipped (no endpoint or credentials)"
-                    );
-                }
+            let upload = async {
+                let endpoint = self.endpoint(&account).await?;
+                let credentials = self.credentials().await?;
+                let xml = tokio::fs::read(&path).await?;
+                let xml = String::from_utf8_lossy(&xml);
+                self.caller.import_opml(&endpoint, &credentials, &xml).await
+            };
+            if let Err(e) = upload.await {
+                tracing::warn!(?e, "OPML upload failed; re-run the import once online");
             }
             Ok(feeds)
         })
@@ -1975,7 +1937,7 @@ mod tests {
     /// 429 lands; the pause blocks; expiry clears itself.
     #[tokio::test]
     async fn rate_limiter_blocks_until_resume_time_passes() {
-        let limiter = SyncRateLimiter::new();
+        let limiter = SyncRateLimiter::new("Test");
         assert!(
             !limiter.should_skip().await,
             "no pause before the first 429"
@@ -1997,6 +1959,38 @@ mod tests {
             limiter.resume_at.read().await.is_none(),
             "expired pause is cleared"
         );
+    }
+
+    /// A 429 pauses the account without failing the refresh; any other
+    /// error fails it and is logged under the service's own name.
+    #[tokio::test]
+    async fn sync_cycles_pause_on_429_and_log_other_failures() {
+        let http = |status| {
+            ViaductError::Network(NetworkError::HttpStatus {
+                status,
+                response_body: Some("maintenance".into()),
+            })
+        };
+        let limiter = SyncRateLimiter::new("Test Reader");
+        assert!(limiter.run(async { Err(http(503)) }).await.is_err());
+        let logged = ActivityLog::global().snapshot();
+        let event = logged
+            .iter()
+            .find(|e| e.feed_name.as_deref() == Some("Test Reader sync"))
+            .expect("the failure is in the Activity Log");
+        assert!(format!("{:?}", event.kind).contains("maintenance"));
+
+        let limited = ViaductError::Network(NetworkError::RateLimited {
+            retry_after_secs: 60,
+        });
+        assert!(limiter.run(async { Err(limited) }).await.is_ok());
+        let mut ran = false;
+        let paused = limiter.run(async {
+            ran = true;
+            Ok(())
+        });
+        assert!(paused.await.is_ok());
+        assert!(!ran, "nothing is sent during a pause");
     }
 
     /// retry_after_secs: 0 is the placeholder convention, never a pause.
@@ -2024,7 +2018,7 @@ mod tests {
             None
         );
 
-        let limiter = SyncRateLimiter::new();
+        let limiter = SyncRateLimiter::new("Test");
         limiter.note_rate_limited(0).await;
         assert!(
             !limiter.should_skip().await,

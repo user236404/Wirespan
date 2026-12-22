@@ -130,13 +130,14 @@ impl ActivityLog {
         LOG.get_or_init(ActivityLog::new).clone()
     }
 
-    /// Account-level sync event (see `ActivityKind::Sync`).
-    pub fn push_sync(detail: impl Into<String>) {
+    /// Account-level sync event (see `ActivityKind::Sync`) of the account
+    /// on `service`.
+    pub fn push_sync(service: &str, detail: impl Into<String>) {
         Self::global().push(ActivityEvent {
             at: Utc::now(),
             feed_id: String::new(),
             feed_url: String::new(),
-            feed_name: Some("Inoreader sync".to_string()),
+            feed_name: Some(format!("{service} sync")),
             kind: ActivityKind::Sync {
                 detail: detail.into(),
             },

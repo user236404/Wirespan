@@ -23,7 +23,6 @@ pub mod article_renderer;
 pub mod article_renderer_widget;
 pub mod article_video;
 pub mod avatar;
-pub mod batch;
 pub mod dinosaurs_dialog;
 pub mod error_log_dialog;
 pub mod image_shrink;

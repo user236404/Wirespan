@@ -280,150 +280,107 @@ impl ViaductWindow {
         }
     }
 
-    /// Shared body of `act_refresh` and `act_refresh_periodic`. Drives
-    /// `AccountRefresher::refresh_feeds[_forced]` over the full OPML.
-    /// Refresher needs a tokio runtime context, so we dispatch on the
-    /// global runtime. Tallies `new_articles` across the whole cycle
-    /// and routes the count back to the GTK thread for an optional
-    /// desktop notification.
+    /// Shared body of `act_refresh` and `act_refresh_periodic`: refresh
+    /// every feed, or sync the account.
     fn start_refresh(&self, force: bool) {
-        // v2.6.13: re-entry guard. The periodic-refresh
-        // `glib::timeout_add_seconds_local` calls into this directly,
-        // bypassing the action-group disable that
-        // `set_refresh_in_progress(true)` installs for menu/keyboard
-        // entry points. At normal 30-min cadence this is harmless,
-        // but at sub-cycle-duration cadence the timer fires another
-        // refresh before the previous one completes, stacking N
-        // overlapping cycles — each allocates its own per-cycle state,
-        // so peak appears as N × per-cycle delta.
-        // `refresh_progress_source` is `Some` for the duration of a
-        // cycle; checking it tells us whether we're already running.
+        self.run_refresh(None, force);
+    }
+
+    /// Fetch feeds that were just added (Add Feed, OPML import). Forced:
+    /// the user asked for them, so conditional GET doesn't apply.
+    pub(crate) fn refresh_specific_feeds(&self, feeds: Vec<Feed>) {
+        self.run_refresh(Some(feeds), true);
+    }
+
+    /// Run a refresh cycle on the global runtime and show what it brought:
+    /// for the feeds in `only`, or for all of them.
+    fn run_refresh(&self, only: Option<Vec<Feed>>, force: bool) {
+        // `refresh_progress_source` is `Some` while a cycle runs. The timer
+        // doesn't go through the action `set_refresh_in_progress` disables,
+        // so without this check a short interval stacked cycles, each with
+        // memory of its own. Feeds just added are in the OPML by now, so
+        // the next cycle has them.
         if self.imp().refresh_progress_source.borrow().is_some() {
-            tracing::debug!("start_refresh: skipping — previous cycle still in flight");
+            tracing::debug!("refresh skipped: the previous cycle is still running");
             return;
         }
+        let whole_cycle = only.is_none();
         let account = self.account();
-        let activity_log = Some(self.activity_log());
-        let window_weak = self.downgrade();
+        let activity_log = self.activity_log();
         let retention_days = current_retention_days();
         let progress = RefreshProgress::new();
-        let progress_for_runtime = progress.clone();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<RefreshTally>();
-        crate::spawn_on_runtime(async move {
-            let opml = match account.load_opml().await {
-                Ok(o) => o,
-                Err(e) => {
-                    tracing::warn!(?e, "refresh: OPML load failed");
-                    let _ = done_tx.send(RefreshTally::default());
-                    return;
-                }
+        self.set_refresh_in_progress(true);
+        self.show_refresh_progress(progress.clone());
+        let cycle = crate::spawn_on_runtime(async move {
+            let feeds = match only {
+                Some(feeds) => feeds,
+                None => match account.load_opml().await {
+                    Ok(opml) => {
+                        let folders = opml.folders.into_iter().flat_map(|f| f.feeds);
+                        opml.standalone_feeds.into_iter().chain(folders).collect()
+                    }
+                    Err(e) => {
+                        tracing::warn!(?e, "refresh: OPML load failed");
+                        return RefreshTally::default();
+                    }
+                },
             };
-            let mut feeds: Vec<Feed> = Vec::new();
-            feeds.extend(opml.standalone_feeds.iter().cloned());
-            for folder in &opml.folders {
-                feeds.extend(folder.feeds.iter().cloned());
-            }
-            if feeds.is_empty() {
-                // v4.4.3 (issue #1): an empty local list used to skip
-                // the whole cycle — including the account delegate's
-                // remote sync, whose reconcile is what populates the
-                // list from the server. A fresh Inoreader login could
-                // therefore never pull its subscriptions: the bootstrap
-                // sync only ever ran for non-empty lists. Run the sync
-                // half; per-feed fetching is empty by definition.
-                let (opml_changed, sync_error) = sync_and_compare_opml(&account).await;
-                let _ = done_tx.send(RefreshTally {
-                    feeds_attempted: 0,
-                    // A sync that fills an empty list is the account's
-                    // first download, not news: drop its counts.
-                    per_feed_new: {
-                        account.take_synced_new_counts();
-                        std::collections::HashMap::new()
-                    },
-                    per_feed_new_articles: std::collections::HashMap::new(),
-                    opml_changed,
-                    sync_error,
-                    synced: !account.is_local_account(),
-                });
-                return;
-            }
-            let paired = pair_feeds_with_settings(&account, feeds).await;
-            let tally = run_refresh_with_tally(
+            // An empty list still syncs: a new account's sync is what
+            // fills it (issue #1).
+            let first_download = feeds.is_empty();
+            let mut tally = run_refresh_with_tally(
                 account,
-                paired,
+                feeds,
                 retention_days,
                 force,
-                Some(progress_for_runtime),
+                progress,
                 activity_log,
             )
             .await;
-            let _ = done_tx.send(tally);
+            if first_download {
+                // Not news: no counts, no notifications.
+                tally.per_feed_new.clear();
+            }
+            tally
         });
-        self.imp().batch_update.start();
-        self.set_refresh_in_progress(true);
-        self.show_refresh_progress(progress);
+        let weak = self.downgrade();
         glib::spawn_future_local(async move {
-            let Ok(tally) = done_rx.await else {
-                if let Some(window) = window_weak.upgrade() {
-                    window.imp().batch_update.end();
-                    window.set_refresh_in_progress(false);
-                    window.hide_refresh_progress();
-                }
+            let tally = cycle.await;
+            let Some(window) = weak.upgrade() else {
                 return;
             };
-            if let Some(window) = window_weak.upgrade() {
-                // v2.6.15: when run-in-background hid the window,
-                // skip the toast (no visible target) and the
-                // timeline ListStore repopulate (wasted work — the
-                // user can't see it, and `main.rs build_ui` already
-                // calls `reload_current_timeline` on re-summon).
-                // Pre-v2.6.15 we unconditionally repopulated the
-                // timeline every cycle while hidden, allocating
-                // ~20-30 MB of `ArticleNode` + `Article` structs +
-                // spawning a video-thumb fetch per row. The desktop
-                // notification + sidebar unread-count refresh stay
-                // unconditional: notifications go through the OS
-                // regardless of window visibility, and the unread
-                // walk is a cheap DB query so badges are accurate
-                // the moment the user re-shows the window.
-                window.dispatch_refresh_notification(&tally);
-                // v4.4.3 (issue #1): the account sync may have changed
-                // the OPML tree (bootstrap reconcile, server-side
-                // subscription change); rebuild the sidebar so the
-                // change shows without a restart.
-                if tally.opml_changed {
-                    window.reload_sidebar_after_opml_change();
-                }
-                // v4.4.3 (issue #1): surface the one actionable sync
-                // failure. The toast texts itself with the exact fix,
-                // so the user isn't left guessing why refresh produced
-                // nothing.
-                if let Some(message) = &tally.sync_error {
-                    window.show_toast_public(message);
-                }
-                window.refresh_unread_counts();
-                if window.is_visible() {
-                    window.show_refresh_toast(&tally);
-                    // First-run affordance: the startup selection is the
-                    // "Smart Feeds" group header, whose timeline is empty
-                    // by design. After a cycle that actually brought
-                    // articles in, land on the first feed so the fetched
-                    // articles are visible without the user having to know
-                    // to click a feed.
-                    if tally.total_new_articles() > 0 && window.selection_is_group_header() {
-                        window.select_first_feed();
-                    }
-                    // Re-fetch the timeline for the currently-selected sidebar
-                    // item so newly-fetched articles appear without the user
-                    // having to click around. Without this, the timeline shows
-                    // stale (often empty) results until the next sidebar click.
-                    window.reload_current_timeline();
-                }
-                window.imp().batch_update.end();
-                window.set_refresh_in_progress(false);
-                window.hide_refresh_progress();
+            match tally {
+                Ok(tally) => window.show_refreshed(&tally, whole_cycle),
+                Err(e) => tracing::error!(?e, "refresh cycle crashed"),
             }
+            window.set_refresh_in_progress(false);
+            window.hide_refresh_progress();
         });
+    }
+
+    fn show_refreshed(&self, tally: &RefreshTally, whole_cycle: bool) {
+        self.dispatch_refresh_notification(tally);
+        // The sync may have changed the subscriptions (issue #1).
+        if tally.opml_changed {
+            self.reload_sidebar_after_opml_change();
+        }
+        self.refresh_unread_counts();
+        // Hidden in the background there is nobody to show the rest to, and
+        // the timeline's rows would cost some 20 to 30 MB. `main.rs
+        // build_ui` reloads it when the window comes back.
+        if !self.is_visible() {
+            return;
+        }
+        if whole_cycle || tally.sync_error.is_some() {
+            self.show_refresh_toast(tally);
+        }
+        // First-run affordance: the startup selection is the "Smart Feeds"
+        // group header, whose timeline is empty by design. After a cycle
+        // that brought articles, land on the first feed so they show.
+        if whole_cycle && tally.total_new_articles() > 0 && self.selection_is_group_header() {
+            self.select_first_feed();
+        }
+        self.reload_current_timeline();
     }
 
     /// Bring the sidebar's per-feed error marks up to date with the
@@ -441,14 +398,10 @@ impl ViaductWindow {
             });
     }
 
-    /// Toast feedback so a refresh that produces no visible state change
-    /// is at least surfaced. Dismissed automatically by `AdwToast`.
     /// Flip the sync button's icon → spinner. Call at refresh start;
     /// pair with `set_refresh_in_progress(false)` at completion. Also
     /// disables the `win.refresh` action while the cycle runs so a
-    /// double-click can't kick off a parallel refresher (which would
-    /// double the network load and produce mismatched batch_update
-    /// start/end pairs).
+    /// double-click can't kick off a parallel refresher.
     pub(crate) fn set_refresh_in_progress(&self, on: bool) {
         // Sync-button visual state (spinner ↔ icon) lives on SidebarView.
         // The action-disable path stays here because the gio action
@@ -534,7 +487,13 @@ impl ViaductWindow {
             .set_text(&format_last_refresh(Some(now)));
     }
 
+    /// Toast feedback, so that a refresh that changes nothing visible is
+    /// at least surfaced.
     fn show_refresh_toast(&self, tally: &RefreshTally) {
+        if let Some(error) = &tally.sync_error {
+            self.show_toast(error);
+            return;
+        }
         let total = tally.total_new_articles();
         // A sync account's feeds are fetched by its server, so it attempts
         // no feeds itself; it used to be told its subscription list was
@@ -566,7 +525,7 @@ impl ViaductWindow {
                 if total == 1 { "" } else { "s" },
             )
         };
-        self.show_toast_public(&msg);
+        self.show_toast(&msg);
     }
 
     /// Show desktop notifications for a refresh cycle's new articles:
@@ -746,78 +705,6 @@ impl ViaductWindow {
             !per_feed
         });
     }
-    pub(crate) fn refresh_specific_feeds(&self, feeds: Vec<Feed>) {
-        // v2.6.13: same re-entry guard as `act_refresh`. Used by the
-        // OPML-import + Add Feed paths; if a refresh is already
-        // running we skip and let the in-flight cycle pick up the
-        // new feeds at next cycle (Account::add_feed has already
-        // persisted them to OPML so they'll be in the next pair).
-        if self.imp().refresh_progress_source.borrow().is_some() {
-            tracing::debug!("refresh_specific_feeds: skipping — previous cycle still in flight");
-            return;
-        }
-        let account = self.account();
-        let activity_log = Some(self.activity_log());
-        let window_weak = self.downgrade();
-        let retention_days = current_retention_days();
-        let progress = RefreshProgress::new();
-        let progress_for_runtime = progress.clone();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<RefreshTally>();
-        self.set_refresh_in_progress(true);
-        self.show_refresh_progress(progress);
-        crate::spawn_on_runtime(async move {
-            let paired = pair_feeds_with_settings(&account, feeds).await;
-            // Force=true: post-import re-fetch is also an explicit user
-            // intent, not auto-refresh.
-            let tally = run_refresh_with_tally(
-                account,
-                paired,
-                retention_days,
-                true,
-                Some(progress_for_runtime),
-                activity_log,
-            )
-            .await;
-            let _ = done_tx.send(tally);
-        });
-        glib::spawn_future_local(async move {
-            let Ok(tally) = done_rx.await else {
-                if let Some(window) = window_weak.upgrade() {
-                    window.set_refresh_in_progress(false);
-                    window.hide_refresh_progress();
-                }
-                return;
-            };
-            if let Some(window) = window_weak.upgrade() {
-                // v2.6.15: same hidden-window short-circuit as
-                // `act_refresh`. Notifications + sidebar unread-count
-                // refresh stay unconditional; the timeline ListStore
-                // repopulate waits until the user re-summons the
-                // window (`main.rs build_ui` calls it on re-show).
-                window.dispatch_refresh_notification(&tally);
-                // v4.4.3 (issue #1): the account sync may have changed
-                // the OPML tree (bootstrap reconcile, server-side
-                // subscription change); rebuild the sidebar so the
-                // change shows without a restart.
-                if tally.opml_changed {
-                    window.reload_sidebar_after_opml_change();
-                }
-                // v4.4.3 (issue #1): surface the one actionable sync
-                // failure. The toast texts itself with the exact fix,
-                // so the user isn't left guessing why refresh produced
-                // nothing.
-                if let Some(message) = &tally.sync_error {
-                    window.show_toast_public(message);
-                }
-                window.refresh_unread_counts();
-                if window.is_visible() {
-                    window.reload_current_timeline();
-                }
-                window.set_refresh_in_progress(false);
-                window.hide_refresh_progress();
-            }
-        });
-    }
 }
 
 /// Pair each feed with its persisted FeedSettings (or a blank one if the
@@ -929,7 +816,7 @@ impl NewArticle {
         let title = article
             .title
             .as_deref()
-            .map(|t| crate::text::sanitized_title(t.trim(), false))
+            .map(crate::ui::timeline::title_text)
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "Untitled".to_string());
         Self {
@@ -990,19 +877,7 @@ fn plan_feed_notifications(
     FeedNotifications { articles, rest }
 }
 
-/// Run a refresh cycle and return the total `new_articles` count across all
-/// `ArticleChanges` batches the refresher emitted. Drops the refresher
-/// before awaiting the drain task so all `changes_tx` clones close and the
-/// drain returns naturally. `retention_days` is forwarded to `update_feed`
-/// for the per-feed prune.
-/// Result of a refresh cycle, broken out so the UI can render a toast or
-/// a desktop notification with both numbers.
-///
-/// **v2.4.0**: now tracks new-article counts **per feed** (`per_feed_new`)
-/// in addition to the feed-attempt count, so `dispatch_refresh_notification`
-/// can fire one `gio::Notification` per feed with `new_article_notifications_enabled`
-/// set in `FeedSettings`. The `total_new_articles()` accessor sums the
-/// values for the existing toast / global-summary callers.
+/// What a refresh cycle brought, for the toast and the notifications.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct RefreshTally {
     pub feeds_attempted: usize,
@@ -1018,9 +893,7 @@ pub(crate) struct RefreshTally {
     /// caller must rebuild the sidebar for it to show without a
     /// restart.
     pub opml_changed: bool,
-    /// v4.4.3 (issue #1): the one actionable account-sync failure, for
-    /// a toast. `Some` only for a missing Inoreader app registration;
-    /// other sync failures stay log-only.
+    /// Why the account didn't sync, for the toast.
     pub sync_error: Option<String>,
     /// The cycle was a sync account's: the server fetches its feeds, so
     /// `feeds_attempted` is 0 and says nothing about the subscriptions.
@@ -1033,13 +906,17 @@ impl RefreshTally {
     }
 }
 
+/// Fetch the feeds of a local account, or sync another. Drops the refresher
+/// before awaiting the drain task so all `changes_tx` clones close and the
+/// drain returns naturally. `retention_days` is forwarded to `update_feed`
+/// for the per-feed prune.
 async fn run_refresh_with_tally(
     account: Arc<Account>,
-    paired: Vec<(Feed, crate::models::FeedSettings)>,
+    feeds: Vec<Feed>,
     retention_days: i64,
     force: bool,
-    progress: Option<RefreshProgress>,
-    activity_log: Option<Arc<crate::network::activity::ActivityLog>>,
+    progress: RefreshProgress,
+    activity_log: Arc<crate::network::activity::ActivityLog>,
 ) -> RefreshTally {
     // A sync account's feeds (Miniflux and Inoreader) are fetched by the
     // server itself; the delegate's sync is the entire content path. The
@@ -1047,18 +924,17 @@ async fn run_refresh_with_tally(
     // articles by RSS-guid while the sync keys them by the server's item
     // id, so the same article would land in the database twice under two
     // ids with its status split between them. The cycle becomes sync-only.
-    let (paired, feeds_attempted): (Vec<_>, usize) = if !account.is_local_account() {
-        (Vec::new(), 0)
+    let paired = if account.is_local_account() {
+        pair_feeds_with_settings(&account, feeds).await
     } else {
-        let n = paired.len();
-        (paired, n)
+        Vec::new()
     };
+    let feeds_attempted = paired.len();
     // v2.6.10: publish the total to the GTK side BEFORE running so the
     // poll loop can switch from indeterminate-pulse to fraction mode.
-    if let Some(p) = progress.as_ref() {
-        p.total
-            .store(feeds_attempted, std::sync::atomic::Ordering::Relaxed);
-    }
+    progress
+        .total
+        .store(feeds_attempted, std::sync::atomic::Ordering::Relaxed);
     // v2.6.3 + v2.6.16: pre-cycle peak + breakdown so the post-cycle
     // line carries deltas. The breakdown (anon_mb / file_mb /
     // shmem_mb) localises growth — anon_mb climbing means heap
@@ -1101,14 +977,10 @@ async fn run_refresh_with_tally(
         }
         (per_feed, per_feed_articles)
     });
-    let mut refresher =
-        crate::network::AccountRefresher::new(account.clone(), changes_tx, retention_days);
-    if let Some(p) = progress.as_ref() {
-        refresher = refresher.with_completion_counter(p.completed.clone());
-    }
-    if let Some(log) = activity_log {
-        refresher = refresher.with_activity_log(log);
-    }
+    let refresher =
+        crate::network::AccountRefresher::new(account.clone(), changes_tx, retention_days)
+            .with_completion_counter(progress.completed)
+            .with_activity_log(activity_log);
     if force {
         refresher.refresh_feeds_forced(paired).await;
     } else {
@@ -1173,11 +1045,9 @@ async fn run_refresh_with_tally(
 /// never syncs and never changes the tree. The compare lets the
 /// caller rebuild the sidebar when the server added, removed, moved,
 /// or renamed a feed — previously such changes only appeared after an
-/// app restart. The second value is a user-facing error for the one
-/// failure with an actionable fix: a missing Inoreader app
-/// registration (every call would 403 "AppId required!"), which
-/// replaces the doomed network round trip. Other sync failures keep
-/// the log-only shape they always had.
+/// app restart. The second value says why the sync failed, for the user.
+/// A missing Inoreader app registration (every call would 403 "AppId
+/// required!") is told without the doomed network round trip.
 async fn sync_and_compare_opml(account: &Arc<Account>) -> (bool, Option<String>) {
     if account.is_local_account() {
         return (false, None);
@@ -1205,17 +1075,29 @@ async fn sync_and_compare_opml(account: &Arc<Account>) -> (bool, Option<String>)
             return (false, None);
         }
     };
-    if let Err(e) = account.sync_with_remote().await {
-        tracing::warn!(?e, "account sync failed; feeds refreshed regardless");
-    }
+    // A sync that fails half way may still have changed the list.
+    let error = account.sync_with_remote().await.err().map(|e| {
+        tracing::warn!(?e, "account sync failed");
+        sync_failure_message(&e)
+    });
     let after = match account.load_opml().await {
         Ok(opml) => opml_tree_signature(&opml),
         Err(e) => {
             tracing::warn!(?e, "refresh: OPML load failed after account sync");
-            return (false, None);
+            return (false, error);
         }
     };
-    (before != after, None)
+    (before != after, error)
+}
+
+fn sync_failure_message(error: &crate::error::ViaductError) -> String {
+    use crate::error::{NetworkError, ViaductError};
+    match error {
+        ViaductError::Network(NetworkError::Http(e)) if e.is_connect() || e.is_timeout() => {
+            "Couldn't sync: the server can't be reached.".to_string()
+        }
+        e => format!("Couldn't sync: {e}."),
+    }
 }
 
 /// Identity signature of the OPML tree: one entry per (folder, feed,

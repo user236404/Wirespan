@@ -70,7 +70,6 @@ pub(crate) mod imp {
         /// AccountRefresher constructed by the window. Read-only
         /// snapshot consumed by the Activity dialog.
         pub activity_log: OnceCell<Arc<crate::network::activity::ActivityLog>>,
-        pub batch_update: crate::ui::batch::BatchUpdate,
         /// Right-click context-menu state for the timeline (v1.7.1). The
         /// sidebar's equivalent right_clicked_feed/folder cells live on
         /// `SidebarView` (v2.0.0-pre3). Window-level action bodies read
@@ -341,21 +340,6 @@ impl ViaductWindow {
             .expect("ViaductWindow constructed without ImageCache")
     }
 
-    /// Toast surface for adjacent UI modules (Add Feed dialog and the
-    /// future context-menu actions). Same wrapper `show_toast` uses
-    /// internally; this is just a `pub` re-export so the dialog can
-    /// surface success / failure feedback through the same channel.
-    pub fn show_toast_public(&self, message: &str) {
-        self.show_toast(message);
-    }
-
-    /// Re-export for the Add Feed dialog: kicks off a one-shot refresh
-    /// of just the supplied feeds (the freshly-added one). Same body as
-    /// the OPML-import path uses.
-    pub fn refresh_specific_feeds_public(&self, feeds: Vec<crate::models::Feed>) {
-        self.refresh_specific_feeds(feeds);
-    }
-
     /// Take the window off the screen now, not when the main loop next
     /// runs: hiding only queues the request, and flushing sends it.
     fn leave_screen(&self) {
@@ -437,21 +421,21 @@ impl ViaductWindow {
     /// Read the current OPML's folder names so the Add Feed dialog can
     /// populate its folder dropdown. Thin pass-through to the
     /// `SidebarView` accessor.
-    pub fn list_folder_names_public(&self) -> Vec<String> {
+    pub fn list_folder_names(&self) -> Vec<String> {
         self.imp().sidebar_view.get().list_folder_names()
     }
 
     /// NNW `b4361413f` (#4221): the folder the Add Feed dialog
     /// preselects mirrors the current sidebar selection. Thin
     /// pass-through to the `SidebarView` accessor.
-    pub fn selected_add_feed_folder_public(&self) -> Option<String> {
+    pub fn selected_add_feed_folder(&self) -> Option<String> {
         self.imp().sidebar_view.get().selected_add_feed_folder()
     }
 
     /// Snapshot of the in-memory OPML tree for the Add Feed dialog's
     /// already-subscribed check (NNW `7ea15d7f7`). `None` before the
     /// startup load lands; the check then no-ops and the add proceeds.
-    pub fn opml_snapshot_public(&self) -> Option<std::rc::Rc<crate::database::opml::OpmlFile>> {
+    pub fn opml_snapshot(&self) -> Option<std::rc::Rc<crate::database::opml::OpmlFile>> {
         self.imp().sidebar_view.get().opml_snapshot()
     }
 
@@ -2510,15 +2494,15 @@ impl ViaductWindow {
             };
             match rx.await {
                 Ok(Ok(true)) => {
-                    window.show_toast_public(&format!("Removed Smart Feed “{name}”."));
+                    window.show_toast(&format!("Removed Smart Feed “{name}”."));
                     window.reload_custom_smart_feeds();
                 }
                 Ok(Ok(false)) => {
-                    window.show_toast_public("Smart Feed wasn't found.");
+                    window.show_toast("Smart Feed wasn't found.");
                 }
                 Ok(Err(e)) => {
                     tracing::warn!(?e, "delete_smart_feed failed");
-                    window.show_toast_public("Couldn't remove Smart Feed.");
+                    window.show_toast("Couldn't remove Smart Feed.");
                 }
                 Err(_) => {}
             }
@@ -2770,7 +2754,8 @@ impl ViaductWindow {
         });
     }
 
-    fn show_toast(&self, message: &str) {
+    /// A line of feedback at the bottom of the window.
+    pub(crate) fn show_toast(&self, message: &str) {
         let imp = self.imp();
         imp.toast_label.set_text(message);
         imp.toast_revealer.set_reveal_child(true);

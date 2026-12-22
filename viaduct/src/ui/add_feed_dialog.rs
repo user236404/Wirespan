@@ -64,7 +64,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
     // sidebar selection (selected feed → its folder; folder → itself;
     // otherwise top-level). Index +1 skips the "None" row.
     let initial_folder_index = parent
-        .selected_add_feed_folder_public()
+        .selected_add_feed_folder()
         .and_then(|name| folder_names.iter().position(|n| *n == name))
         .map_or(0, |idx| (idx + 1) as u32);
     folder_drop_down.set_selected(initial_folder_index);
@@ -162,7 +162,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
             // NNW `7ea15d7f7` (#3758), site 1: an exact match on the
             // entered URL short-circuits before discovery — no network
             // round trip for a feed that's already subscribed.
-            if let Some(opml) = parent.opml_snapshot_public()
+            if let Some(opml) = parent.opml_snapshot()
                 && let Some(existing) = existing_feed_with_url(&opml, url_input.trim())
             {
                 let names = containing_folder_names(&opml, &existing.url);
@@ -229,7 +229,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
                 // resolution), so re-check the resolved feed URL before
                 // the add — the entered URL is not the only key a
                 // subscription can exist under.
-                if let Some(opml) = parent.opml_snapshot_public()
+                if let Some(opml) = parent.opml_snapshot()
                     && let Some(existing) = existing_feed_with_url(&opml, &discovered.feed_url)
                 {
                     let names = containing_folder_names(&opml, &existing.url);
@@ -271,9 +271,9 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
                                 tracing::warn!(?e, "reader-view default upsert failed");
                             }
                         }
-                        parent.show_toast_public(&format!("Added “{display_name}”."));
+                        parent.show_toast(&format!("Added “{display_name}”."));
                         parent.reload_sidebar_after_opml_change();
-                        parent.refresh_specific_feeds_public(vec![feed]);
+                        parent.refresh_specific_feeds(vec![feed]);
                         if let Some(d) = dialog_inner.upgrade() {
                             d.close();
                         }
@@ -308,7 +308,7 @@ pub fn present_with_url(parent: &ViaductWindow, url: Option<&str>) {
 /// can pick from in the dialog. Doesn't hit the network or the DB —
 /// we just walk the in-memory sidebar tree the window already has.
 fn list_folder_names(parent: &ViaductWindow) -> Vec<String> {
-    parent.list_folder_names_public()
+    parent.list_folder_names()
 }
 
 /// Port of NNW `Account.existingFeed(withURL:)` (`7ea15d7f7`): the

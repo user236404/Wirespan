@@ -331,7 +331,7 @@ pub fn present(parent: &ViaductWindow) {
         };
         let name = name_entry.text().trim().to_string();
         if name.is_empty() {
-            window.show_toast_public("Give your Smart Feed a name first.");
+            window.show_toast("Give your Smart Feed a name first.");
             return;
         }
         let conditions: Vec<Condition> = rule_rows_for_save
@@ -340,7 +340,7 @@ pub fn present(parent: &ViaductWindow) {
             .filter_map(|r| r.to_condition())
             .collect();
         if conditions.is_empty() {
-            window.show_toast_public("Add at least one non-empty condition.");
+            window.show_toast("Add at least one non-empty condition.");
             return;
         }
         let feed = SmartFeed {
@@ -362,12 +362,12 @@ pub fn present(parent: &ViaductWindow) {
             };
             match rx.await {
                 Ok(Ok(name)) => {
-                    window.show_toast_public(&format!("Smart Feed “{name}” added."));
+                    window.show_toast(&format!("Smart Feed “{name}” added."));
                     window.reload_custom_smart_feeds();
                 }
                 Ok(Err(e)) => {
                     tracing::warn!(?e, "add_smart_feed failed");
-                    window.show_toast_public("Couldn't save the Smart Feed.");
+                    window.show_toast("Couldn't save the Smart Feed.");
                 }
                 Err(_) => {
                     tracing::warn!("add_smart_feed task aborted");

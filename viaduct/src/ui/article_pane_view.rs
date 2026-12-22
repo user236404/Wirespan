@@ -589,12 +589,6 @@ impl ArticlePaneView {
         self.web_view().is_some_and(|wv| wv.grab_focus())
     }
 
-    /// Read the current article's preferred URL. Used by `act_copy_url` /
-    /// `act_open_in_browser` on the window when the timeline isn't focused.
-    pub fn current_article_url(&self) -> Option<String> {
-        self.imp().display.borrow().article_url.clone()
-    }
-
     /// Whether a reader-view extraction is currently active. Used by the
     /// window's keyboard-shortcut path to decide whether toggling reader
     /// is meaningful.

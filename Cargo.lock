@@ -3133,16 +3133,10 @@ name = "viaduct"
 version = "4.5.0"
 dependencies = [
  "ammonia",
- "anyhow",
- "ashpd",
  "chrono",
- "crossbeam-channel",
  "gtk4",
  "ksni",
- "lru",
- "md-5",
  "mimalloc",
- "oo7",
  "readability",
  "reqwest",
  "serde",
@@ -3161,7 +3155,6 @@ dependencies = [
 name = "viaduct-core"
 version = "4.5.0"
 dependencies = [
- "anyhow",
  "ashpd",
  "chrono",
  "crossbeam-channel",

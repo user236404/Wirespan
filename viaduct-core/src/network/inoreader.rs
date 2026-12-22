@@ -160,11 +160,6 @@ impl ReaderAPIVariant {
         }
     }
 
-    /// The variant stored under `id`, the inverse of [`Self::keyring_id`].
-    pub fn from_keyring_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|v| v.keyring_id() == id)
-    }
-
     /// Whether requests carry Inoreader's `AppId`/`AppKey` pair. Only
     /// Inoreader asks for one.
     pub fn sends_app_credentials(&self) -> bool {
@@ -1646,17 +1641,6 @@ mod tests {
             join_endpoint(&inoreader, ReaderAPIEndpoints::Token.path()).as_str(),
             "https://www.inoreader.com/reader/api/0/token"
         );
-    }
-
-    #[test]
-    fn keyring_ids_round_trip() {
-        for variant in ReaderAPIVariant::ALL {
-            assert_eq!(
-                ReaderAPIVariant::from_keyring_id(variant.keyring_id()),
-                Some(variant)
-            );
-        }
-        assert_eq!(ReaderAPIVariant::from_keyring_id("miniflux"), None);
     }
 
     #[test]

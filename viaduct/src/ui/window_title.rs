@@ -3,10 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
 //! The `adw::WindowTitle` replacement (Phase 20c, spec.md §12.5): a centred
-//! title over an optional dim subtitle, for the article pane's header bar.
-//! Both lines ellipsize. A `gtk::Widget` subclass so the header bar's
-//! `title-widget` slot and the `set_title` / `set_subtitle` call sites in
-//! `article_pane_view` port unchanged.
+//! title for the article pane's header bar.
 
 use gtk::glib;
 use gtk::pango;
@@ -20,7 +17,6 @@ mod imp {
     #[derive(Default)]
     pub struct WindowTitle {
         pub title: OnceCell<gtk::Label>,
-        pub subtitle: OnceCell<gtk::Label>,
     }
 
     #[glib::object_subclass]
@@ -51,17 +47,8 @@ mod imp {
                 .build();
             outer.append(&title);
 
-            let subtitle = gtk::Label::builder()
-                .ellipsize(pango::EllipsizeMode::End)
-                .single_line_mode(true)
-                .visible(false)
-                .css_classes(["subtitle"])
-                .build();
-            outer.append(&subtitle);
-
             outer.set_parent(&*obj);
             let _ = self.title.set(title);
-            let _ = self.subtitle.set(subtitle);
         }
 
         fn dispose(&self) {
@@ -90,13 +77,6 @@ impl WindowTitle {
     pub fn set_title(&self, title: &str) {
         if let Some(label) = self.imp().title.get() {
             label.set_label(title);
-        }
-    }
-
-    pub fn set_subtitle(&self, subtitle: &str) {
-        if let Some(label) = self.imp().subtitle.get() {
-            label.set_label(subtitle);
-            label.set_visible(!subtitle.is_empty());
         }
     }
 }

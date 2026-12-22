@@ -17,18 +17,12 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ammonia.workspace = true
-crossbeam-channel.workspace = true
-anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 chrono.workspace = true
-md-5.workspace = true
-lru.workspace = true
 readability.workspace = true
-oo7.workspace = true
-ashpd.workspace = true
 ksni = "0.3"
 # v2.6.12: replace glibc malloc with mimalloc for the binary. glibc
 # retains freed memory in per-thread arenas that don't return to the

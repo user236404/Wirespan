@@ -342,7 +342,7 @@ pub fn present(parent: &ViaductWindow) {
                                 "Verified, but storing the server URL failed: {e}. Run Save again to finish."
                             ),
                         };
-                        parent.show_toast_public(&msg);
+                        parent.show_toast(&msg);
                     }
                 }
                 Ok((_, _, SaveOutcome::StoreFailed(e))) => {

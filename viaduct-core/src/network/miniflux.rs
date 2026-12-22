@@ -145,23 +145,6 @@ pub fn normalized_endpoint_url(text: &str) -> Option<Url> {
     Some(url)
 }
 
-/// The keyring server key: host, port, and path, so accounts on one
-/// host don't share credentials (upstream `MinifluxAPICaller.server`).
-/// Ours is single-account today, but the shape is recorded so a future
-/// multi-endpoint split keeps it.
-pub fn server_key(endpoint: &Url) -> String {
-    let mut server = endpoint.host_str().unwrap_or_default().to_string();
-    if let Some(port) = endpoint.port() {
-        server.push_str(&format!(":{port}"));
-    }
-    let mut path = endpoint.path().to_string();
-    while path.ends_with('/') {
-        path.pop();
-    }
-    server.push_str(&path);
-    server
-}
-
 // --- Version (MinifluxVersion) ---
 
 /// `GET /v1/version` → `{"version":"2.3.2","commit":"…",…}`.
@@ -641,17 +624,6 @@ impl MinifluxAPICaller {
         Ok(decoded.feed_id)
     }
 
-    pub async fn retrieve_feed(
-        &self,
-        endpoint: &Url,
-        credentials: &MinifluxCredentials,
-        feed_id: i64,
-    ) -> Result<MinifluxFeed> {
-        let url = api_url(endpoint, &format!("feeds/{feed_id}"), &[])?;
-        let request = credentials.apply(self.client.get(url));
-        self.decode(request.send().await.map_err(http_err)?).await
-    }
-
     pub async fn rename_feed(
         &self,
         endpoint: &Url,
@@ -717,19 +689,6 @@ impl MinifluxAPICaller {
             query.push(("published_after".to_string(), ts.to_string()));
         }
         let url = api_url(endpoint, "entries", &query)?;
-        let request = credentials.apply(self.client.get(url));
-        self.decode(request.send().await.map_err(http_err)?).await
-    }
-
-    pub async fn retrieve_feed_entries(
-        &self,
-        endpoint: &Url,
-        credentials: &MinifluxCredentials,
-        feed_id: i64,
-        offset: usize,
-    ) -> Result<MinifluxEntriesResponse> {
-        let query = entries_page_query(offset);
-        let url = api_url(endpoint, &format!("feeds/{feed_id}/entries"), &query)?;
         let request = credentials.apply(self.client.get(url));
         self.decode(request.send().await.map_err(http_err)?).await
     }
@@ -1158,14 +1117,6 @@ mod tests {
             MinifluxVersion::new(&[2, 3]).compare(&MinifluxVersion::new(&[2, 3, 0]))
                 == std::cmp::Ordering::Equal
         );
-    }
-
-    #[test]
-    fn server_key_carries_host_port_and_path() {
-        let endpoint = normalized_endpoint_url("http://box:8080/rss").unwrap();
-        assert_eq!(server_key(&endpoint), "box:8080/rss");
-        let bare = normalized_endpoint_url("miniflux.example").unwrap();
-        assert_eq!(server_key(&bare), "miniflux.example");
     }
 
     #[test]

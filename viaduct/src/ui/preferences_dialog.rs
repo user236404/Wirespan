@@ -210,7 +210,7 @@ pub(crate) fn watch_background_permission(
                                 "Could not request background permission. Disabled."
                             }
                         };
-                        parent.show_toast_public(message);
+                        parent.show_toast(message);
                     }
                 ));
             }

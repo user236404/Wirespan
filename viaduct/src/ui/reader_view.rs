@@ -40,17 +40,6 @@ pub const INPUT_SIZE_CAP: usize = 5 * 1024 * 1024;
 /// been generous with `<content:encoded>`.
 const FULL_TEXT_MIN: usize = 1024;
 
-/// Matches `ArticleExtractorState` in NNW. The UI button reflects this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReaderState {
-    Ready,
-    Processing,
-    Complete,
-    Failed,
-    #[allow(dead_code)]
-    Cancelled,
-}
-
 #[derive(Debug, Error)]
 pub enum ReaderError {
     #[error("input HTML exceeds {INPUT_SIZE_CAP}-byte cap")]

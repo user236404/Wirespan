@@ -252,7 +252,7 @@ pub fn present(parent: &ViaductWindow, variant: ReaderAPIVariant) {
                         .and_then(|p| p.downcast::<ViaductWindow>().ok());
                     window.close();
                     if let Some(parent) = parent {
-                        parent.show_toast_public(&signed_in_message(
+                        parent.show_toast(&signed_in_message(
                             variant,
                             account.reader_api_variant() == Some(variant),
                             active.as_ref(),

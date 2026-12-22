@@ -171,12 +171,6 @@ impl TreeNode {
     pub fn is_root(&self) -> bool {
         self.parent().is_none()
     }
-
-    pub fn is_leaf(&self) -> bool {
-        self.number_of_child_nodes() == 0
-    }
-
-    // Methods mimicking Swift's `childAtIndex`, `indexOfChild`, etc. could be added here.
 }
 
 /// Port of `TreeController.swift`.
