@@ -142,9 +142,16 @@ fn resolve() {
     }
 }
 
-/// For the parts GTK draws in its own colors. The setting is newer than the
-/// GTK we build against, so it is looked up by name.
-fn tell_gtk(dark: bool) {
+/// For the parts GTK draws in its own colors, and for the article pane: the
+/// themes' `prefers-color-scheme` rules follow what WebKit reads from these
+/// settings. The new one is newer than the GTK we build against, so it is
+/// looked up by name.
+///
+/// WebKitGTK reads the new setting from 2.54 on. Before that it knows only
+/// the old one, whatever GTK it runs with (Ubuntu 26.04 has GTK 4.22 with
+/// WebKitGTK 2.52), and articles stayed white in dark mode. There the old
+/// setting is kept in step too, at the price of GTK's warning about it.
+pub(crate) fn tell_gtk(dark: bool) {
     let Some(settings) = gtk::Settings::default() else {
         return;
     };
@@ -157,9 +164,23 @@ fn tell_gtk(dark: bool) {
         })
     });
     match scheme {
-        Some(scheme) => settings.set_property_from_value(name, &scheme),
+        Some(scheme) => {
+            settings.set_property_from_value(name, &scheme);
+            if webkit_reads_the_old_setting()
+                && settings.is_gtk_application_prefer_dark_theme() != dark
+            {
+                settings.set_gtk_application_prefer_dark_theme(dark);
+            }
+        }
         None => settings.set_gtk_application_prefer_dark_theme(dark),
     }
+}
+
+fn webkit_reads_the_old_setting() -> bool {
+    (
+        webkit6::functions::major_version(),
+        webkit6::functions::minor_version(),
+    ) < (2, 54)
 }
 
 /// Listeners run outside the borrow, since they may add listeners.
@@ -326,7 +347,8 @@ mod tests {
                 let value = settings.property_value(name);
                 let (_, value) = glib::EnumValue::from_value(&value).expect("an enum");
                 assert_eq!(value.nick(), if dark { "dark" } else { "light" });
-            } else {
+            }
+            if settings.find_property(name).is_none() || webkit_reads_the_old_setting() {
                 assert_eq!(settings.is_gtk_application_prefer_dark_theme(), dark);
             }
         }

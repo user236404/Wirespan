@@ -551,6 +551,29 @@ mod tests {
         });
     }
 
+    /// The page's own idea of light or dark is what the themes' styles go
+    /// by, and it has to follow the app's with every WebKitGTK.
+    #[gtk::test]
+    fn an_article_is_dark_when_the_app_is() {
+        if gtk::Settings::default().is_none() {
+            return;
+        }
+        glib::MainContext::default().block_on(async {
+            let (window, renderer) = renderer();
+            let theme = theme_by_id("default");
+            show(&renderer, theme, first(), FIRST, Scroll::ToTop).await;
+            for dark in [true, false, true] {
+                crate::theme::tell_gtk(dark);
+                until(&renderer, || {
+                    format!("String(matchMedia('(prefers-color-scheme: dark)').matches === {dark})")
+                })
+                .await;
+            }
+            crate::theme::tell_gtk(false);
+            window.destroy();
+        });
+    }
+
     /// What two articles share stays the very same element, and another
     /// article starts at its top; the same one stays where it was.
     #[gtk::test]

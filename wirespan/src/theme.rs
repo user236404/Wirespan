@@ -4,6 +4,8 @@
 
 mod portal;
 
+#[cfg(test)]
+pub(crate) use portal::tell_gtk;
 pub use portal::{connect_dark_changed, init, is_dark, system_is_dark};
 
 /// The app-owned sheet: Wirespan's deliberate overrides over vir-gtk's
