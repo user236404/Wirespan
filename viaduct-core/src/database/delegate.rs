@@ -1944,7 +1944,7 @@ mod tests {
         );
 
         limiter
-            .note_rate_limited(crate::network::inoreader::SYNC_DEFAULT_RETRY_AFTER_SECS as u64)
+            .note_rate_limited(crate::network::inoreader::SYNC_DEFAULT_RETRY_AFTER_SECS)
             .await;
         assert!(
             limiter.should_skip().await,

@@ -56,13 +56,16 @@ const MAX_FAILURES: usize = 2000;
 /// most once in this long.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// An encoded image, shared by everyone who shows it.
+pub type ImageBytes = Arc<[u8]>;
+
 /// Byte-bounded LRU. The stock `lru::LruCache` caps entry *count*; we cap
 /// *total bytes* instead so the in-memory image cache has a hard
 /// resident-size ceiling regardless of entry-size mix. Backed by an
 /// unbounded `LruCache` (count never binds) with manual byte-accounted
 /// eviction so the running total stays exact.
 struct ByteLru {
-    inner: LruCache<String, Arc<[u8]>>,
+    inner: LruCache<String, ImageBytes>,
     bytes: usize,
     max_bytes: usize,
 }
@@ -76,11 +79,11 @@ impl ByteLru {
         }
     }
 
-    fn get(&mut self, key: &str) -> Option<&Arc<[u8]>> {
+    fn get(&mut self, key: &str) -> Option<&ImageBytes> {
         self.inner.get(key)
     }
 
-    fn put(&mut self, key: String, value: Arc<[u8]>) {
+    fn put(&mut self, key: String, value: ImageBytes) {
         let added = value.len();
         if let Some(old) = self.inner.put(key, value) {
             self.bytes = self.bytes.saturating_sub(old.len());
@@ -122,7 +125,7 @@ struct Store {
 struct State {
     memory: ByteLru,
     /// The loads that are running, by URL.
-    loading: HashMap<String, Arc<OnceCell<Option<Arc<[u8]>>>>>,
+    loading: HashMap<String, Arc<OnceCell<Option<ImageBytes>>>>,
     /// URLs that failed, and when to try them again.
     failed: HashMap<String, Instant>,
 }
@@ -161,19 +164,19 @@ impl ImageCache {
 
     /// Fetch a favicon by URL. Memory hit → disk hit → network fetch → cache.
     /// Returns `None` on any failure; callers show their own fallback.
-    pub async fn favicon(&self, url: &str) -> Option<Arc<[u8]>> {
+    pub async fn favicon(&self, url: &str) -> Option<ImageBytes> {
         self.fetch(&self.favicons, url).await
     }
 
     /// Fetch an inline article image by URL.
-    pub async fn image(&self, url: &str) -> Option<Arc<[u8]>> {
+    pub async fn image(&self, url: &str) -> Option<ImageBytes> {
         self.fetch(&self.images, url).await
     }
 
     /// The load runs on the library's runtime, so this can be awaited from
     /// the GTK main loop, and it finishes (and is kept) even if the caller
     /// goes away.
-    async fn fetch(&self, store: &Arc<Store>, url: &str) -> Option<Arc<[u8]>> {
+    async fn fetch(&self, store: &Arc<Store>, url: &str) -> Option<ImageBytes> {
         if let Some(bytes) = store.state().memory.get(url) {
             return Some(bytes.clone());
         }
@@ -203,7 +206,7 @@ impl Store {
     }
 
     /// Load `url`, or wait for the load of it that is already running.
-    async fn load_once(&self, client: &Client, url: &str) -> Option<Arc<[u8]>> {
+    async fn load_once(&self, client: &Client, url: &str) -> Option<ImageBytes> {
         let load = {
             let mut state = self.state();
             if let Some(bytes) = state.memory.get(url) {
@@ -225,7 +228,7 @@ impl Store {
         bytes.clone()
     }
 
-    async fn load(&self, client: &Client, url: &str) -> Option<Arc<[u8]>> {
+    async fn load(&self, client: &Client, url: &str) -> Option<ImageBytes> {
         let path = self.dir.join(cache_filename(url));
         if let Some(bytes) = read_cached(path.clone()).await {
             debug!(%url, bytes = bytes.len(), "image cache: disk hit");
@@ -244,7 +247,7 @@ impl Store {
         match download(client, url, self.max_download).await {
             Ok(bytes) => {
                 self.state().failed.remove(url);
-                let bytes: Arc<[u8]> = bytes.into();
+                let bytes: ImageBytes = bytes.into();
                 store_cached(path, bytes.clone()).await;
                 Some(bytes)
             }
@@ -265,7 +268,7 @@ impl Store {
 
 /// The image cached at `path`. An empty file is what a power cut can leave
 /// of one, so it counts as missing.
-async fn read_cached(path: PathBuf) -> Option<Arc<[u8]>> {
+async fn read_cached(path: PathBuf) -> Option<ImageBytes> {
     crate::spawn_blocking(move || {
         let bytes = std::fs::read(&path).ok().filter(|b| !b.is_empty())?;
         renew(&path);
@@ -291,7 +294,7 @@ fn renew(path: &Path) {
     }
 }
 
-async fn store_cached(path: PathBuf, bytes: Arc<[u8]>) {
+async fn store_cached(path: PathBuf, bytes: ImageBytes) {
     let written = crate::spawn_blocking(move || {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;

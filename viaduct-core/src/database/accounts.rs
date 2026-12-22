@@ -417,13 +417,11 @@ impl Account {
     }
 
     pub async fn fetch_unread_article_ids(&self) -> Result<HashSet<String>> {
-        self.read(|reply| ArticlesDbOp::FetchUnreadArticleIds(reply))
-            .await
+        self.read(ArticlesDbOp::FetchUnreadArticleIds).await
     }
 
     pub async fn fetch_starred_article_ids(&self) -> Result<HashSet<String>> {
-        self.read(|reply| ArticlesDbOp::FetchStarredArticleIds(reply))
-            .await
+        self.read(ArticlesDbOp::FetchStarredArticleIds).await
     }
 
     pub async fn update_statuses_read(&self, ids: Vec<String>, read: bool) -> Result<()> {
@@ -437,8 +435,7 @@ impl Account {
     }
 
     pub async fn fetch_missing_article_ids(&self) -> Result<Vec<String>> {
-        self.read(|reply| ArticlesDbOp::FetchMissingArticleIds(reply))
-            .await
+        self.read(ArticlesDbOp::FetchMissingArticleIds).await
     }
 
     /// All user-defined Smart Feeds, from
@@ -483,8 +480,7 @@ impl Account {
     /// Per-feed unread totals for sidebar badges. Feeds with zero unread
     /// articles are absent from the result map.
     pub async fn unread_counts_by_feed(&self) -> Result<HashMap<String, i64>> {
-        self.read(|reply| ArticlesDbOp::UnreadCountsByFeed(reply))
-            .await
+        self.read(ArticlesDbOp::UnreadCountsByFeed).await
     }
 
     /// Unread counts for `feed_ids` only (a feed with none is absent).
@@ -501,14 +497,12 @@ impl Account {
     pub async fn latest_article_dates_by_feed(
         &self,
     ) -> Result<HashMap<String, chrono::DateTime<chrono::Utc>>> {
-        self.read(|reply| ArticlesDbOp::LatestArticleDatesByFeed(reply))
-            .await
+        self.read(ArticlesDbOp::LatestArticleDatesByFeed).await
     }
 
     /// Counts for the three Smart Feed sidebar rows.
     pub async fn smart_feed_counts(&self) -> Result<SmartFeedCounts> {
-        self.read(|reply| ArticlesDbOp::SmartFeedCounts(reply))
-            .await
+        self.read(ArticlesDbOp::SmartFeedCounts).await
     }
 
     /// Search that returns a FTS5 `snippet()` fragment alongside each match.
@@ -556,8 +550,7 @@ impl Account {
     /// "Last refreshed" line at startup; the running value after each
     /// cycle is simply the wall clock at completion.
     pub async fn last_check_date(&self) -> Result<Option<i64>> {
-        self.settings(|reply| SettingsDbOp::LastCheckDate(reply))
-            .await
+        self.settings(SettingsDbOp::LastCheckDate).await
     }
 
     /// Bulk `fetch_feed_settings`: one worker round-trip for N ids.
@@ -1066,17 +1059,16 @@ impl Account {
     /// worker channel, so they don't contend with each other or with any
     /// other write.
     async fn vacuum_databases(&self) -> Result<()> {
-        self.write(|reply| ArticlesDbOp::Vacuum(reply)).await?;
+        self.write(ArticlesDbOp::Vacuum).await?;
 
-        self.settings(|reply| SettingsDbOp::Vacuum(reply)).await
+        self.settings(SettingsDbOp::Vacuum).await
     }
 
     /// Read the articles DB's `last_vacuum_date` (unix seconds), `None` if
     /// never vacuumed. The articles DB is the costly one to VACUUM and both
     /// files are vacuumed together, so its stamp gates the whole pair.
     async fn last_vacuum_date(&self) -> Result<Option<i64>> {
-        self.write(|reply| ArticlesDbOp::LastVacuumDate(reply))
-            .await
+        self.write(ArticlesDbOp::LastVacuumDate).await
     }
 
     /// Drive the account delegate's sync: the Phase 15 Inoreader engine
@@ -1151,9 +1143,9 @@ impl Account {
     /// to `vacuum_databases` (no file rewrite); run every startup so the WAL
     /// stays bounded even when nothing was pruned.
     async fn checkpoint_databases(&self) -> Result<()> {
-        self.write(|reply| ArticlesDbOp::Checkpoint(reply)).await?;
+        self.write(ArticlesDbOp::Checkpoint).await?;
 
-        self.settings(|reply| SettingsDbOp::Checkpoint(reply)).await
+        self.settings(SettingsDbOp::Checkpoint).await
     }
 
     // --- SyncDatabase API ---
@@ -1164,8 +1156,7 @@ impl Account {
     }
 
     pub async fn select_sync_statuses_for_processing(&self) -> Result<Vec<SyncStatus>> {
-        self.sync(|reply| SyncDbOp::SelectForProcessing(reply))
-            .await
+        self.sync(SyncDbOp::SelectForProcessing).await
     }
 
     /// Key-scoped delete of landed status rows (NNW `e5171cbb0`): the
@@ -1181,8 +1172,7 @@ impl Account {
     }
 
     pub async fn reset_all_sync_statuses_selected_for_processing(&self) -> Result<()> {
-        self.sync(|reply| SyncDbOp::ResetAllSelectedForProcessing(reply))
-            .await
+        self.sync(SyncDbOp::ResetAllSelectedForProcessing).await
     }
 
     /// Which backend the account syncs with.
@@ -1198,14 +1188,13 @@ impl Account {
     /// `favicon_url` + `icon_url` value from `feed_settings` so the
     /// cache sweep can compute the live md5 set.
     async fn collect_favicon_urls(&self) -> Result<Vec<String>> {
-        self.settings(|reply| SettingsDbOp::CollectFaviconUrls(reply))
-            .await
+        self.settings(SettingsDbOp::CollectFaviconUrls).await
     }
 
     /// Drop every queued status change. Only for a local account, or when
     /// the server the changes were meant for is gone.
     async fn wipe_sync_statuses(&self) -> Result<usize> {
-        self.sync(|reply| SyncDbOp::WipeAll(reply)).await
+        self.sync(SyncDbOp::WipeAll).await
     }
 
     /// Remote-sync article upsert (NNW `updateAsync(feedIDsAndItems:

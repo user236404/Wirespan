@@ -39,10 +39,23 @@ pub enum ViaductError {
     Io(#[from] std::io::Error),
 
     #[error("the desktop's keyring failed: {0}")]
-    Keyring(#[from] oo7::dbus::Error),
+    Keyring(Box<oo7::dbus::Error>),
 
     #[error("the background permission request failed: {0}")]
-    Background(#[from] ashpd::Error),
+    Background(Box<ashpd::Error>),
+}
+
+// Boxed: both are large, and every `Result` would carry their size.
+impl From<oo7::dbus::Error> for ViaductError {
+    fn from(err: oo7::dbus::Error) -> Self {
+        ViaductError::Keyring(Box::new(err))
+    }
+}
+
+impl From<ashpd::Error> for ViaductError {
+    fn from(err: ashpd::Error) -> Self {
+        ViaductError::Background(Box::new(err))
+    }
 }
 
 impl From<rusqlite::Error> for ViaductError {
