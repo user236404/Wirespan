@@ -93,10 +93,12 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo test
-        # No current test calls gtk::init(), but the binary crate links gtk4
-        # and webkit6 and a widget test could land later; running under xvfb
-        # keeps a display available so the suite never depends on a headful
-        # runner. Matches the Colophon/Atrium convention.
+        # The widget tests need a display, which xvfb provides.
         env:
           GDK_BACKEND: x11
+          # WebKit starts its pages in a bubblewrap sandbox, which needs
+          # namespaces that a GitHub job container may not create, and the
+          # test program aborts without it. The tests only load pages of
+          # their own.
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
         run: xvfb-run -a cargo test --workspace
