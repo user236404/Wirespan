@@ -1,0 +1,20 @@
+# Changelog
+
+## 1.0.0 (not released yet)
+
+The first version under its own name. Wirespan began as a fork of
+[Viaduct](https://github.com/VirInvictus/Viaduct) 4.5.0; what came before is in
+[`docs/viaduct/changelog.md`](docs/viaduct/changelog.md).
+
+- **New name and icon.** The app id is `io.github.user236404.Wirespan`.
+- **Your feeds come along.** The first start copies feeds, articles, stars and
+  sync logins from Viaduct. Preferences come too, unless you use the Flatpak.
+  Viaduct's own files aren't touched.
+- **Dark articles in dark mode.** With WebKitGTK 2.52 and GTK 4.20 or newer, as
+  on Ubuntu 26.04, the article stayed white.
+- **A Flatpak that works.** It has sound for videos, a tray icon, and settings
+  that last. Every change is built, installed and started on GitHub.
+- **Clear licenses.** Every font has its license beside it, and the notices of
+  NetNewsWire, Viaduct and vir-gtk are the original ones. NewsFax uses Bedstead
+  instead of ModeSeven, whose license was unclear, and Phosphor icons replace
+  the last eight from GNOME.

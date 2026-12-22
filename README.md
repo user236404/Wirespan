@@ -1,163 +1,159 @@
 <p align="center">
-  <img src="logo.svg" alt="viaduct" width="420">
+  <img src="docs/images/icon.svg" width="136" height="136" alt="The Wirespan icon: a swallow on a wire at dusk">
+</p>
+
+<h1 align="center">Wirespan</h1>
+
+<p align="center">
+  A quiet, native news reader for Linux.<br>
+  The NetNewsWire look and feel, built with Rust and GTK 4.
 </p>
 
 <p align="center">
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Language-Rust-blue" alt="Language: Rust"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-  <a href="https://github.com/Ranchero-Software/NetNewsWire"><img src="https://img.shields.io/badge/inspired_by-NetNewsWire-d86f1a" alt="Inspired by NetNewsWire"></a>
+  <a href="#install"><b>Install</b></a> &nbsp;·&nbsp;
+  <a href="#eleven-ways-to-read">Themes</a> &nbsp;·&nbsp;
+  <a href="#at-home-on-your-desktop">Desktop</a> &nbsp;·&nbsp;
+  <a href="#hands-on-the-keyboard">Keyboard</a> &nbsp;·&nbsp;
+  <a href="#built-on-two-good-projects">Credits</a>
 </p>
 
----
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" width="100%" alt="The Wirespan window, with feeds, headlines and an article side by side, below telegraph wires with swallows on them">
+</picture>
 
-# viaduct
+<br>
 
-**A Linux port of NetNewsWire (the macOS RSS reader by Brent Simmons) in Rust and GTK4.**
+<table>
+<tr>
+<td width="33%" valign="top"><b>Feels familiar</b><br>Feeds, headlines and the article, side by side, with the shortcuts NetNewsWire readers already know.</td>
+<td width="33%" valign="top"><b>Keeps to itself</b><br>No account needed. Your feeds live on your computer, and articles open with their scripts switched off.</td>
+<td width="33%" valign="top"><b>Properly native</b><br>It isn’t a website in a window. It runs on GNOME, Hyprland and other Wayland desktops.</td>
+</tr>
+</table>
 
-Viaduct translates NetNewsWire's local-account architecture, parsing pipeline, and refresh engine to GTK4 on Wayland, faithfully enough that Brent's CSS themes drop in byte-for-byte. As of v3.0.0 it runs on plain GTK4 with its own flat design (no libadwaita), so it belongs equally on GNOME, Hyprland, or any Wayland desktop. The name is the metaphor: a viaduct carries something across a gap. This one carries NetNewsWire across to Linux.
+## Eleven ways to read
 
-**A note on scope.** Viaduct is a solo project, built and tested for one person's real-world use. It supports local and Inoreader accounts because those are the ones I rely on, and it has been exercised against a live subscription list of around 150 feeds on Fedora 44 (ThinkPad T14 AMD Gen 6). Contributions are welcome, but I can only meaningfully test my own configuration. If you have an account with a sync service you'd like supported and are willing to help test it, see [Help test another sync service](#help-test-another-sync-service) below.
+Every article theme from NetNewsWire is here, from warm Sepia to the teletext
+glow of NewsFax. Switch from the corner of the window.
 
-## Why this exists
+<img src="docs/images/themes.png" width="100%" alt="One article in the Sepia, Biblioteca, NewsFax and Promenade themes">
 
-Modern feed readers tend to be Electron / browser-engine apps with sprawling memory footprints. On the same OPML file, the closest comparable Linux RSS reader idles around **600 MB**; Viaduct holds a documented envelope instead (spec §10): idle in the **400–500 MB** band after a warm refresh, realistic peak under **600 MB**, tracked by an in-tree `mem_check` harness. It gets there by porting NetNewsWire's discipline (a single-writer SQLite worker with a read-only connection pool, OPML on disk as the source of truth, FTS5 search, byte-bounded per-kind image caches, and exactly one neutered WebKit instance for the article pane) into Rust + tokio + GTK4.
+## At home on your desktop
 
-## Features
+Light or dark follows your system, and the sidebar picks up a little color from
+your wallpaper, like frosted glass. Use your desktop’s own window buttons, as
+here on GNOME, or round ones on the left.
 
-| Feature | Notes |
-|---|---|
-| **NetNewsWire-faithful parsing** | RSS 2.0, RDF, Atom, JSON Feed, RSS-in-JSON. Permissive `DateParser` ported from `RSDateParser`. CDATA, `xhtml`-typed Atom content, `<media:*>` namespace, MD5 synthetic IDs. |
-| **Local, Inoreader, Miniflux and Reader API accounts** | Local OPML-on-disk account; Inoreader sync engine ported from NNW's ReaderAPI, which this fork also points at FreshRSS, BazQux and The Old Reader; self-hosted Miniflux. Other remote sync engines deliberately out of scope. |
-| **Smart Feeds** | Today / All Unread / Starred: virtual feeds via SQLite + FTS5 queries. |
-| **Single-writer DB worker** | Every SQLite write funnels through a dedicated tokio task. The GTK thread never blocks on I/O. |
-| **Locked-down WebKit pane** | One `WebKitWebView` for article rendering. JS / WebGL / WebRTC / DevTools / LocalStorage / IndexedDB all OFF. Strict CSP routes images through a custom `viaduct-img://` URI scheme so the WebView gets zero direct internet access. |
-| **NetNewsWire's article themes** | Default, Sepia, Appanoose, Biblioteca, Hyperlegible, NewsFax, Promenade, Tiqoe Dark, Verdana Revival, Gray and Plum, all bundled byte-for-byte via `include_str!`, each in its own fonts, text size and spacing. |
-| **NetNewsWire's look** | The window is laid out and styled like NetNewsWire 7 on macOS: unified toolbar, source-list sidebar, NetNewsWire's timeline rows, menus and Settings window, in light and dark, loaded above any system GTK theme. The shared [vir-gtk](https://github.com/VirInvictus/vir-gtk) widget kit supplies the crate-tier base stylesheet. |
-| **Adaptive layout** | Nested `GtkPaned` panes with drag-to-resize; the sidebar auto-hides on narrow windows (`F9` toggles it). |
-| **Reader View** | Local readability extraction (no Mercury / external service), in-process and capped behind a 5 MB input limit; extracted HTML is held in memory for the session, not disk-cached. |
-| **Video thumbnails + in-pane playback** | Video files, YouTube and Vimeo play where they stand in the article, with a button that pops the video out into its own window. Thumbnails in the timeline; nothing loads or runs until you press play. |
-| **Keyboard shortcuts** | NetNewsWire's bindings, plus `Ctrl+Shift+C` copy URL, `Ctrl+Shift+R` toggle reader, `Esc` close article, `Ctrl+N` add feed, `Ctrl+?` cheat sheet. |
-| **Add Feed dialog** | Paste a feed URL or a website URL. A port of NNW's `FeedFinder` runs the two-pass discovery (parse-as-feed, then fall back to scanning HTML `<link rel="alternate">`). Optional name + folder placement. |
-| **Right-click context menus** | Sidebar feed rows: Mark All Read / Refresh / Copy Feed URL / Delete (destructive-styled confirm). Sidebar folder rows: Mark All Read. Timeline rows: Toggle Read / Star / Open in Browser / Open Enclosure / Copy URL. |
-| **Auto-sync** | Optional refresh-on-open + periodic refresh (Never / 15 min / 30 min / 1 h / 2 h / 6 h / Daily). Run-in-background keeps syncing with the window closed (system tray icon, portal-granted background permission). |
-| **OPML import/export** | NetNewsWire-shaped serialization, byte-for-byte compatible with `OPMLExporter`. |
-| **The Pruning Engine** | Age-based article purge, orphaned-author cleanup (NNW issue #5232), and a startup VACUUM gated on actual prune activity so steady-state launches stay fast. |
+<img src="docs/images/desktop-dark.png" width="100%" alt="Wirespan on a GNOME desktop in dark mode, with the desktop's own window buttons">
 
-## Screenshots
+<img src="docs/images/desktop-light.png" width="100%" alt="Wirespan on a GNOME desktop in light mode">
 
-Captures in dark mode, three-pane wide layout.
+## Bring your feeds
 
-<p align="center">
-  <img src="docs/screenshots/main.png" alt="Three-pane wide layout: feed sidebar with unread counts, article timeline, and the reading pane" width="800">
-</p>
+Import an OPML file and read from this computer, or sync with **Inoreader**,
+**FreshRSS**, **Miniflux**, **BazQux** or **The Old Reader**. Coming from
+Viaduct? Your feeds, stars and logins are copied over the first time you start.
 
-<p align="center">
-  <em>Three-pane wide layout</em>
-</p>
+It reads RSS, Atom and JSON Feed. Paste the address of any website and it looks
+for the feed itself. Reader View, search, your own smart feeds and videos that
+play in the article are all built in.
 
-<p align="center">
-  <img src="docs/screenshots/main-sepia.png" alt="Three-pane wide layout with the Sepia reading-pane theme" width="800">
-</p>
+## Install
 
-<p align="center">
-  <em>The Sepia reading-pane theme</em>
-</p>
+Wirespan comes as a Flatpak, which works on Ubuntu, Fedora, Debian, Arch and
+most other distributions.
 
-The AppStream metainfo (`data/io.github.virinvictus.Viaduct.appdata.xml`) also lists screenshots; those are the ones gnome-software / Flathub display on the install page, so keep both in sync when adding new captures.
-
-## Installation
-
-Viaduct targets **GTK 4.16+ / WebKitGTK 6.0** on Wayland (Hyprland, GNOME, or any Wayland compositor); libadwaita was dropped in v3.0.0. The Flatpak (when shipped to Flathub) bundles every system dependency. Source builds need the development headers below.
-
-### Build dependencies (source)
-
-| Library | Version | Fedora package | Debian/Ubuntu package |
-|---|---|---|---|
-| GTK4 | ≥ 4.16 | `gtk4-devel` | `libgtk-4-dev` |
-| WebKitGTK | 6.0 (2.42 or newer) | `webkitgtk6.0-devel` | `libwebkitgtk-6.0-dev` |
-| SQLite (bundled) | — | — | — |
-| TLS | rustls (vendored) | — | — |
-
-### Upgrading from pre-4.0 (org.virinvictus builds)
-
-v4.0.0 renamed the application id to `io.github.virinvictus.Viaduct`, which moves the GSettings path with it. Preferences set under the old id are orphaned, not read; carry them over once with:
+**1.** If your system doesn’t have Flatpak yet, install it. On Ubuntu:
 
 ```sh
-dconf dump /org/virinvictus/Viaduct/ | dconf load /io/github/virinvictus/Viaduct/
+sudo apt install flatpak
 ```
 
-and remove the old tree afterwards with `dconf reset -r /org/virinvictus/Viaduct/`. Hyprland `windowrulev2` rules matching the old `org.virinvictus.Viaduct` class need the new id too.
+**2.** Download `Wirespan.flatpak` from the [latest release](../../releases/latest),
+then, in the folder it was saved to:
 
-### Runtime requirements
-
-Preferences live in GSettings, which needs only a D-Bus session bus and a running `dconf` service: both present on any mainstream Wayland session, Hyprland included. There is no GNOME Shell dependency; notifications go through whichever freedesktop notification daemon you run, and the tray icon follows the StatusNotifier spec.
-
-WebKitGTK 6.0 powers the article reading pane. It runs in a heavily-neutered configuration (JavaScript disabled, no plugins, no local storage, strict CSP), used purely for CSS typography fidelity. See `spec.md` §2.2 for the threat-model writeup.
-
-```bash
-# Fedora 43+
-sudo dnf install gtk4-devel webkitgtk6.0-devel
-
-# Debian/Ubuntu (24.04+)
-sudo apt install libgtk-4-dev libwebkitgtk-6.0-dev
-
-# Build via Cargo (workspace root):
-cargo build --release      # binary lands at target/release/viaduct
-cargo run --release        # launch the GTK app
-
-# OR build via Meson, which produces a system-style install layout for
-# packagers / Flathub. Mirrors the path Flatpak takes during build:
-sudo dnf install meson ninja-build glib2-devel    # Fedora
-sudo apt install meson ninja-build libglib2.0-bin # Debian/Ubuntu
-meson setup builddir --prefix=/usr -Dbuildtype=release
-meson compile -C builddir
-sudo meson install -C builddir
+```sh
+flatpak install --user ./Wirespan.flatpak
+flatpak run io.github.user236404.Wirespan
 ```
 
-### Inoreader sync setup
+It also shows up in your app menu. The first install downloads the GNOME
+runtime, so give it a few minutes. If the menu doesn’t show it yet, log out and
+back in once.
 
-Inoreader's API requires an **app registration** (`AppId`/`AppKey`) on every request, and the developer API is not free: it needs an **Inoreader Pro subscription**. Registration runs through the Developer API section of your Inoreader preferences; accounts without API access see an *Upgrade to Pro* button there instead of the registration form (per [inoreader.com/developers](https://www.inoreader.com/developers/)). Log in through the sidebar's gear menu → *Update Inoreader Credentials…*, then give viaduct the app pair through any one of:
+<details>
+<summary><b>Build it yourself</b></summary>
 
-1. A config file at `~/.config/viaduct/inoreader.json` (or `$XDG_CONFIG_HOME/viaduct/inoreader.json`):
-   ```json
-   {"app_id": "1000001414", "app_key": "kk18irx…"}
-   ```
-2. Runtime environment variables `INOREADER_APP_ID` / `INOREADER_APP_KEY`.
-3. Build-time environment variables of the same names, compiled in via `option_env!` (how packagers inject the pair; the same model NetNewsWire's `SecretKey` uses).
+<br>
 
-Without a pair, refresh shows a toast naming the missing registration instead of a doomed API call. The config file applies without restarting viaduct.
+As a Flatpak, with everything it needs:
 
-## Help test another sync service
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak-builder --user --install --install-deps-from=flathub --force-clean build-dir io.github.user236404.Wirespan.json
+```
 
-Viaduct supports local and Inoreader accounts because those are the two I can exercise myself. Other services are a testing problem more than a design one: hosts that speak the same Reader API protocol Inoreader uses (FreshRSS, BazQux, The Old Reader) can likely ride the existing engine with a new variant and a willing tester, while services with bespoke APIs (Feedbin, NewsBlur, Feedly) need another engine ported from NetNewsWire. Either way, every service needs a real account to develop and test against, and some put their API access behind paid tiers I can't afford as a full-time student. If you have an account with a service you'd like to see supported and are willing to help test, simply add your request as an issue and we can go from there.
+Or with Cargo. This needs GTK 4.16 and WebKitGTK 6.0 (2.42) or newer, and a
+current Rust from [rustup.rs](https://rustup.rs):
 
-## Architecture
+```sh
+sudo dnf install gcc gtk4-devel webkitgtk6.0-devel                      # Fedora
+sudo apt install build-essential libgtk-4-dev libwebkitgtk-6.0-dev      # Ubuntu 26.04
+cargo run --release
+```
 
-- **Cargo workspace** with two crates: `viaduct-core` (headless: database, network, parser, models, errors, paths, runtime helpers, with no GTK deps) and `viaduct` (binary: GTK4 + WebKit UI, no libadwaita). The split makes architectural boundaries a *compile error*, not a code-review rule.
-- **Network + data layers** isolated from the UI thread via `tokio` multi-thread runtime. The GTK thread reads in-memory models and posts commands down `mpsc` channels; it never blocks on SQLite or the network.
-- **Three databases per account.** `articles.sqlite` (with FTS5 virtual table), `feed-settings.sqlite` (per-feed cache, conditional-GET state), `sync.sqlite` (status changes waiting to be sent). Each account has its own set, so signing in to a sync account leaves the local one untouched. All in WAL mode. OPML on disk is the source of truth for the feed/folder hierarchy, *not* SQL, matching NetNewsWire exactly.
-- **Single neutered WebKit instance** for the article pane, with all images routed through a custom `viaduct-img://` URI scheme so the WebView never reaches the public internet directly.
+For distribution packages there is a Meson build (`meson setup builddir`).
 
-Detailed design notes live in `spec.md`. Contributor / agent rules live in `CLAUDE.md`. Per-release changelog lives in `patchnotes.md`. Unchecked roadmap items live in `roadmap.md`.
+</details>
 
-## Acknowledgements
+<details>
+<summary><b>Setting up Inoreader</b></summary>
 
-This project would not exist without **[Brent Simmons](https://inessential.com/)** and the **[NetNewsWire team](https://github.com/Ranchero-Software/NetNewsWire/graphs/contributors)**. Every architectural decision in Viaduct that matters (the three-database split, OPML on disk, the conditional-GET expiry semantics, the special-case domain list, the `RSDateParser` corpus, the article-ID hashing scheme, the eight bundled article themes) is theirs. Viaduct is not a reimagining; it's a translation. NetNewsWire is MIT-licensed and the `.netnewswire/` reference tree is intentionally kept inside this repo (gitignored) so every port decision can be traced back to the canonical source.
+<br>
 
-If you want a great RSS reader on **macOS or iOS**, please install [NetNewsWire](https://netnewswire.com/); it is and remains the gold standard. Viaduct is what NetNewsWire would feel like if it ran on Linux.
+Inoreader wants an app registration from every reader, and only gives them to
+Pro accounts. Make one in the Developer API section of your Inoreader
+preferences and save it as `~/.config/wirespan/inoreader.json` (for the Flatpak,
+`~/.var/app/io.github.user236404.Wirespan/config/wirespan/inoreader.json`):
 
-We also want to give a huge thanks to **[NewsFlash](https://gitlab.com/news-flash/news_flash_gtk)**, the only other RSS reader worth using on Linux. Reviewing their codebase against ours directly informed Viaduct's v2.0 architectural plan (see `roadmap.md` Phase 18; the written evaluation, `two-plans.md`, has since been removed and the adopted/deferred/rejected verdicts there are the surviving record). The modular widget decomposition (`SidebarView` / `TimelineView` / `ArticlePaneView`), the dedicated `ArticleRenderer` GObject, and the expanded reactive-property coverage are concepts NewsFlash demonstrates beautifully in pure GTK4 idiom, and we're adopting the parts that compose with our "port don't invent" constraint. Their broader actor-model approach and Blueprint-based UI we ultimately did not adopt (we stay anchored to NetNewsWire's structure for porting traceability); what their code showed was how far pure GTK4 idiom carries, and comparing it against ours is what surfaced the decomposition questions the v2.0 plan answered.
+```json
+{"app_id": "1000001414", "app_key": "your key"}
+```
+
+Then sign in under **Settings → Accounts**.
+
+</details>
+
+## Hands on the keyboard
+
+| | | | |
+|---|---|---|---|
+| <kbd>n</kbd> | Next unread | <kbd>Space</kbd> | Scroll the article |
+| <kbd>s</kbd> | Star | <kbd>r</kbd> | Read or unread |
+| <kbd>b</kbd> | Open in the browser | <kbd>k</kbd> | Mark all as read |
+| <kbd>Ctrl</kbd> <kbd>N</kbd> | Add a feed | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>R</kbd> | Reader View |
+
+Press <kbd>Ctrl</kbd> <kbd>?</kbd> in the app for the full list.
+
+## Built on two good projects
+
+<table>
+<tr>
+<td width="50%" valign="top"><b><a href="https://github.com/Ranchero-Software/NetNewsWire">NetNewsWire</a></b><br>By Brent Simmons and contributors. The design, the way feeds are fetched and stored, and the article themes come from here. On a Mac, iPhone or iPad, <a href="https://netnewswire.com/">get the original</a>.</td>
+<td width="50%" valign="top"><b><a href="https://github.com/VirInvictus/Viaduct">Viaduct</a></b><br>By Brandon LaRocque. Viaduct first brought NetNewsWire’s ideas to Linux in Rust and GTK 4. Wirespan began as a fork of it and keeps its full history.</td>
+</tr>
+</table>
+
+Wirespan is independent. Neither project makes or endorses it, so please report
+problems [here](../../issues) rather than to them.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE). Bundled fonts, icons and themes keep their own licenses, listed
+in [ATTRIBUTIONS.md](ATTRIBUTIONS.md), which also credits the photographs in the
+pictures above.
 
-## Support
-
-If Viaduct's useful to you and you'd like to chip in:
-
-- liberapay · [liberapay.com/bdkl](https://liberapay.com/bdkl/)
-- bitcoin
-  ```
-  bc1qkge6zr45tzqfwfmvma2ylumt6mg7wlwmhr05yv
-  ```
+For developers: [`spec.md`](spec.md) describes how it works,
+[`AGENTS.md`](AGENTS.md) the rules for changing it, and
+[`CHANGELOG.md`](CHANGELOG.md) what changed.
