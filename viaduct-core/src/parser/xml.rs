@@ -6,21 +6,23 @@ use crate::error::{ParseError, Result};
 use crate::models::{Attachment, Author, ParsedFeed, ParsedItem};
 use crate::parser::date::parse_date_bytes;
 use crate::parser::html_url_resolver::resolving_relative_urls;
-use crate::text::decode_entities;
+use crate::text::{decode_entities, push_entity};
 use md5::{Digest, Md5};
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use std::str;
 
-/// The text of a text node or attribute, entities decoded. Not quick-xml's
-/// own `unescape`: that fails on a bare `&` (`AT&T`, `?a=1&b=2`), which many
-/// feeds have, and the whole text would be lost.
-fn decoded(raw: &[u8]) -> String {
-    decode_entities(&String::from_utf8_lossy(raw)).into_owned()
+/// Many feeds have a bare `&` (`AT&T`, `?a=1&b=2`) where XML wants `&amp;`.
+/// The reader is told to accept it as text.
+fn feed_reader(xml: &str) -> Reader<&[u8]> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().allow_dangling_amp = true;
+    reader
 }
 
+/// An attribute's value, entities decoded. quick-xml's own decoding fails on
+/// a bare `&`, and with it the whole value.
 fn attribute_value(attribute: &quick_xml::events::attributes::Attribute) -> String {
-    decoded(&attribute.value)
+    decode_entities(&attribute.value).into_owned()
 }
 
 /// Build an `Attachment` from an element's attributes. Requires a non-empty
@@ -30,7 +32,7 @@ fn attribute_value(attribute: &quick_xml::events::attributes::Attribute) -> Stri
 /// `duration` (absent on enclosures, so harmless there). quick-xml strips
 /// namespace prefixes on `local_name`, so callers must already have confirmed
 /// the element name.
-fn attachment_from_attrs(e: &quick_xml::events::BytesStart, size_key: &[u8]) -> Option<Attachment> {
+fn attachment_from_attrs(e: &quick_xml::events::BytesStart, size_key: &str) -> Option<Attachment> {
     let mut url: Option<String> = None;
     let mut mime_type: Option<String> = None;
     let mut size: Option<i64> = None;
@@ -40,20 +42,14 @@ fn attachment_from_attrs(e: &quick_xml::events::BytesStart, size_key: &[u8]) -> 
         // Attribute values are decoded once (`&amp;` becomes `&`); the raw
         // bytes used to be taken as is, so an enclosure URL kept `&amp;`
         // and the media server saw a different query parameter.
-        if key == b"url" {
+        if key == "url" {
             url = Some(attribute_value(&attr));
-        } else if key == b"type" {
+        } else if key == "type" {
             mime_type = Some(attribute_value(&attr));
         } else if key == size_key {
-            size = str::from_utf8(attr.value.as_ref())
-                .ok()
-                .and_then(|s| s.parse::<i64>().ok())
-                .filter(|n| *n > 0);
-        } else if key == b"duration" {
-            duration = str::from_utf8(attr.value.as_ref())
-                .ok()
-                .and_then(|s| s.parse::<i64>().ok())
-                .filter(|n| *n > 0);
+            size = attr.value.trim().parse::<i64>().ok().filter(|n| *n > 0);
+        } else if key == "duration" {
+            duration = attr.value.trim().parse::<i64>().ok().filter(|n| *n > 0);
         }
     }
     let url = url?;
@@ -71,22 +67,20 @@ fn attachment_from_attrs(e: &quick_xml::events::BytesStart, size_key: &[u8]) -> 
 
 pub fn parse_feed(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
     let data = &*crate::parser::encoding::xml_to_utf8(data);
-    let mut reader = Reader::from_reader(data);
-    reader.config_mut().trim_text(true);
-    let mut buf = Vec::new();
+    let mut reader = feed_reader(data);
 
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.read_event() {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 let name = e.name();
                 let name_ref = name.as_ref();
-                let is_unprefixed_rss = name_ref == b"rss";
-                let is_rdf = name_ref == b"RDF" || name_ref == b"rdf:RDF";
+                let is_unprefixed_rss = name_ref == "rss";
+                let is_rdf = name_ref == "RDF" || name_ref == "rdf:RDF";
                 if is_unprefixed_rss || is_rdf {
                     return parse_rss(data, feed_url, is_rdf);
-                } else if name_ref == b"feed" {
+                } else if name_ref == "feed" {
                     return parse_atom(data, feed_url);
-                } else if name_ref == b"opml" {
+                } else if name_ref == "opml" {
                     return Err(ParseError::UnknownFormat.into()); // OPML is handled separately
                 }
             }
@@ -94,7 +88,6 @@ pub fn parse_feed(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
             Err(_) => break,
             _ => (),
         }
-        buf.clear();
     }
 
     Err(ParseError::UnknownFormat.into())
@@ -215,7 +208,7 @@ fn rss_handle_text_or_cdata(
     text_str: String,
     in_item: bool,
     in_channel_image: bool,
-    current_tag: &[u8],
+    current_tag: &str,
     current_guid_is_permalink: bool,
     current_item_title: &mut Option<String>,
     current_item_link: &mut Option<String>,
@@ -231,22 +224,22 @@ fn rss_handle_text_or_cdata(
 ) {
     if in_item {
         match current_tag {
-            b"title" if current_item_title.is_none() => {
+            "title" if current_item_title.is_none() => {
                 *current_item_title = Some(text_str);
             }
-            b"link" if current_item_link.is_none() => {
+            "link" if current_item_link.is_none() => {
                 *current_item_link = Some(resolve_url(&text_str, home_page_url.as_deref()));
             }
-            b"description" if current_item_body.is_none() => {
+            "description" if current_item_body.is_none() => {
                 *current_item_body = Some(text_str);
             }
-            b"encoded" => {
+            "encoded" => {
                 // `<content:encoded>` always wins over `<description>`
                 // because it's the full body where description is the
                 // summary. NNW prefers it the same way.
                 *current_item_body = Some(text_str);
             }
-            b"guid" => {
+            "guid" => {
                 *current_item_guid = Some(text_str.clone());
                 if current_guid_is_permalink
                     && current_item_permalink.is_none()
@@ -256,10 +249,10 @@ fn rss_handle_text_or_cdata(
                         Some(resolve_url(&text_str, home_page_url.as_deref()));
                 }
             }
-            b"pubDate" | b"date" if current_item_date.is_none() => {
+            "pubDate" | "date" if current_item_date.is_none() => {
                 *current_item_date = parse_date_bytes(text_str.as_bytes());
             }
-            b"creator" | b"author" => {
+            "creator" | "author" => {
                 let mut author = Author {
                     name: None,
                     url: None,
@@ -278,18 +271,18 @@ fn rss_handle_text_or_cdata(
             _ => {}
         }
     } else if in_channel_image {
-        if current_tag == b"url" && icon_url.is_none() {
+        if current_tag == "url" && icon_url.is_none() {
             *icon_url = Some(text_str);
         }
     } else {
         match current_tag {
-            b"title" if title.is_none() => {
+            "title" if title.is_none() => {
                 *title = Some(text_str);
             }
-            b"link" if home_page_url.is_none() => {
+            "link" if home_page_url.is_none() => {
                 *home_page_url = Some(text_str);
             }
-            b"language" if language.is_none() => {
+            "language" if language.is_none() => {
                 *language = Some(text_str);
             }
             _ => {}
@@ -306,19 +299,13 @@ fn rss_handle_text_or_cdata(
 /// can't be mistaken for the item's own field. Port of NNW #4422; our set is
 /// wider than NNW's dc/content/source because NNW's RSS parser never consumes
 /// MRSS, but ours does.
-fn rss_prefix_is_consumed(prefix: &[u8]) -> bool {
-    matches!(prefix, b"dc" | b"content" | b"media")
+fn rss_prefix_is_consumed(prefix: &str) -> bool {
+    matches!(prefix, "dc" | "content" | "media")
 }
 
-fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
-    let mut reader = Reader::from_reader(data);
-    // Text is collected per element and trimmed once at its end tag: a
-    // field made of text, CDATA and more text (`Before <![CDATA[middle]]>
-    // after`) arrives as several events, and per-event trimming plus
-    // first-event-wins kept only "Before".
-    reader.config_mut().trim_text(false);
+fn parse_rss(data: &str, feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
+    let mut reader = feed_reader(data);
     let mut pending_text: Option<String> = None;
-    let mut buf = Vec::new();
 
     let mut title = None;
     let mut home_page_url = None;
@@ -352,7 +339,7 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
     // >0 means we're swallowing a subtree (e.g. `<s:variant>...</s:variant>`).
     let mut namespace_element_depth: u32 = 0;
 
-    let mut current_tag = Vec::new();
+    let mut current_tag = String::new();
 
     // Hands collected text to `rss_handle_text_or_cdata` for the current
     // tag, trimmed once; whitespace-only text between elements is dropped.
@@ -383,7 +370,7 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
         };
     }
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.read_event() {
             Ok(Event::Start(ref e)) => {
                 // Text before a child element belongs to the enclosing
                 // field (inline markup in a title, say): hand it over now.
@@ -394,7 +381,6 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
                 if namespace_element_depth > 0 {
                     namespace_element_depth += 1;
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
                 let name = e.local_name();
@@ -409,25 +395,22 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
                 {
                     namespace_element_depth = 1;
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
 
-                current_tag = name_ref.to_vec();
+                current_tag = name_ref.to_string();
 
-                if !in_item && name_ref.eq_ignore_ascii_case(b"textinput") {
+                if !in_item && name_ref.eq_ignore_ascii_case("textinput") {
                     in_text_input = true;
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
                 if in_text_input {
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
 
-                if name_ref == b"item" {
+                if name_ref == "item" {
                     in_item = true;
                     current_item_guid = None;
                     current_item_title = None;
@@ -441,38 +424,37 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
 
                     if is_rdf {
                         for attr in e.attributes().filter_map(|a| a.ok()) {
-                            if attr.key.as_ref() == b"rdf:about" {
+                            if attr.key.as_ref() == "rdf:about" {
                                 let val_str = attribute_value(&attr);
                                 current_item_guid = Some(val_str.clone());
                                 current_item_permalink = Some(val_str);
                             }
                         }
                     }
-                } else if !in_item && name_ref == b"image" {
+                } else if !in_item && name_ref == "image" {
                     in_channel_image = true;
-                } else if in_item && name_ref == b"enclosure" {
-                    if let Some(att) = attachment_from_attrs(e, b"length") {
+                } else if in_item && name_ref == "enclosure" {
+                    if let Some(att) = attachment_from_attrs(e, "length") {
                         current_item_attachments.push(att);
                     }
-                } else if in_item && (name_ref == b"content" || name_ref == b"thumbnail") {
+                } else if in_item && (name_ref == "content" || name_ref == "thumbnail") {
                     // Heuristic: MRSS `<media:content>` / `<media:thumbnail>`
                     // always carry a `url` attribute. `<content:encoded>` does
                     // not, so this distinguishes them despite quick-xml
                     // stripping the namespace prefix from local_name.
                     if e.attributes()
                         .filter_map(|a| a.ok())
-                        .any(|a| a.key.as_ref() == b"url")
-                        && let Some(att) = attachment_from_attrs(e, b"fileSize")
+                        .any(|a| a.key.as_ref() == "url")
+                        && let Some(att) = attachment_from_attrs(e, "fileSize")
                     {
                         current_item_attachments.push(att);
                     }
-                } else if in_item && name_ref == b"guid" {
+                } else if in_item && name_ref == "guid" {
                     // RSS 2.0: <guid isPermaLink="false">...</guid> — caller is telling us
                     // this guid is NOT a usable URL. NNW honors it explicitly.
                     for attr in e.attributes().filter_map(|a| a.ok()) {
-                        if attr.key.as_ref().eq_ignore_ascii_case(b"ispermalink")
-                            && let Ok(val) = str::from_utf8(attr.value.as_ref())
-                            && val.eq_ignore_ascii_case("false")
+                        if attr.key.as_ref().eq_ignore_ascii_case("ispermalink")
+                            && attr.value.eq_ignore_ascii_case("false")
                         {
                             current_guid_is_permalink = false;
                         }
@@ -481,48 +463,50 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
             }
             Ok(Event::Empty(ref e)) => {
                 if namespace_element_depth > 0 {
-                    buf.clear();
                     continue;
                 }
                 if in_item
                     && let Some(prefix) = e.name().prefix()
                     && !rss_prefix_is_consumed(prefix.as_ref())
                 {
-                    buf.clear();
                     continue;
                 }
                 if in_text_input {
-                    buf.clear();
                     continue;
                 }
                 let name = e.local_name();
                 let name_ref = name.as_ref();
-                if in_item && name_ref == b"enclosure" {
-                    if let Some(att) = attachment_from_attrs(e, b"length") {
+                if in_item && name_ref == "enclosure" {
+                    if let Some(att) = attachment_from_attrs(e, "length") {
                         current_item_attachments.push(att);
                     }
                 } else if in_item
-                    && (name_ref == b"content" || name_ref == b"thumbnail")
+                    && (name_ref == "content" || name_ref == "thumbnail")
                     && e.attributes()
                         .filter_map(|a| a.ok())
-                        .any(|a| a.key.as_ref() == b"url")
-                    && let Some(att) = attachment_from_attrs(e, b"fileSize")
+                        .any(|a| a.key.as_ref() == "url")
+                    && let Some(att) = attachment_from_attrs(e, "fileSize")
                 {
                     current_item_attachments.push(att);
                 }
             }
             Ok(Event::Text(ref e)) => {
                 if namespace_element_depth > 0 || in_text_input {
-                    buf.clear();
                     continue;
                 }
-                pending_text
-                    .get_or_insert_with(String::new)
-                    .push_str(&decoded(e));
+                pending_text.get_or_insert_with(String::new).push_str(e);
+            }
+            Ok(Event::GeneralRef(ref e)) => {
+                if namespace_element_depth > 0 || in_text_input {
+                    continue;
+                }
+                let text = pending_text.get_or_insert_with(String::new);
+                if !push_entity(e, text) {
+                    text.push_str(&format!("&{};", &**e));
+                }
             }
             Ok(Event::CData(ref e)) => {
                 if namespace_element_depth > 0 || in_text_input {
-                    buf.clear();
                     continue;
                 }
                 // CDATA carries raw bytes — no entity decoding needed.
@@ -531,16 +515,13 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
                 // before this branch existed those bodies were dropped
                 // on the floor entirely (empty article panes for the
                 // majority of feeds we see in the wild).
-                pending_text
-                    .get_or_insert_with(String::new)
-                    .push_str(&String::from_utf8_lossy(e.as_ref()));
+                pending_text.get_or_insert_with(String::new).push_str(e);
             }
             Ok(Event::End(ref e)) => {
                 let text = pending_text.take();
                 if namespace_element_depth > 0 {
                     namespace_element_depth -= 1;
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
                 let name = e.local_name();
@@ -551,25 +532,24 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
                 current_tag.clear();
 
                 if in_text_input {
-                    if !in_item && name_ref.eq_ignore_ascii_case(b"textinput") {
+                    if !in_item && name_ref.eq_ignore_ascii_case("textinput") {
                         in_text_input = false;
                     }
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
 
-                if name_ref == b"image" && in_channel_image {
+                if name_ref == "image" && in_channel_image {
                     in_channel_image = false;
                 }
 
                 // Stop at the document close tag — NNW's endRSSFound. Defensive
                 // against trailing junk in malformed feeds.
-                if (name_ref == b"rss") || (is_rdf && name_ref == b"RDF") {
+                if (name_ref == "rss") || (is_rdf && name_ref == "RDF") {
                     break;
                 }
 
-                if name_ref == b"item" {
+                if name_ref == "item" {
                     in_item = false;
                     let unique_id = calculate_id(
                         current_item_guid.as_deref(),
@@ -612,7 +592,6 @@ fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
             Err(_) => break,
             _ => (),
         }
-        buf.clear();
     }
 
     let resolved_icon =
@@ -678,24 +657,19 @@ fn handle_atom_link_attributes(e: &quick_xml::events::BytesStart, ctx: &mut Atom
     for attr in e.attributes().filter_map(|a| a.ok()) {
         match attr.key.as_ref() {
             // Decoded once, like RSS enclosures: `&amp;` in an href is `&`.
-            b"href" => {
+            "href" => {
                 href = Some(attribute_value(&attr));
             }
-            b"rel" => {
-                if let Ok(val) = str::from_utf8(attr.value.as_ref()) {
-                    rel = AtomLinkRel::from_str(val);
-                }
+            "rel" => {
+                rel = AtomLinkRel::from_str(&attr.value);
             }
-            b"type" => {
+            "type" => {
                 mime_type = Some(attribute_value(&attr));
             }
-            b"length" => {
-                size_in_bytes = str::from_utf8(attr.value.as_ref())
-                    .ok()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .filter(|n| *n > 0);
+            "length" => {
+                size_in_bytes = attr.value.trim().parse::<i64>().ok().filter(|n| *n > 0);
             }
-            b"title" => {
+            "title" => {
                 title = Some(attribute_value(&attr));
             }
             _ => {}
@@ -771,60 +745,10 @@ impl MutableAuthor {
     }
 }
 
-/// Atom `<content type="xhtml">` / `<summary type="xhtml">`: capture the raw
-/// inner XML between the tags (including the spec-required `<div xmlns="…">`
-/// wrapper) and re-serialize it as a string so it rides the same render
-/// pipeline as `type="html"` payloads. Port of NNW's
-/// `XMLSAXParser.captureRawInnerContent`. Returns the inner string on the
-/// matching `End`, or `None` on EOF/parse error.
-fn capture_atom_xhtml_inner<R: std::io::BufRead>(reader: &mut Reader<R>) -> Option<String> {
-    let mut out: Vec<u8> = Vec::with_capacity(256);
-    let mut writer = quick_xml::Writer::new(&mut out);
-    let mut buf = Vec::new();
-    let mut depth: i32 = 1;
-    // For xhtml capture we need raw whitespace preserved or "foo <em>bar</em>"
-    // collapses to "foo<em>bar</em>". The Atom parser, its only caller,
-    // already reads untrimmed (it trims each field once), so this stays off.
-    reader.config_mut().trim_text(false);
-    loop {
-        buf.clear();
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
-                depth += 1;
-                let _ = writer.write_event(Event::Start(e));
-            }
-            Ok(Event::End(e)) => {
-                depth -= 1;
-                if depth == 0 {
-                    break Some(String::from_utf8_lossy(&out).into_owned());
-                }
-                let _ = writer.write_event(Event::End(e));
-            }
-            Ok(Event::Empty(e)) => {
-                let _ = writer.write_event(Event::Empty(e));
-            }
-            Ok(Event::Text(e)) => {
-                let _ = writer.write_event(Event::Text(e));
-            }
-            Ok(Event::CData(e)) => {
-                let _ = writer.write_event(Event::CData(e));
-            }
-            Ok(Event::Comment(e)) => {
-                let _ = writer.write_event(Event::Comment(e));
-            }
-            Ok(Event::Eof) | Err(_) => break None,
-            _ => (),
-        }
-    }
-}
-
 /// Returns true when an Atom Start tag carries `type="xhtml"`.
 fn atom_type_is_xhtml(e: &quick_xml::events::BytesStart) -> bool {
     for attr in e.attributes().filter_map(|a| a.ok()) {
-        if attr.key.as_ref() == b"type"
-            && let Ok(val) = str::from_utf8(attr.value.as_ref())
-            && val.eq_ignore_ascii_case("xhtml")
-        {
+        if attr.key.as_ref() == "type" && attr.value.eq_ignore_ascii_case("xhtml") {
             return true;
         }
     }
@@ -841,7 +765,7 @@ fn atom_handle_text_or_cdata(
     in_item: bool,
     in_author: bool,
     in_source: bool,
-    current_tag: &[u8],
+    current_tag: &str,
     xml_base: Option<url::Url>,
     content_type: Option<&str>,
     current_author: &mut Option<MutableAuthor>,
@@ -858,11 +782,11 @@ fn atom_handle_text_or_cdata(
     // Author body: collect into the open MutableAuthor.
     if in_author && let Some(author) = current_author.as_mut() {
         match current_tag {
-            b"name" => author.name = Some(text_str),
-            b"email" => author.email = Some(text_str),
+            "name" => author.name = Some(text_str),
+            "email" => author.email = Some(text_str),
             // xml:base applies to <uri> like any URL field
             // (NNW `1d54877be`).
-            b"uri" => author.url = Some(resolved_url_string(text_str, xml_base.as_ref())),
+            "uri" => author.url = Some(resolved_url_string(text_str, xml_base.as_ref())),
             _ => {}
         }
         return;
@@ -874,10 +798,10 @@ fn atom_handle_text_or_cdata(
     }
     if in_item {
         match current_tag {
-            b"title" if current_item_title.is_none() => {
+            "title" if current_item_title.is_none() => {
                 *current_item_title = Some(text_str);
             }
-            b"content" if current_item_body.is_none() => {
+            "content" if current_item_body.is_none() => {
                 *current_item_body = Some(resolved_html_body(
                     text_str,
                     content_type,
@@ -889,34 +813,34 @@ fn atom_handle_text_or_cdata(
             // article-render fallback chain in `window.rs` already prefers
             // content_html → content_text → summary, so summary-only feeds
             // still render correctly without the parser conflating fields.
-            b"summary" if current_item_summary.is_none() => {
+            "summary" if current_item_summary.is_none() => {
                 *current_item_summary = Some(resolved_html_body(
                     text_str,
                     content_type,
                     xml_base.as_ref(),
                 ));
             }
-            b"id" if current_item_guid.is_none() => {
+            "id" if current_item_guid.is_none() => {
                 *current_item_guid = Some(text_str);
             }
-            b"published" | b"issued" if current_item_date.is_none() => {
+            "published" | "issued" if current_item_date.is_none() => {
                 *current_item_date = parse_date_bytes(text_str.as_bytes());
             }
-            b"updated" | b"modified" if current_item_date_modified.is_none() => {
+            "updated" | "modified" if current_item_date_modified.is_none() => {
                 *current_item_date_modified = parse_date_bytes(text_str.as_bytes());
             }
             _ => {}
         }
     } else {
         match current_tag {
-            b"title" if title.is_none() => *title = Some(text_str),
+            "title" if title.is_none() => *title = Some(text_str),
             // Feed-level icon / logo resolve against the base in effect
             // at their element (NNW `1d54877be`); the end-of-parse
             // home-page fallback below still applies when no base does.
-            b"icon" if icon_url.is_none() => {
+            "icon" if icon_url.is_none() => {
                 *icon_url = Some(resolved_url_string(text_str, xml_base.as_ref()))
             }
-            b"logo" if logo_url.is_none() => {
+            "logo" if logo_url.is_none() => {
                 *logo_url = Some(resolved_url_string(text_str, xml_base.as_ref()))
             }
             _ => {}
@@ -935,7 +859,7 @@ fn effective_base_url(
     document_base: Option<&url::Url>,
 ) -> Option<url::Url> {
     let xml_base = attrs.attributes().filter_map(|a| a.ok()).find_map(|a| {
-        if a.key.as_ref() == b"xml:base" {
+        if a.key.as_ref() == "xml:base" {
             Some(attribute_value(&a))
         } else {
             None
@@ -986,12 +910,9 @@ fn resolved_html_body(
     }
 }
 
-fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
-    let mut reader = Reader::from_reader(data);
-    // Text is collected per element and trimmed once (see parse_rss).
-    reader.config_mut().trim_text(false);
+fn parse_atom(data: &str, feed_url: &str) -> Result<ParsedFeed> {
+    let mut reader = feed_reader(data);
     let mut pending_text: Option<String> = None;
-    let mut buf = Vec::new();
 
     let mut title = None;
     let mut home_page_url = None;
@@ -1022,7 +943,7 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
     // entry is an extension we swallow whole — no exceptions, unlike RSS.
     let mut namespace_element_depth: u32 = 0;
 
-    let mut current_tag: Vec<u8> = Vec::new();
+    let mut current_tag = String::new();
 
     // Atom xml:base (NNW `1d54877be`, #5088): the effective base per open
     // element, pushed at every Start and popped at every End so the two
@@ -1065,7 +986,7 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
         };
     }
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.read_event() {
             Ok(Event::Start(ref e)) => {
                 // Text before a child element belongs to the enclosing one.
                 let text = pending_text.take();
@@ -1083,7 +1004,6 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                 if namespace_element_depth > 0 {
                     namespace_element_depth += 1;
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
                 let name = e.local_name();
@@ -1095,25 +1015,24 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                 if in_item && e.name().prefix().is_some() {
                     namespace_element_depth = 1;
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
 
-                current_tag = name_ref.to_vec();
+                current_tag = name_ref.to_string();
 
-                if name_ref == b"feed" && language.is_none() {
+                if name_ref == "feed" && language.is_none() {
                     // Atom feed-root xml:lang. quick-xml's `local_name`
                     // already strips namespace prefixes; the attribute is
                     // raw `xml:lang`.
                     for attr in e.attributes().filter_map(|a| a.ok()) {
-                        if attr.key.as_ref() == b"xml:lang"
-                            && let Ok(val) = str::from_utf8(attr.value.as_ref())
+                        if attr.key.as_ref() == "xml:lang"
+                            && let val = &*attr.value
                         {
                             language = Some(val.to_string());
                         }
                     }
                 }
-                if name_ref == b"entry" {
+                if name_ref == "entry" {
                     in_item = true;
                     in_source = false;
                     current_content_type = None;
@@ -1127,18 +1046,16 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                     current_item_date_modified = None;
                     current_item_authors.clear();
                     current_item_attachments.clear();
-                } else if name_ref == b"source" && in_item {
+                } else if name_ref == "source" && in_item {
                     in_source = true;
-                } else if in_item
-                    && !in_source
-                    && (name_ref == b"content" || name_ref == b"summary")
+                } else if in_item && !in_source && (name_ref == "content" || name_ref == "summary")
                 {
                     // The element's own `type` attribute gates how the text
                     // is interpreted, recorded for the Text/CData handlers
                     // (html / text/html bodies resolve relative URLs; text
                     // and xhtml take different paths).
                     current_content_type = e.attributes().filter_map(|a| a.ok()).find_map(|a| {
-                        if a.key.as_ref() == b"type" {
+                        if a.key.as_ref() == "type" {
                             Some(attribute_value(&a))
                         } else {
                             None
@@ -1161,26 +1078,26 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                         // events) and unsupported, same as upstream. The capture
                         // consumes the element's End event, so pop its base entry
                         // here instead of at the End arm.
-                        let inner = capture_atom_xhtml_inner(&mut reader);
+                        let inner = reader.read_text(e.name()).ok();
                         let own_base = base_stack.pop().flatten();
                         current_content_type = None;
                         if let Some(inner) = inner {
                             let inner = match own_base.as_ref() {
                                 Some(base) => resolving_relative_urls(&inner, base),
-                                None => inner,
+                                None => inner.to_string(),
                             };
-                            if name_ref == b"content" && current_item_body.is_none() {
+                            if name_ref == "content" && current_item_body.is_none() {
                                 current_item_body = Some(inner);
-                            } else if name_ref == b"summary" && current_item_summary.is_none() {
+                            } else if name_ref == "summary" && current_item_summary.is_none() {
                                 current_item_summary = Some(inner);
                             }
                         }
                         current_tag.clear();
                     }
-                } else if name_ref == b"author" {
+                } else if name_ref == "author" {
                     in_author = true;
                     current_author = Some(MutableAuthor::default());
-                } else if name_ref == b"link" {
+                } else if name_ref == "link" {
                     // The element's own base is already on the stack (pushed
                     // at arm entry) — reading the stack is the whole job
                     // here. Re-applying effective_base_url would join a
@@ -1202,15 +1119,13 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
             }
             Ok(Event::Empty(ref e)) => {
                 if namespace_element_depth > 0 {
-                    buf.clear();
                     continue;
                 }
                 if in_item && e.name().prefix().is_some() {
-                    buf.clear();
                     continue;
                 }
                 let name = e.local_name();
-                if name.as_ref() == b"link" {
+                if name.as_ref() == "link" {
                     // Empty elements never push the stack (self-contained),
                     // but their OWN xml:base applies to their attributes.
                     let own_base = effective_base_url(
@@ -1234,16 +1149,21 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
             }
             Ok(Event::Text(ref e)) => {
                 if namespace_element_depth > 0 {
-                    buf.clear();
                     continue;
                 }
-                pending_text
-                    .get_or_insert_with(String::new)
-                    .push_str(&decoded(e));
+                pending_text.get_or_insert_with(String::new).push_str(e);
+            }
+            Ok(Event::GeneralRef(ref e)) => {
+                if namespace_element_depth > 0 {
+                    continue;
+                }
+                let text = pending_text.get_or_insert_with(String::new);
+                if !push_entity(e, text) {
+                    text.push_str(&format!("&{};", &**e));
+                }
             }
             Ok(Event::CData(ref e)) => {
                 if namespace_element_depth > 0 {
-                    buf.clear();
                     continue;
                 }
                 // Same CDATA fix as parse_rss: Atom feeds with
@@ -1252,9 +1172,7 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                 // dropping their content entirely. Less common than RSS
                 // but still encountered (e.g. some Hugo + Jekyll
                 // templates).
-                pending_text
-                    .get_or_insert_with(String::new)
-                    .push_str(&String::from_utf8_lossy(e.as_ref()));
+                pending_text.get_or_insert_with(String::new).push_str(e);
             }
             Ok(Event::End(ref e)) => {
                 let text = pending_text.take();
@@ -1267,23 +1185,22 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                 if namespace_element_depth > 0 {
                     namespace_element_depth -= 1;
                     current_tag.clear();
-                    buf.clear();
                     continue;
                 }
                 let name = e.local_name();
                 let name_ref = name.as_ref();
                 current_tag.clear();
 
-                if name_ref == b"content" || name_ref == b"summary" {
+                if name_ref == "content" || name_ref == "summary" {
                     current_content_type = None;
                 }
 
                 // NNW endFeedFound — stop scanning at </feed>.
-                if name_ref == b"feed" {
+                if name_ref == "feed" {
                     break;
                 }
 
-                if name_ref == b"author" {
+                if name_ref == "author" {
                     in_author = false;
                     if let Some(built) = current_author.take().and_then(MutableAuthor::build) {
                         if in_item {
@@ -1295,12 +1212,12 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
                     continue;
                 }
 
-                if name_ref == b"source" {
+                if name_ref == "source" {
                     in_source = false;
                     continue;
                 }
 
-                if name_ref == b"entry" {
+                if name_ref == "entry" {
                     in_item = false;
                     in_source = false;
                     let unique_id = calculate_id(
@@ -1345,7 +1262,6 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
             Err(_) => break,
             _ => (),
         }
-        buf.clear();
     }
 
     // NNW's rootAuthor propagation: feed-level <author> applies to any entry
@@ -1375,6 +1291,14 @@ fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_rss(data: &[u8], feed_url: &str, is_rdf: bool) -> Result<ParsedFeed> {
+        super::parse_rss(str::from_utf8(data).unwrap(), feed_url, is_rdf)
+    }
+
+    fn parse_atom(data: &[u8], feed_url: &str) -> Result<ParsedFeed> {
+        super::parse_atom(str::from_utf8(data).unwrap(), feed_url)
+    }
 
     /// A field made of text, CDATA and more text keeps all of it, with
     /// its inner spaces, and is trimmed once at the end.

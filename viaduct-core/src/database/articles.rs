@@ -129,7 +129,7 @@ fn compare_titles(a: &str, b: &str) -> std::cmp::Ordering {
 /// The SQL function `text_contains(needle, text, …)`: whether any of the
 /// texts has `needle` in it, ignoring case. `LIKE` only ignores the case of
 /// ASCII letters, so a rule for "Élection" never matched "élection".
-fn text_contains(ctx: &rusqlite::functions::Context) -> rusqlite::Result<bool> {
+fn text_contains(ctx: &mut rusqlite::functions::Context) -> rusqlite::Result<bool> {
     let needle = ctx.get_or_create_aux(
         0,
         |v| -> std::result::Result<_, rusqlite::types::FromSqlError> {

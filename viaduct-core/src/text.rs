@@ -252,9 +252,6 @@ pub fn plain_text_to_html(text: &str) -> String {
 /// numeric ones. One pass, so `&amp;lt;` reads `&lt;`. Anything that isn't
 /// a reference stays as it is.
 pub fn decode_entities(text: &str) -> Cow<'_, str> {
-    /// `CounterClockwiseContourIntegral`, the longest name.
-    const MAX_NAME: usize = 31;
-
     if !text.contains('&') {
         return Cow::Borrowed(text);
     }
@@ -262,35 +259,65 @@ pub fn decode_entities(text: &str) -> Cow<'_, str> {
     let mut rest = text;
     while let Some(start) = rest.find('&') {
         out.push_str(&rest[..start]);
-        rest = &rest[start..];
-        let decoded = rest
-            .bytes()
-            .take(MAX_NAME + 2)
-            .position(|b| b == b';')
-            .and_then(|end| {
-                let name = &rest[1..end];
-                let Some(number) = name.strip_prefix('#') else {
-                    return Some((quick_xml::escape::resolve_html5_entity(name)?.into(), end));
-                };
-                let code = match number.strip_prefix(['x', 'X']) {
-                    Some(hex) => u32::from_str_radix(hex, 16),
-                    None => number.parse(),
-                };
-                Some((char::from_u32(code.ok()?)?.to_string(), end))
-            });
-        let used = match decoded {
-            Some((decoded, end)) => {
-                out.push_str(&decoded);
-                end + 1
-            }
-            None => {
-                out.push('&');
-                1
-            }
-        };
-        rest = &rest[used..];
+        rest = &rest[start + 1..];
+        match entity_name(rest) {
+            Some(name) if push_entity(name, &mut out) => rest = &rest[name.len() + 1..],
+            _ => out.push('&'),
+        }
     }
     out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// What is between a `&` and its `;`, if `text` (all after the `&`) starts
+/// with anything that could be a reference.
+fn entity_name(text: &str) -> Option<&str> {
+    /// `CounterClockwiseContourIntegral`, the longest name.
+    const MAX_NAME: usize = 31;
+
+    let end = text.bytes().take(MAX_NAME + 1).position(|b| b == b';')?;
+    Some(&text[..end])
+}
+
+/// Append the text `&name;` stands for. Appends nothing and returns false
+/// if there is no such reference.
+pub(crate) fn push_entity(name: &str, out: &mut String) -> bool {
+    if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => number.parse(),
+        };
+        match code.ok().and_then(char::from_u32) {
+            Some(c) => out.push(c),
+            None => return false,
+        }
+    } else {
+        match quick_xml::escape::resolve_html5_entity(name) {
+            Some(text) => out.push_str(text),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// `xml` with every `&` that doesn't start a reference written `&amp;`, so
+/// that a strict parser accepts it.
+pub(crate) fn escape_bare_ampersands(xml: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, _) in xml.match_indices('&') {
+        let valid =
+            entity_name(&xml[at + 1..]).is_some_and(|name| push_entity(name, &mut String::new()));
+        if !valid {
+            out.push_str(&xml[copied..=at]);
+            out.push_str("amp;");
+            copied = at + 1;
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(xml);
+    }
+    out.push_str(&xml[copied..]);
     Cow::Owned(out)
 }
 
@@ -504,6 +531,8 @@ mod tests {
         assert_eq!(decode_entities("Tom &amp; Jerry"), "Tom & Jerry");
         assert_eq!(decode_entities("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
         assert_eq!(decode_entities("&#39;&#x2014;&eacute;&zwj;"), "'—é\u{200d}");
+        // quick-xml before 0.43 had these and 442 others wrong.
+        assert_eq!(decode_entities("&alpha;&Scaron;"), "αŠ");
         assert_eq!(
             decode_entities("AT&T; &nope; &#xD800; & &"),
             "AT&T; &nope; &#xD800; & &"
@@ -517,5 +546,17 @@ mod tests {
             let text = format!("&{}ééé — 日本語", "x".repeat(n));
             assert_eq!(decode_entities(&text), text);
         }
+    }
+
+    #[test]
+    fn only_bare_ampersands_are_escaped() {
+        assert_eq!(
+            escape_bare_ampersands("?a=1&b=2&amp;c=3 &#8212; R&D &eacute;"),
+            "?a=1&amp;b=2&amp;c=3 &#8212; R&amp;D &eacute;"
+        );
+        assert!(matches!(
+            escape_bare_ampersands("a &lt; b"),
+            Cow::Borrowed(_)
+        ));
     }
 }

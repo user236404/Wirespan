@@ -6,16 +6,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{ParseError, Result};
 use crate::models::{Feed, Folder};
+use crate::text::escape_bare_ampersands;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct OpmlDocument {
-    #[serde(rename = "@version")]
+    #[serde(rename = "@version", default)]
     pub version: String,
+    #[serde(default)]
     pub head: Head,
     pub body: Body,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Head {
     pub title: Option<String>,
 }
@@ -116,8 +118,8 @@ pub fn parse_opml(xml: &str) -> Result<OpmlFile> {
 /// the account that saved them: a list copied from a Miniflux account gave
 /// local feeds ids like `42`, which another feed could already have.
 pub fn parse_imported_opml(data: &[u8]) -> Result<OpmlFile> {
-    let utf8 = crate::parser::encoding::xml_to_utf8(data);
-    let outlines = parse_outlines(&String::from_utf8_lossy(&utf8))?;
+    let xml = crate::parser::encoding::xml_to_utf8(data);
+    let outlines = parse_outlines(&xml)?;
     let mut file = OpmlFile {
         folders: Vec::new(),
         standalone_feeds: Vec::new(),
@@ -171,6 +173,8 @@ const MAX_DEPTH: usize = 128;
 fn parse_outlines(xml: &str) -> Result<Vec<Outline>> {
     use quick_xml::events::Event;
 
+    // Lists that other programs wrote have it in `xmlUrl="…?a=1&b=2"`.
+    let xml = &*escape_bare_ampersands(xml);
     let mut reader = quick_xml::Reader::from_str(xml);
     let mut depth = 0usize;
     loop {
@@ -823,6 +827,19 @@ mod tests {
 
     fn urls(feeds: &[Feed]) -> Vec<&str> {
         feeds.iter().map(|f| f.url.as_str()).collect()
+    }
+
+    #[test]
+    fn a_bare_ampersand_or_a_missing_head_does_not_fail_the_import() {
+        let opml = br#"<opml version="1.0"><body>
+            <outline text="R&D" xmlUrl="https://example.com/feed?a=1&b=2&amp;c=3"/>
+        </body></opml>"#;
+        let file = parse_imported_opml(opml).unwrap();
+        assert_eq!(
+            file.standalone_feeds[0].url,
+            "https://example.com/feed?a=1&b=2&c=3"
+        );
+        assert_eq!(file.standalone_feeds[0].name.as_deref(), Some("R&D"));
     }
 
     #[test]

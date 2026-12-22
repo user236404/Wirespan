@@ -8,7 +8,7 @@ authors.workspace = true
 default-run = "viaduct"
 
 [dependencies]
-vir-gtk = { git = "https://github.com/VirInvictus/vir-gtk.git" }
+vir-gtk = { git = "https://github.com/VirInvictus/vir-gtk.git", rev = "d37ef6ec" }
 viaduct-core = { path = "../viaduct-core" }
 gtk.workspace = true
 webkit6.workspace = true
