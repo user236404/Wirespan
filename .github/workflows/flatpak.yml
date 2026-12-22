@@ -1,7 +1,8 @@
 name: Flatpak
 
-# Builds the Flatpak, installs it, starts it, and keeps Wirespan.flatpak as a
-# download of the run. A tag `v1.2.3` also attaches it to a draft release.
+# Builds the Flatpak for Intel/AMD and for ARM, installs it, starts it, and
+# keeps Wirespan-x86_64.flatpak and Wirespan-aarch64.flatpak as downloads of
+# the run. A tag `v1.2.3` also attaches both to a draft release.
 
 on:
   push:
@@ -29,9 +30,20 @@ env:
 
 jobs:
   flatpak:
-    name: build + start
-    runs-on: ubuntu-24.04
+    name: build + start (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # `arch` is what `uname -m` says, and Flatpak's own name for it.
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env:
+      BUNDLE: Wirespan-${{ matrix.arch }}.flatpak
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -55,14 +67,15 @@ jobs:
 
       - name: Bundle
         run: |
-          flatpak build-bundle repo Wirespan.flatpak "$APP_ID" stable \
+          flatpak build-bundle repo "$BUNDLE" "$APP_ID" stable \
             --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
-          ls -lh Wirespan.flatpak
+          ls -lh "$BUNDLE"
 
       - name: Install the bundle, as a reader would
         run: |
-          flatpak install --user --noninteractive ./Wirespan.flatpak
+          flatpak install --user --noninteractive "./$BUNDLE"
           flatpak info --user "$APP_ID"
+          test "$(flatpak info --user --show-ref "$APP_ID")" = "app/$APP_ID/${{ matrix.arch }}/stable"
           flatpak run --user --command=sh "$APP_ID" -c \
             'ls /app/share/licenses/*/ && test -s /app/share/licenses/'"$APP_ID"'/LICENSE'
 
@@ -79,14 +92,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: smoke-test
+          name: smoke-test-${{ matrix.arch }}
           path: smoke-test/
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Wirespan.flatpak
-          path: Wirespan.flatpak
+          name: ${{ env.BUNDLE }}
+          path: ${{ env.BUNDLE }}
           if-no-files-found: error
 
   release:
@@ -100,8 +113,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: Wirespan.flatpak
+          pattern: Wirespan-*.flatpak
+          merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --draft --verify-tag --title "Wirespan ${TAG#v}" --generate-notes Wirespan.flatpak
+        run: gh release create "$TAG" --draft --verify-tag --title "Wirespan ${TAG#v}" --generate-notes Wirespan-x86_64.flatpak Wirespan-aarch64.flatpak

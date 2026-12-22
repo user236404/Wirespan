@@ -15,7 +15,8 @@ The first version. Wirespan was originally based on
 - **No surprise password prompt.** On a desktop without a keyring yet, opening
   the app asked for a password for a new one, and the window waited for it.
 - **A Flatpak that works.** It has sound for videos, a tray icon, and settings
-  that last. Every change is built, installed and started on GitHub.
+  that last. There is one for Intel and AMD and one for ARM, and every change is
+  built, installed and started on both.
 - **Clear licenses.** Every font has its license beside it, and the notices of
   NetNewsWire, Viaduct and vir-gtk are the original ones. NewsFax uses Bedstead
   instead of ModeSeven, whose license was unclear, and Phosphor icons replace

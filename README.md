@@ -70,11 +70,12 @@ most other distributions.
 sudo apt install flatpak
 ```
 
-**2.** Download `Wirespan.flatpak` from the [latest release](../../releases/latest),
-then, in the folder it was saved to:
+**2.** From the [latest release](../../releases/latest), download the file for your
+processor: `Wirespan-x86_64.flatpak` for Intel and AMD, which most computers
+have, or `Wirespan-aarch64.flatpak` for ARM. Then, in the folder it was saved to:
 
 ```sh
-flatpak install --user ./Wirespan.flatpak
+flatpak install --user ./Wirespan-$(uname -m).flatpak
 flatpak run io.github.user236404.Wirespan
 ```
 
