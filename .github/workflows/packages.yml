@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            flatpak flatpak-builder elfutils xvfb xauth xdotool imagemagick \
+            flatpak flatpak-builder elfutils libglib2.0-bin xvfb xauth xdotool imagemagick \
             tesseract-ocr dbus-x11 xdg-desktop-portal
           # Ubuntu's AppArmor keeps unprivileged programs from making the
           # namespaces that a sandbox is made of.

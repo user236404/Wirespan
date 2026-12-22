@@ -14,8 +14,8 @@ is in [`docs/viaduct/changelog.md`](docs/viaduct/changelog.md). New since:
   GTK 4.20 or newer, as on Ubuntu 26.04.
 - **No surprise password prompt.** On a desktop without a keyring yet, the app
   used to ask for a password for a new one before its window opened.
-- **A Flatpak that works.** It has sound for videos, a tray icon, and settings
-  that last, and every change is built, installed and started on GitHub.
+- **A Flatpak that works.** It opens from its icon in the app menu, has sound for
+  videos, a tray icon, and settings that last, and every change is built, installed and started on GitHub.
 - **Packages too**: an RPM for Fedora 44 or newer, and a DEB for Ubuntu 26.04,
   Debian 13 or newer. Like the Flatpak, they come for Intel and AMD and for ARM.
 - **Clear licenses.** Every font has its license beside it, and the notices of

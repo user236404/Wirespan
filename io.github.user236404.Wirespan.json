@@ -38,8 +38,7 @@
             "config-opts": [
                 "--prefix=/app",
                 "--buildtype=release",
-                "-Dsvg-icons=false",
-                "-Ddbus-service-exec=/usr/bin/flatpak run --command=wirespan io.github.user236404.Wirespan"
+                "-Dsvg-icons=false"
             ],
             "sources": [
                 {

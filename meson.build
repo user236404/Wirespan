@@ -105,19 +105,14 @@ install_data(
   rename: application_id + '.metainfo.xml',
 )
 
-# D-Bus activation service file. The desktop file sets DBusActivatable=true,
-# and flatpak's export stage hard-requires the matching service file. From
-# source, Exec points at the installed binary; the Flatpak overrides it with
-# the flatpak-run wrapper (-Ddbus-service-exec in the manifest), because the
-# service file is read by the HOST session bus, where the bare binary is not
-# on PATH.
-service_exec = get_option('dbus-service-exec')
-if service_exec == ''
-  service_exec = bindir / 'wirespan'
-endif
+# D-Bus activation service file. The desktop file sets DBusActivatable=true, so
+# a click on the icon starts the program through this one, and Flatpak refuses
+# to export the desktop file without it. Flatpak puts its own `flatpak run`
+# around the Exec line when it installs the app: with one there already, the
+# icon did nothing.
 service_conf = configuration_data()
 service_conf.set('APPLICATION_ID', application_id)
-service_conf.set('SERVICE_EXEC', service_exec)
+service_conf.set('SERVICE_EXEC', bindir / 'wirespan')
 configure_file(
   input: 'data/' + application_id + '.service.in',
   output: application_id + '.service',
