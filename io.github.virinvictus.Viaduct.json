@@ -15,7 +15,9 @@
         "--share=network",
         "--filesystem=xdg-run/dconf",
         "--talk-name=org.freedesktop.secrets",
-        "--talk-name=org.freedesktop.portal.Background"
+        "--talk-name=org.freedesktop.portal.Background",
+        "--unset-env=SSL_CERT_FILE",
+        "--unset-env=SSL_CERT_DIR"
     ],
     "build-options": {
         "append-path": "/usr/lib/sdk/rust-stable/bin",
