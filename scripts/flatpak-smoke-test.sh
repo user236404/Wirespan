@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Start the installed Flatpak on a virtual screen with one feed to read, and
+# check that its window appears, that the feed arrives and that an article is
+# dark in dark mode. The pictures and the log land in smoke-test/.
+set -euo pipefail
+
+APP_ID=io.github.user236404.Wirespan
+OUT="$PWD/smoke-test"
+DATA="$HOME/.var/app/$APP_ID/data/wirespan"
+mkdir -p "$OUT/www" "$DATA"
+
+cat > "$OUT/www/feed.xml" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Smoke Test</title><link>http://127.0.0.1:8099/</link>
+<item><title>A bird on a wire</title><link>http://127.0.0.1:8099/1</link><guid>bird-1</guid>
+<pubDate>$(date -R)</pubDate><description>&lt;p&gt;It sat there and read the news.&lt;/p&gt;</description></item>
+</channel></rss>
+XML
+cat > "$DATA/local.opml" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="1.1"><head><title>Subscriptions</title></head><body>
+<outline text="Smoke Test" title="Smoke Test" type="rss" version="RSS" htmlUrl="http://127.0.0.1:8099/" xmlUrl="http://127.0.0.1:8099/feed.xml"/>
+</body></opml>
+XML
+python3 -m http.server 8099 --bind 127.0.0.1 --directory "$OUT/www" > "$OUT/requests.log" 2>&1 &
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null || true; flatpak kill $APP_ID 2>/dev/null || true' EXIT
+
+cat > "$OUT/session.sh" <<'SESSION'
+set -euo pipefail
+set_key() { flatpak run --user --command=gsettings "$APP_ID" set "$APP_ID" "$1" "$2"; }
+set_key welcome-shown true
+set_key refresh-on-startup true
+set_key color-scheme force-dark
+flatpak run --user "$APP_ID" > "$OUT/app.log" 2>&1 &
+window=
+for _ in $(seq 60); do
+  window=$(xdotool search --onlyvisible --name Wirespan 2>/dev/null | tail -1 || true)
+  [ -n "$window" ] && break
+  sleep 1
+done
+[ -n "$window" ] || { echo "no window"; cat "$OUT/app.log"; exit 1; }
+sleep 12
+xdotool getwindowgeometry "$window"
+eval "$(xdotool getwindowgeometry --shell "$window")"
+import -window root "$OUT/1-window.png"
+# Today in the sidebar, then its one article.
+xdotool mousemove $((X + 120)) $((Y + 88)) click 1; sleep 3
+import -window root "$OUT/2-feed.png"
+xdotool mousemove $((X + 420)) $((Y + 90)) click 1; sleep 6
+import -window root "$OUT/3-article.png"
+# How bright the lower half of the article pane is, 0 to 1.
+convert "$OUT/3-article.png" -crop $((WIDTH / 3))x$((HEIGHT / 3))+$((X + WIDTH * 3 / 5))+$((Y + HEIGHT / 2)) \
+  +repage -colorspace Gray -format '%[fx:mean]' info: > "$OUT/brightness.txt"
+SESSION
+export APP_ID OUT
+xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- bash "$OUT/session.sh"
+
+echo "--- log"; tail -40 "$OUT/app.log"
+echo "--- requests"; cat "$OUT/requests.log"
+grep -q "GET /feed.xml" "$OUT/requests.log" || { echo "the feed was never fetched"; exit 1; }
+! grep -i "panicked" "$OUT/app.log" || exit 1
+echo "article brightness: $(cat "$OUT/brightness.txt")"
+awk '{ exit !($1 < 0.35) }' "$OUT/brightness.txt" || { echo "the article is light in dark mode"; exit 1; }
+echo "ok"

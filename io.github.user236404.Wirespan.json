@@ -9,15 +9,20 @@
     "command": "wirespan",
     "finish-args": [
         "--share=ipc",
-        "--socket=fallback-x11",
-        "--socket=wayland",
-        "--device=dri",
         "--share=network",
-        "--filesystem=xdg-run/dconf",
+        "--socket=wayland",
+        "--socket=fallback-x11",
+        "--socket=pulseaudio",
+        "--device=dri",
         "--talk-name=org.freedesktop.secrets",
-        "--talk-name=org.freedesktop.portal.Background",
+        "--talk-name=org.kde.StatusNotifierWatcher",
+        "--filesystem=xdg-data/viaduct:ro",
+        "--filesystem=xdg-config/viaduct:ro",
         "--unset-env=SSL_CERT_FILE",
         "--unset-env=SSL_CERT_DIR"
+    ],
+    "cleanup": [
+        "/share/wirespan"
     ],
     "build-options": {
         "append-path": "/usr/lib/sdk/rust-stable/bin",
@@ -43,8 +48,10 @@
                     "skip": [
                         ".git",
                         "target",
+                        "builddir",
                         ".flatpak-builder",
-                        "build-dir"
+                        "build-dir",
+                        "repo"
                     ]
                 },
                 "data/cargo-sources.json"

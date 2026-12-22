@@ -238,6 +238,10 @@ async fn receive_loop(
     }
 }
 
+fn in_flatpak() -> bool {
+    std::path::Path::new("/.flatpak-info").exists()
+}
+
 fn start_service(tx: tokio::sync::mpsc::UnboundedSender<TrayAction>) {
     TRAY_HANDLE.with(|cell| {
         if cell.borrow().is_some() {
@@ -268,7 +272,9 @@ fn start_service(tx: tokio::sync::mpsc::UnboundedSender<TrayAction>) {
         // stop-pending flag above.
         let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
         crate::spawn_on_runtime(async move {
-            let result = tray.spawn().await;
+            // A Flatpak may not own the name a tray icon usually takes on the
+            // session bus. The icon registers without it there.
+            let result = tray.disable_dbus_name(in_flatpak()).spawn().await;
             let _ = handle_tx.send(result);
         });
         glib::spawn_future_local(async move {
