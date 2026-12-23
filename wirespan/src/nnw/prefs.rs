@@ -9,7 +9,7 @@
 /// The "mac" nick predates the round style; it keeps its name so the
 /// setting carries over.
 pub(crate) const WINDOW_BUTTONS: &[(&str, &str)] =
-    &[("mac", "Round, on the left"), ("desktop", "Desktop")];
+    &[("desktop", "Desktop"), ("mac", "Round, on the left")];
 
 /// `(nick, label)` pairs for the thumbnails row, as NetNewsWire names them.
 pub(crate) const THUMBNAILS: &[(&str, &str)] =
@@ -49,7 +49,7 @@ mod tests {
                 .settings_schema()
                 .is_some_and(|s| !s.has_key("appearance"))
         );
-        assert_eq!(settings.string(keys::WINDOW_BUTTONS), "mac");
+        assert_eq!(settings.string(keys::WINDOW_BUTTONS), "desktop");
         assert!(settings.boolean(keys::ROUNDED_CORNERS));
         assert!(settings.boolean(keys::SIDEBAR_GLOW));
         assert_eq!(settings.string(keys::TIMELINE_THUMBNAILS), "none");

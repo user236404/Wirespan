@@ -16,9 +16,9 @@
 //!
 //! The window buttons are GTK's own window controls at both ends of the
 //! window, so each does what the desktop does for it. The
-//! `window-buttons` setting picks their layout and look, live: round
-//! style (the default) puts close, minimize and maximize on the left as
-//! GTK 4's round buttons; desktop style keeps the desktop's own layout.
+//! `window-buttons` setting picks their layout and look, live: desktop
+//! style (the default) keeps the desktop's own layout; round style puts
+//! close, minimize and maximize on the left as GTK 4's round buttons.
 //!
 //! Wirespan's own pane header bars are hidden, not rebuilt: the buttons
 //! whose state Wirespan drives (sync spinner, reader toggle, share menu,
@@ -234,7 +234,7 @@ pub(super) fn follow_window_buttons_setting(
             let (Some(start), Some(end)) = (start.upgrade(), end.upgrade()) else {
                 return;
             };
-            let mac = mode != "desktop";
+            let mac = mode == "mac";
             let layout = mac.then_some(MAC_LAYOUT);
             start.set_decoration_layout(layout);
             end.set_decoration_layout(layout);
@@ -246,7 +246,7 @@ pub(super) fn follow_window_buttons_setting(
         }
     };
     let Some(settings) = crate::preferences::settings() else {
-        apply("mac");
+        apply("desktop");
         return;
     };
     apply(&settings.string(super::keys::WINDOW_BUTTONS));

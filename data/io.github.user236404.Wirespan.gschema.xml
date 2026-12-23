@@ -284,13 +284,13 @@
     </key>
 
     <key name="window-buttons" enum="io.github.user236404.Wirespan.WindowButtons">
-      <default>"mac"</default>
+      <default>"desktop"</default>
       <summary>Window buttons</summary>
       <description>
-        "mac" draws the close, minimize and maximize buttons on the left as
-        GTK 4's round buttons. "desktop" keeps the desktop's own
-        button style and layout (gtk-decoration-layout). Either way they
-        are GTK's own window controls, handled by the compositor.
+        "desktop" keeps the desktop's own button style and layout
+        (gtk-decoration-layout). "mac" draws the close, minimize and
+        maximize buttons on the left as GTK 4's round buttons. Either way
+        they are GTK's own window controls, handled by the compositor.
       </description>
     </key>
 
