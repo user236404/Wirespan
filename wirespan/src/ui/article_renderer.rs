@@ -2501,6 +2501,21 @@ mod tests {
     }
 
     #[test]
+    fn the_default_theme_has_the_windows_own_dark_background() {
+        // A browser's own dark background isn't the same everywhere.
+        let theme = theme_by_id("default");
+        let background = crate::nnw::palette::color("article-bg", true).expect("in the palette");
+        let hex = format!(
+            "#{:02x}{:02x}{:02x}",
+            (background.red() * 255.0).round() as u8,
+            (background.green() * 255.0).round() as u8,
+            (background.blue() * 255.0).round() as u8,
+        );
+        let css = theme.dark_overlay.expect("the Default theme has a sheet");
+        assert!(css.contains(&format!("background-color: {hex};")), "{hex}");
+    }
+
+    #[test]
     fn all_themes_load() {
         // Compile-time check — if any include_str! fails the build breaks.
         // This just asserts the registry shape didn't drift.

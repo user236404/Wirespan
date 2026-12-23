@@ -41,7 +41,10 @@ pub(crate) const SCHEMES: [&str; 2] = ["wirespan-img", "wirespan-font"];
 
 /// Sound and video start on their own: the pages have no script that could
 /// start any, and the player's own script runs because of a click.
-const ARGUMENTS: &str = "--autoplay-policy=no-user-gesture-required";
+///
+/// Text is drawn in plain gray, as GTK draws the rest of the window, and
+/// not with ClearType's colored edges.
+const ARGUMENTS: &str = "--autoplay-policy=no-user-gesture-required --disable-lcd-text";
 
 /// A string WebView2 hands out.
 fn string(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
