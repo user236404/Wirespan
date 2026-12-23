@@ -11,7 +11,7 @@
 //! fast as it would draw: about 50 frames a second with both on, 105
 //! with glass off, 135 with the glow off and 175 with both off.
 //!
-//! So once, shortly after the first window maps, this looks at how GTK
+//! So once, before the first window shows, this looks at how GTK
 //! draws. If it draws in software, both settings turn off, unless the
 //! user already chose a value for one of them, which stays. The answer
 //! is kept (`graphics-check`), so it never runs again and never undoes
@@ -20,21 +20,18 @@
 use std::ffi::{CStr, c_char, c_void};
 
 use gtk::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio};
 
 use super::keys;
-
-/// How long after the window maps to look, so the check doesn't compete
-/// with filling the window.
-const DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `graphics-check` values: not looked yet, a graphics card, software.
 const UNCHECKED: &str = "";
 const GPU: &str = "gpu";
 const SOFTWARE: &str = "software";
 
-/// Look once, after `window` first maps.
-pub fn install(window: &impl IsA<gtk::Window>) {
+/// Look once, before `window` shows, so the effects don't go off in front
+/// of the user. GTK picks how it draws when the window is realized.
+pub fn check(window: &impl IsA<gtk::Window>) {
     let Some(settings) = crate::preferences::settings() else {
         return;
     };
@@ -42,25 +39,11 @@ pub fn install(window: &impl IsA<gtk::Window>) {
         return;
     }
     let window = window.as_ref();
-    let handler = std::rc::Rc::new(std::cell::Cell::new(None));
-    let handler_for_map = handler.clone();
-    let id = window.connect_map(move |window| {
-        if let Some(id) = handler_for_map.take() {
-            window.disconnect(id);
-        }
-        let weak = window.downgrade();
-        let settings = settings.clone();
-        glib::timeout_add_local_once(DELAY, move || {
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            match draws_in_software(&window) {
-                Some(software) => apply(&settings, software),
-                None => tracing::debug!("couldn't tell how GTK draws; asking again next launch"),
-            }
-        });
-    });
-    handler.set(Some(id));
+    WidgetExt::realize(window);
+    match draws_in_software(window) {
+        Some(software) => apply(&settings, software),
+        None => tracing::debug!("couldn't tell how GTK draws; asking again next launch"),
+    }
 }
 
 /// Whether the drawing has to be done on the CPU, settled once. Glass

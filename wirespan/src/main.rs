@@ -152,6 +152,8 @@ fn main() -> glib::ExitCode {
         }
     };
 
+    tracing::debug!(target: "wirespan::perf", "start: account open");
+
     let account_for_activate = account.clone();
     app.connect_activate(move |app| build_ui(app, account_for_activate.clone()));
     // A click on a new-article notification.
@@ -185,14 +187,17 @@ fn main() -> glib::ExitCode {
                 // build_ui; yield until a window exists, then present.
                 // (No Arc juggling needed: the app and the Account live
                 // for the process duration in `main`.)
-                for _ in 0..50 {
-                    if let Some(window) = app.windows().first().and_then(|w| {
-                        w.clone()
-                            .downcast::<wirespan::ui::window::WirespanWindow>()
-                            .ok()
-                    }) {
-                        wirespan::ui::add_feed_dialog::present_with_url(&window, Some(&address));
+                for _ in 0..100 {
+                    if !wirespan::nnw::launch::waiting()
+                        && let Some(window) = app.windows().first().and_then(|w| {
+                            w.clone()
+                                .downcast::<wirespan::ui::window::WirespanWindow>()
+                                .ok()
+                        })
+                    {
+                        // The window first, or it can end up over its dialog.
                         window.present();
+                        wirespan::ui::add_feed_dialog::present_with_url(&window, Some(&address));
                         return;
                     }
                     glib::timeout_future(std::time::Duration::from_millis(20)).await;
@@ -332,7 +337,17 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
         .into_iter()
         .find_map(|w| w.downcast::<ui::window::WirespanWindow>().ok())
     {
+        // A click on the icon starts the program and then activates it a
+        // second time, with the window still loading. It is on its way.
+        if wirespan::nnw::launch::waiting() {
+            return;
+        }
+        let hidden = !existing.is_visible();
         existing.present();
+        // Only a window that was hidden let go of its lists.
+        if !hidden {
+            return;
+        }
         // v2.6.3 diagnostics: cancel the hidden-state RSS ticker and
         // log the re-show snapshot. Must run before the timeline
         // repopulate so the logged delta is "hidden idle → just
@@ -354,11 +369,14 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
     if let Some(settings) = wirespan::preferences::settings() {
         wirespan::preferences::apply_fonts(&settings);
     }
+    wirespan::nnw::launch::begin();
     let window = ui::window::WirespanWindow::new(app, account.clone());
     wirespan::nnw::restore::apply_window_size(&window);
     wirespan::nnw::restore::apply_panes(&window);
+    tracing::debug!(target: "wirespan::perf", "start: window built");
+    wirespan::nnw::gpu::check(&window);
     wirespan::nnw::warmup::schedule(&window);
-    window.present();
+    wirespan::nnw::launch::arm(&window);
 
     // Compacting the databases and sweeping the caches can take seconds,
     // so they wait until the window is up and its first lists are loaded.

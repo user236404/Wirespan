@@ -19,9 +19,10 @@
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-/// How long after the first frame to wait, so the warm-up doesn't
-/// compete with the work that fills the window at launch.
-const DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long after the window shows to wait. The first time ever, on a
+/// computer without a graphics card, the warm-up holds the program up for
+/// 400 to 500 ms; at 400 ms it did so while the window was filling.
+const DELAY: std::time::Duration = std::time::Duration::from_millis(2000);
 
 /// Warm the window's renderer once, shortly after it first maps.
 pub fn schedule(window: &impl IsA<gtk::Window>) {

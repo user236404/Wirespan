@@ -850,7 +850,9 @@ fn spawn_favicon_fetch(
     avatar: crate::ui::avatar::Avatar,
     warning_icon: gtk::Image,
 ) {
+    let hold = crate::nnw::launch::hold_picture("sidebar icon");
     glib::spawn_future_local(async move {
+        let _hold = hold;
         let settings = match account.fetch_feed_settings(feed_id.clone()).await {
             Ok(Some(s)) => s,
             Ok(None) => return,

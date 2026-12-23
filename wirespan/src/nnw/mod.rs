@@ -41,6 +41,9 @@
 //! * `wirespan-core/src/network/cache.rs::cache_filename`, made `pub` so
 //!   [`thumbnails`] can read Wirespan's image disk cache directly.
 //!
+//! * `main.rs::build_ui` → [`launch`]: the window opens once its first
+//!   lists, icons and article are in.
+//!
 //! [`toolbar`] and [`statusbar`] also rearrange Wirespan's own widgets
 //! (found by their template ids) rather than replace them.
 
@@ -56,6 +59,7 @@ pub mod gpu;
 pub mod icon_view;
 pub mod icons;
 pub mod image_finder;
+pub mod launch;
 pub mod motion;
 pub mod palette;
 pub mod prefs;
@@ -148,7 +152,6 @@ pub fn install(window: &crate::ui::window::WirespanWindow) {
     );
     // After the glow, so the glass goes under it.
     glass::install(window);
-    gpu::install(window);
     timeline::follow_reading_focus(
         window,
         &imp.timeline_view.get().list_view(),

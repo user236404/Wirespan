@@ -295,6 +295,13 @@ impl TimelineView {
 
     /// Populate with FTS5 snippet matches. Same atomic-splice pattern;
     /// each row gets its highlighted excerpt via `ArticleNode::with_snippet`.
+    /// More articles under those already listed.
+    pub fn append(&self, articles: Vec<crate::models::Article>) {
+        let nodes: Vec<ArticleNode> = articles.into_iter().map(ArticleNode::new).collect();
+        let store = self.store();
+        store.splice(store.n_items(), 0, &nodes);
+    }
+
     pub fn populate_with_snippets(&self, results: Vec<(crate::models::Article, String)>) {
         let store = self.store();
         let n_existing = store.n_items();

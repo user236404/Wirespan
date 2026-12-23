@@ -124,6 +124,8 @@ mod imp {
         /// Single-flight state for unread-count rounds. GTK-main-thread
         /// only, like every other field here; see [`UnreadCountFlight`].
         pub(crate) unread_counts_flight: RefCell<UnreadCountFlight>,
+        /// Whether a round of counts has landed.
+        pub(crate) counted: std::cell::Cell<bool>,
         /// Set while a tree rebuild puts the selection back on the row it
         /// was on, so the window's selection handler doesn't refetch the
         /// timeline for a row that didn't change.
@@ -825,7 +827,15 @@ impl SidebarView {
         }
 
         let weak = self.downgrade();
+        // Reopening the last article marks it read and counts again, which
+        // is no reason to keep the window back.
+        let hold = if self.imp().counted.get() {
+            None
+        } else {
+            crate::nnw::launch::hold("unread counts")
+        };
         glib::spawn_future_local(async move {
+            let _hold = hold;
             let view = weak.upgrade();
             let fetched = match &only {
                 Some(ids) => {
@@ -952,6 +962,7 @@ impl SidebarView {
                 {
                     listener(smart.all_unread);
                 }
+                view.imp().counted.set(true);
                 let rerun = view.imp().unread_counts_flight.borrow_mut().complete();
                 if rerun {
                     view.refresh_unread_counts(account);

@@ -1284,3 +1284,14 @@ label.nnw-shortcuts-or {
   font-size: 11px;
   color: var(--nnw-label-secondary);
 }
+
+/* The article the window opens with fades in once it is whole. Not quite
+   invisible until then: GTK doesn't draw what is, and WebKit waits for that. */
+.nnw-article overlay {
+  transition: opacity 180ms ease-out;
+}
+
+.nnw-article overlay.nnw-arriving {
+  opacity: 0.01;
+  transition: none;
+}

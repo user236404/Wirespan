@@ -140,7 +140,9 @@ pub fn request(
         return;
     }
     let cache = cache.clone();
+    let hold = super::launch::hold_picture("thumbnail");
     glib::spawn_future_local(async move {
+        let _hold = hold;
         for url in candidates {
             if FAILED.with_borrow(|failed| failed.contains(&url)) {
                 continue;

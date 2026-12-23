@@ -96,7 +96,9 @@ pub fn request(
     }
     if start {
         let (account, cache, feed_id) = (account.clone(), cache.clone(), feed_id.to_owned());
+        let hold = super::launch::hold_picture("list icon");
         glib::spawn_future_local(async move {
+            let _hold = hold;
             let icon = load(&account, &cache, &feed_id).await;
             let slot = match &icon {
                 Some(icon) => Slot::Ready(icon.clone()),

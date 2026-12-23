@@ -24,13 +24,20 @@
 use gtk::glib;
 use gtk::glib::object::ObjectExt;
 use gtk::subclass::prelude::*;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 use webkit6::prelude::WebViewExt;
 
 use crate::network::ImageCache;
 use crate::ui::article_renderer::{self, PageUpdate, Scroll};
 use crate::ui::article_video;
+
+/// On the article while it loads behind the opening window (`nnw.css`).
+const ARRIVING: &str = "nnw-arriving";
+
+/// How long after the window opens the article shows even if one of its
+/// pictures is still on the way.
+const ARRIVES_WITHIN: std::time::Duration = std::time::Duration::from_millis(400);
 
 mod imp {
     use super::*;
@@ -60,6 +67,12 @@ mod imp {
         /// Whether the page may run a video player
         /// (`article_video::unlock`).
         pub unlocked: Cell<bool>,
+        /// Keeps the window a little from opening before its first article
+        /// is here.
+        pub launch: RefCell<Option<crate::nnw::launch::Hold>>,
+        /// Pages asked for and not finished. One that a newer one replaces
+        /// finishes too.
+        pub loading: Cell<u32>,
         /// Called when a page updated in place has other text or styles.
         pub on_changed: OnceCell<Box<dyn Fn()>>,
     }
@@ -168,6 +181,20 @@ impl ArticleRenderer {
             crate::network::http::set_browser_user_agent(Some(ua.to_string()));
         }
 
+        let weak = self.downgrade();
+        web_view.connect_load_changed(move |_, event| {
+            let Some(renderer) = weak.upgrade() else {
+                return;
+            };
+            if event == webkit6::LoadEvent::Finished {
+                let left = renderer.imp().loading.get().saturating_sub(1);
+                renderer.imp().loading.set(left);
+                if left == 0 {
+                    renderer.arrive();
+                }
+            }
+        });
+
         article_renderer::install_link_interceptor(&web_view);
         article_renderer::install_hover_url_overlay(&web_view, &imp.url_overlay.get());
 
@@ -262,8 +289,31 @@ impl ArticleRenderer {
         if let Some(view) = imp.web_view.get() {
             self.stop_videos();
             imp.loaded.set(Some(draw));
+            imp.loading.set(imp.loading.get() + 1);
+            if let Some(hold) = crate::nnw::launch::hold_picture("article") {
+                imp.launch.replace(Some(hold));
+                // The window opens before WebKit has drawn its first page,
+                // and that comes in pieces: the text, then the pictures. So
+                // the article fades in whole, or as it is after a moment.
+                gtk::prelude::WidgetExt::add_css_class(&imp.overlay.get(), ARRIVING);
+                let weak = self.downgrade();
+                crate::nnw::launch::after(move || {
+                    glib::timeout_add_local_once(ARRIVES_WITHIN, move || {
+                        if let Some(renderer) = weak.upgrade() {
+                            renderer.arrive();
+                        }
+                    });
+                });
+            }
             view.load_html(html, Some(&article_video::page_origin()));
         }
+    }
+
+    /// The article the window opened with is here: show it.
+    fn arrive(&self) {
+        let imp = self.imp();
+        imp.launch.take();
+        gtk::prelude::WidgetExt::remove_css_class(&imp.overlay.get(), ARRIVING);
     }
 
     /// Play the video linked to `href` where it stands in the article,

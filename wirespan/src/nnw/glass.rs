@@ -660,7 +660,11 @@ fn refresh() {
         redraw_all();
         return;
     };
+    // A small copy of the wallpaper is kept. Without one, this reads the
+    // whole picture, too long for the window to wait.
+    let hold = super::launch::hold_picture("glass");
     glib::spawn_future_local(async move {
+        let _hold = hold;
         let wallpaper = gio::spawn_blocking(move || load(&source))
             .await
             .ok()

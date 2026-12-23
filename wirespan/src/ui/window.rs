@@ -436,7 +436,9 @@ impl WirespanWindow {
         {
             let window_weak = self.downgrade();
             let account_for_stamp = self.account();
+            let hold = crate::nnw::launch::hold("last refresh");
             glib::spawn_future_local(async move {
+                let _hold = hold;
                 let Ok(stamp) = account_for_stamp.last_check_date().await else {
                     return;
                 };
@@ -562,7 +564,9 @@ impl WirespanWindow {
         crate::spawn_on_runtime(async move {
             let _ = load_tx.send(account.load_opml().await);
         });
+        let hold = crate::nnw::launch::hold("feeds");
         glib::spawn_future_local(async move {
+            let _hold = hold;
             match load_rx.await {
                 Ok(Ok(opml)) => {
                     if let Some(window) = window_weak_for_load.upgrade() {
@@ -575,7 +579,7 @@ impl WirespanWindow {
                         let opml_empty = opml.standalone_feeds.is_empty()
                             && opml.folders.iter().all(|f| f.feeds.is_empty());
                         window.imp().sidebar_view.get().apply_opml(opml);
-                        window.refresh_unread_counts();
+                        // Counts what is unread, too, once it has its rows.
                         window.reload_custom_smart_feeds();
                         // Land on the first feed instead of the always-empty
                         // "Smart Feeds" group header: with a populated store
@@ -588,7 +592,9 @@ impl WirespanWindow {
                             window.select_first_feed();
                         }
                         if opml_empty && crate::ui::welcome_dialog::should_present() {
-                            crate::ui::welcome_dialog::present(&window);
+                            crate::nnw::launch::after(move || {
+                                crate::ui::welcome_dialog::present(&window);
+                            });
                         }
                     }
                 }
@@ -672,6 +678,7 @@ impl WirespanWindow {
             } else {
                 return;
             };
+            let hold = crate::nnw::launch::hold("list");
             glib::spawn_future_local(async move {
                 let click_at = std::time::Instant::now();
                 let navigable_selection = article_source(&item).is_some();
@@ -706,7 +713,19 @@ impl WirespanWindow {
                         let timeline = window.imp().timeline_view.get();
 
                         let populate_at = std::time::Instant::now();
+                        // At launch the first rows are enough to open the
+                        // window with; the rest follow once it is up.
+                        let mut articles = articles;
+                        let pending = window.imp().pending_article_id.borrow().clone();
+                        let first = crate::nnw::launch::first_rows(articles.len(), || {
+                            let id = pending?;
+                            articles.iter().position(|a| a.article_id == id)
+                        });
+                        let rest = articles.split_off(first);
                         timeline.populate(articles);
+                        if !rest.is_empty() {
+                            window.append_after_launch(rest, generation);
+                        }
                         // Start the new list at the top. GtkListView kept the
                         // previous list's scroll offset, so after reading an
                         // article in one feed the next feed opened hundreds
@@ -732,9 +751,13 @@ impl WirespanWindow {
                                 if let Some(window) = weak.upgrade() {
                                     window.select_first_unread_after_load();
                                 }
+                                drop(hold);
                             });
                         } else {
-                            timeline.refresh_statuses(account.clone());
+                            timeline.refresh_statuses_then(account.clone(), move || {
+                                crate::nnw::launch::lay_out();
+                                drop(hold);
+                            });
                         }
                         let status_ms = status_at.elapsed().as_millis();
 
@@ -2501,7 +2524,9 @@ impl WirespanWindow {
         crate::spawn_on_runtime(async move {
             let _ = tx.send(account.list_smart_feeds().await);
         });
+        let hold = crate::nnw::launch::hold("smart feeds");
         glib::spawn_future_local(async move {
+            let _hold = hold;
             let Some(window) = weak_window.upgrade() else {
                 return;
             };
@@ -2518,8 +2543,9 @@ impl WirespanWindow {
                 }
                 Ok(Err(e)) => {
                     tracing::warn!(?e, "list_smart_feeds failed");
+                    window.refresh_unread_counts();
                 }
-                Err(_) => {}
+                Err(_) => window.refresh_unread_counts(),
             }
         });
     }
@@ -2820,6 +2846,35 @@ impl WirespanWindow {
     /// in the pane. While search results are showing they are kept and only
     /// their statuses are refreshed; a refresh used to swap them for the
     /// feed's list.
+    /// Give the timeline the articles that `launch::first_rows` left out,
+    /// a few rows per turn of the main loop, unless another list has been
+    /// picked meanwhile (`generation`).
+    fn append_after_launch(&self, rest: Vec<crate::models::Article>, generation: u64) {
+        let weak = self.downgrade();
+        crate::nnw::launch::after(move || {
+            glib::spawn_future_local(async move {
+                let mut rest = rest;
+                while !rest.is_empty() {
+                    let Some(window) = weak.upgrade() else {
+                        return;
+                    };
+                    if window.imp().selection_fetch_generation.get() != generation {
+                        return;
+                    }
+                    let timeline = window.imp().timeline_view.get();
+                    let shown = timeline.store().n_items() as usize;
+                    let next = crate::nnw::launch::next_rows(shown, rest.len());
+                    let later = rest.split_off(next);
+                    timeline.append(std::mem::replace(&mut rest, later));
+                    if rest.is_empty() {
+                        timeline.refresh_statuses(window.account());
+                    }
+                    glib::timeout_future(std::time::Duration::from_millis(16)).await;
+                }
+            });
+        });
+    }
+
     pub fn reload_current_timeline(&self) {
         let imp = self.imp();
         let timeline = imp.timeline_view.get();

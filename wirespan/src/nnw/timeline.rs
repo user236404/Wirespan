@@ -146,7 +146,10 @@ mod imp {
             self.byline.set_xalign(0.0);
             self.byline.set_hexpand(true);
             self.byline.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            self.byline.set_width_chars(8);
+            // The least it shrinks to. The widest row sets how narrow the
+            // list can be, so at 8 a row with a long date and a thumbnail
+            // pushed the whole column wider when it came into the list.
+            self.byline.set_width_chars(4);
             self.byline.add_css_class("nnw-byline");
             self.date.set_margin_start(8);
             self.date.add_css_class("nnw-date");
