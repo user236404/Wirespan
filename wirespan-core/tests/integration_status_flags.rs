@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 use wirespan_core::database::accounts::Account;
-use wirespan_core::database::delegate::{LocalAccountDelegate, MinifluxAccountDelegate};
+use wirespan_core::database::delegate::{
+    AccountDelegate, LocalAccountDelegate, MinifluxAccountDelegate,
+};
 
 /// Both tests share one data folder; the account kinds have their own files.
 fn redirect_xdg_to_tempdir() {
@@ -29,14 +31,19 @@ fn redirect_xdg_to_tempdir() {
     });
 }
 
+/// One account at a time, as in the app: a sync account that opens for the
+/// first time looks into the local account's databases, and SQLite calls
+/// them locked if they are being created just then.
+async fn open_account(delegate: Arc<dyn AccountDelegate>) -> Account {
+    static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = OPENING.lock().await;
+    Account::open(delegate).await.expect("account")
+}
+
 #[tokio::test]
 async fn simultaneous_read_and_star_both_stick() {
     redirect_xdg_to_tempdir();
-    let account = Arc::new(
-        Account::open(Arc::new(LocalAccountDelegate))
-            .await
-            .expect("account"),
-    );
+    let account = open_account(Arc::new(LocalAccountDelegate)).await;
     for i in 0..32 {
         let id = format!("item{i}");
         let (read, star) = tokio::join!(
@@ -58,9 +65,7 @@ async fn simultaneous_read_and_star_both_stick() {
 #[tokio::test]
 async fn a_sync_account_queues_only_the_changed_flag() {
     redirect_xdg_to_tempdir();
-    let account = Account::open(Arc::new(MinifluxAccountDelegate::new()))
-        .await
-        .expect("account");
+    let account = open_account(Arc::new(MinifluxAccountDelegate::new())).await;
     let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     // From the server: a is starred, b is read.
     account

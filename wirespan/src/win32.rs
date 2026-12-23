@@ -3,6 +3,7 @@
 
 //! What several of the Windows parts need.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 use gtk::gdk;
@@ -16,7 +17,8 @@ use windows::Win32::System::Console::{
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_ICONINFORMATION, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+    IDYES, MB_ICONINFORMATION, MB_YESNO, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, SetWindowPos,
 };
 use windows::core::{HSTRING, Result, w};
 
@@ -90,6 +92,73 @@ pub fn handle(window: &impl IsA<gtk::Native>) -> Option<HWND> {
     // SAFETY: it is a surface of the kind the function takes.
     let handle = unsafe { gdk_win32_surface_get_handle(surface.to_glib_none().0) };
     (!handle.is_null()).then_some(HWND(handle))
+}
+
+/// Keep a window that isn't resizable as high as its content. GTK does that
+/// everywhere but on Windows, where such a window stays as it opened.
+pub fn follow_content(window: &impl IsA<gtk::Window>) {
+    window.as_ref().connect_realize(|window| {
+        let Some(clock) = window.frame_clock() else {
+            return;
+        };
+        let weak = window.downgrade();
+        let tries = Cell::new((0, 0));
+        let handler = clock.connect_after_paint(move |_| {
+            if let Some(window) = weak.upgrade() {
+                fit_height(&window, &tries);
+            }
+        });
+        let handler = Cell::new(Some((clock, handler)));
+        window.connect_unrealize(move |_| {
+            if let Some((clock, handler)) = handler.take() {
+                clock.disconnect(handler);
+            }
+        });
+    });
+}
+
+/// How many frames to go on asking for a height that doesn't come, because
+/// the screen is too small for it.
+const TRIES: u32 = 30;
+
+/// After each frame: one more step on the way to the content's height.
+/// `tries` holds the height wanted and how often it was asked for.
+fn fit_height(window: &gtk::Window, tries: &Cell<(i32, u32)>) {
+    let wanted = window.measure(gtk::Orientation::Vertical, window.width()).1;
+    let count = match tries.get() {
+        (height, count) if height == wanted => count,
+        _ => 0,
+    };
+    let missing = wanted - window.height();
+    if missing == 0 || count == TRIES {
+        tries.set((wanted, if missing == 0 { 0 } else { TRIES }));
+        if window.is_resizable() {
+            window.set_resizable(false);
+        }
+        return;
+    }
+    tries.set((wanted, count + 1));
+    // GTK takes another size only for a resizable window, from the next
+    // frame on, which this also asks for.
+    window.set_resizable(true);
+    window.queue_resize();
+    let (Some(handle), Some(surface)) = (handle(window), window.surface()) else {
+        return;
+    };
+    let scale = surface.scale();
+    let device = |length: i32| (f64::from(length) * scale).round() as i32;
+    // SAFETY: a plain call for a window that is there.
+    unsafe {
+        let _ = SetWindowPos(
+            handle,
+            None,
+            0,
+            0,
+            device(surface.width()),
+            device(surface.height() + missing),
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 }
 
 /// Call `heard` whenever the taskbar has made a button for a window: when
@@ -238,4 +307,34 @@ fn icon_file() -> Option<std::path::PathBuf> {
         return None;
     }
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk::glib;
+    use std::time::{Duration, Instant};
+
+    #[gtk::test]
+    fn a_fixed_window_follows_its_content() {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.set_size_request(300, 200);
+        let window = gtk::Window::builder()
+            .resizable(false)
+            .child(&content)
+            .build();
+        follow_content(&window);
+        window.present();
+        for height in [200, 420, 120, 300] {
+            content.set_size_request(300, height);
+            let until = Instant::now() + Duration::from_secs(3);
+            while (content.height() != height || window.is_resizable()) && Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(content.height(), height);
+            assert!(!window.is_resizable());
+        }
+        window.destroy();
+    }
 }

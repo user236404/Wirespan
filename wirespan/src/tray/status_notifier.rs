@@ -10,6 +10,7 @@
 
 use gtk::gdk_pixbuf::{InterpType, PixbufLoader};
 use gtk::glib;
+use gtk::prelude::*;
 use ksni::menu::StandardItem;
 use ksni::{MenuItem, Tray, TrayMethods};
 use std::cell::RefCell;
