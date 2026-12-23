@@ -33,7 +33,11 @@ case $package in
   *.tar.gz)
     # What install.sh tells a reader to install first.
     case $ID in
-      opensuse*) zypper -n install libgtk-4-1 libwebkitgtk-6_0-4 ;;
+      opensuse*)
+        # Its server now and then takes too long to answer.
+        for _ in 1 2 3 4 5; do zypper -n refresh && break; sleep 30; done
+        zypper -n install libgtk-4-1 libwebkitgtk-6_0-4
+        ;;
       debian | ubuntu)
         apt-get update
         apt-get install -y libgtk-4-1 libwebkitgtk-6.0-4
