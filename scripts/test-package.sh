@@ -64,11 +64,14 @@ case $ID in
       tesseract-data-eng xdotool xorg-server-xvfb xorg-xauth
     ;;
   opensuse*)
-    # By what is in them, because the names of these packages have changed.
-    zypper -n install /usr/bin/{awk,convert,dbus-daemon,dbus-run-session,gio,gsettings} \
-      /usr/bin/{import,python3,tesseract,xauth,xdotool,xvfb-run} tesseract-ocr-traineddata-eng
+    zypper -n --ignore-unknown install ImageMagick dbus-1-daemon dbus-1-tools \
+      gawk glib2-tools python3 tesseract-ocr xauth xdotool xvfb-run
     ;;
 esac
+for tool in awk convert dbus-run-session gio gsettings import python3 tesseract \
+  xauth xdotool xvfb-run; do
+  command -v "$tool" > /dev/null || { echo "the test needs $tool" >&2; exit 1; }
+done
 scripts/smoke-test.sh native
 
 case $package in
