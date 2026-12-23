@@ -36,10 +36,9 @@ pub fn present(parent: &WirespanWindow) {
             "The email and app password (token) Wirespan syncs with. Saving verifies the token against Inoreader first; a failed verification leaves the stored credentials untouched.",
         ),
     );
-    let (email_row, email_entry) =
-        rows::entry_row(Some("Email"), None, None, Some("you@example.com"));
+    let (email_row, email_entry) = rows::entry_row("Email", None, Some("you@example.com"));
     let (token_row, token_entry) =
-        rows::entry_row(Some("App password"), None, None, Some("App password token"));
+        rows::entry_row("App password", None, Some("App password token"));
     group.add(&email_row);
     group.add(&token_row);
 

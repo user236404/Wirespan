@@ -12,8 +12,7 @@
 //! Everything lives in this module. Shared code calls in through a few
 //! hooks, each a single line:
 //!
-//! * `theme.rs::apply` → [`style::apply`] and [`palette::palette`]
-//!   (colors; live).
+//! * `main.rs::build_ui` → [`style::install`] (colors and controls; live).
 //! * `preferences.rs::update_fonts` → [`ui_font_fallback`] (Inter; live).
 //! * `ui/window.rs::WirespanWindow::new` → [`install`] (layout; at startup).
 //! * `ui/preferences_dialog.rs::present` → [`settings::present`].
@@ -48,6 +47,7 @@
 //! (found by their template ids) rather than replace them.
 
 pub mod accounts;
+pub mod alert;
 pub mod arrows;
 pub mod article;
 pub mod context_menu;

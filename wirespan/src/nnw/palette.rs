@@ -21,54 +21,9 @@
 //! warm (#292726) only because the desktop wallpaper shows through
 //! Tahoe's glass, so the dark value here keeps just a hint of that warmth.
 
-use vir_gtk::theme::Palette;
-
-/// The fifteen vir-gtk palette slots, so the shared base sheet and
-/// Wirespan's own `--c-*` rules (dialogs, menus, toasts, preferences) follow
-/// this appearance too.
-pub fn palette(dark: bool) -> Palette {
-    if dark {
-        Palette {
-            bg: "#1e1e1e",
-            bg_window: "#2a2928",
-            bg_view: "#1e1e1e",
-            bg_header: "#2a2928",
-            bg_card: "#2c2c2c",
-            fg: "#e0e0e0",
-            fg_dim: "#9c9c9c",
-            heading: "#e0e0e0",
-            accent: "#5e9ef4",
-            on_accent: "#ffffff",
-            grid: "#383838",
-            warn: "#ff9230",
-            err: "#ff4245",
-            ok: "#30d158",
-            bg_raised: "#3a3a3a",
-        }
-    } else {
-        Palette {
-            bg: "#ffffff",
-            bg_window: "#ececec",
-            bg_view: "#ffffff",
-            bg_header: "#ececec",
-            bg_card: "#ffffff",
-            fg: "#262626",
-            fg_dim: "#7f7f7f",
-            heading: "#262626",
-            accent: "#086aee",
-            on_accent: "#ffffff",
-            grid: "#e5e5e5",
-            warn: "#ff8d28",
-            err: "#ff383c",
-            ok: "#34c759",
-            bg_raised: "#f5f5f5",
-        }
-    }
-}
-
 /// The appearance's own custom properties, `--nnw-<name>`, as
-/// `(name, light, dark)`. The sheet (`nnw.css`) references only these and
-/// the palette's `--c-*` slots; a unit test holds it to that.
+/// `(name, light, dark)`. The sheets (`base.css`, `nnw.css`) use no other
+/// variables; a unit test holds them to that.
 const PROPERTIES: &[(&str, &str, &str)] = &[
     // Surfaces.
     ("sidebar-bg", "#ececec", "#2a2928"),
@@ -257,10 +212,24 @@ const PROPERTIES: &[(&str, &str, &str)] = &[
         "rgba(0, 0, 0, 0.10)",
         "rgba(255, 255, 255, 0.11)",
     ),
+    // A scroll bar's knob: the text's color at 30 %, 55 % under the
+    // pointer, as in the article (article_renderer.rs).
+    (
+        "scroller",
+        "rgba(38, 38, 38, 0.30)",
+        "rgba(221, 221, 221, 0.30)",
+    ),
+    (
+        "scroller-hover",
+        "rgba(38, 38, 38, 0.55)",
+        "rgba(221, 221, 221, 0.55)",
+    ),
     ("accent", "#086aee", "#5e9ef4"),
     ("unread-dot", "#086aee", "#5e9ef4"),
     ("star", "#eba100", "#f9c634"),
     ("today", "#ff8d28", "#ff9230"),
+    // systemRed on macOS 26: errors, and buttons that delete.
+    ("red", "#ff383c", "#ff4245"),
 ];
 
 /// The `:root { --nnw-*: … }` block for the resolved light or dark state.
@@ -295,44 +264,15 @@ pub(crate) fn property_names() -> impl Iterator<Item = &'static str> {
 mod tests {
     use super::*;
 
-    fn is_hex6(s: &str) -> bool {
-        s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
-    }
-
-    #[test]
-    fn palette_slots_are_strict_hex_in_both_modes() {
-        // vir-gtk splices these into its base sheet as `#rrggbb` tokens.
-        for dark in [false, true] {
-            let p = palette(dark);
-            for slot in [
-                p.bg,
-                p.bg_window,
-                p.bg_view,
-                p.bg_header,
-                p.bg_card,
-                p.fg,
-                p.fg_dim,
-                p.heading,
-                p.accent,
-                p.on_accent,
-                p.grid,
-                p.warn,
-                p.err,
-                p.ok,
-                p.bg_raised,
-            ] {
-                assert!(is_hex6(slot), "{slot} is not #rrggbb");
-            }
-        }
-    }
-
     #[test]
     fn accent_and_star_match_netnewswire_assets() {
         // AccentColor.colorset and StarColor.colorset, converted to hex.
-        assert_eq!(palette(false).accent, "#086aee");
-        assert_eq!(palette(true).accent, "#5e9ef4");
-        let star = PROPERTIES.iter().find(|(n, _, _)| *n == "star").unwrap();
-        assert_eq!((star.1, star.2), ("#eba100", "#f9c634"));
+        let both = |name| {
+            let found = PROPERTIES.iter().find(|(n, _, _)| *n == name);
+            found.map(|(_, light, dark)| (*light, *dark))
+        };
+        assert_eq!(both("accent"), Some(("#086aee", "#5e9ef4")));
+        assert_eq!(both("star"), Some(("#eba100", "#f9c634")));
     }
 
     #[test]

@@ -362,9 +362,8 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
 
     // Light or dark comes first: everything below reads `theme::is_dark()`.
     wirespan::theme::init(wirespan::preferences::settings());
-    // Install the owned stylesheet at USER+1 (beating any system gtk.css),
-    // and keep it following dark/light flips.
-    wirespan::theme::install_stylesheet();
+    // The look, over any system gtk.css, and in step with light and dark.
+    wirespan::nnw::style::install();
 
     if let Some(settings) = wirespan::preferences::settings() {
         wirespan::preferences::apply_fonts(&settings);

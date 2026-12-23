@@ -19,6 +19,7 @@ use jiff::Timestamp;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::nnw::sheet::popup;
 use crate::smart_feeds::{Condition, SmartFeed, SmartFeedRules};
 use crate::ui::rows;
 use crate::ui::window::WirespanWindow;
@@ -60,7 +61,7 @@ impl RuleRow {
             .map(|(_, l)| (*l).to_string())
             .collect();
         let field_strs: Vec<&str> = field_strings.iter().map(|s| s.as_str()).collect();
-        let field_combo = gtk::DropDown::from_strings(&field_strs);
+        let field_combo = popup(&field_strs);
         field_combo.set_valign(gtk::Align::Center);
         container.append(&field_combo);
 
@@ -74,9 +75,9 @@ impl RuleRow {
         let feed_strings: Vec<String> = feed_pairs.iter().map(|(_, n)| n.clone()).collect();
         let feed_strs: Vec<&str> = feed_strings.iter().map(|s| s.as_str()).collect();
         let feed_combo = if feed_pairs.is_empty() {
-            gtk::DropDown::from_strings(&["(no feeds yet)"])
+            popup(&["(no feeds yet)"])
         } else {
-            gtk::DropDown::from_strings(&feed_strs)
+            popup(&feed_strs)
         };
         feed_combo.set_valign(gtk::Align::Center);
         value_stack.add_named(&feed_combo, Some("feed"));
@@ -86,7 +87,7 @@ impl RuleRow {
             .map(|(l, _)| (*l).to_string())
             .collect();
         let read_strs: Vec<&str> = read_strings.iter().map(|s| s.as_str()).collect();
-        let read_combo = gtk::DropDown::from_strings(&read_strs);
+        let read_combo = popup(&read_strs);
         read_combo.set_valign(gtk::Align::Center);
         value_stack.add_named(&read_combo, Some("read"));
 
@@ -95,7 +96,7 @@ impl RuleRow {
             .map(|(l, _)| (*l).to_string())
             .collect();
         let star_strs: Vec<&str> = star_strings.iter().map(|s| s.as_str()).collect();
-        let star_combo = gtk::DropDown::from_strings(&star_strs);
+        let star_combo = popup(&star_strs);
         star_combo.set_valign(gtk::Align::Center);
         value_stack.add_named(&star_combo, Some("star"));
 
@@ -218,7 +219,7 @@ pub fn present(parent: &WirespanWindow) {
     outer.set_margin_end(18);
 
     let name_group = rows::group(None, None);
-    let (name_row, name_entry) = rows::entry_row(Some("Name"), None, None, None);
+    let (name_row, name_entry) = rows::entry_row("Name", None, None);
     name_group.add(&name_row);
     outer.append(name_group.widget());
 

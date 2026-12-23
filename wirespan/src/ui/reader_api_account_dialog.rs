@@ -75,15 +75,11 @@ pub fn present(parent: &WirespanWindow, variant: ReaderAPIVariant) {
     let description = description(variant);
     let group = rows::group(Some(&format!("{name} account")), Some(&description));
 
-    let (endpoint_row, endpoint_entry) = rows::entry_row(
-        Some("Server URL"),
-        None,
-        None,
-        Some("https://rss.example.com"),
-    );
+    let (endpoint_row, endpoint_entry) =
+        rows::entry_row("Server URL", None, Some("https://rss.example.com"));
     endpoint_entry.set_input_purpose(gtk::InputPurpose::Url);
-    let (user_row, user_entry) = rows::entry_row(Some("Username"), None, None, None);
-    let (password_row, password_entry) = rows::entry_row(Some("Password"), None, None, None);
+    let (user_row, user_entry) = rows::entry_row("Username", None, None);
+    let (password_row, password_entry) = rows::entry_row("Password", None, None);
     password_entry.set_visibility(false);
     password_entry.set_input_purpose(gtk::InputPurpose::Password);
     if variant.needs_endpoint() {

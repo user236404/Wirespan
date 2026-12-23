@@ -22,8 +22,7 @@ use std::rc::Rc;
 use wirespan_core::network::feed_discovery;
 
 use crate::database::opml::OpmlFile;
-use crate::models::{Feed, FeedFlags};
-use crate::ui::rows;
+use crate::models::Feed;
 use crate::ui::window::WirespanWindow;
 
 /// Build and present the Add Feed dialog modal to `parent`.
@@ -36,30 +35,19 @@ pub fn present(parent: &WirespanWindow) {
 /// analog). The URL is prefilled and focused; discovery runs on Add as
 /// usual.
 pub fn present_with_url(parent: &WirespanWindow, url: Option<&str>) {
-    // Phase 20c: plain modal window. The Add button rides a `GtkHeaderBar`;
-    // the rows are `ui::rows` in a `.boxed-list`.
     let add_btn = gtk::Button::with_label("Add");
     add_btn.add_css_class("suggested-action");
     add_btn.set_sensitive(false);
 
-    let group = rows::group(
-        None,
-        Some("Paste a feed URL or a website URL. Wirespan will look up the feed automatically."),
-    );
-
-    let (url_row, url_entry) = rows::entry_row(Some("Feed or website URL"), None, None, None);
+    let url_entry = gtk::Entry::new();
     url_entry.set_text(url.unwrap_or_default());
-    let (name_row, name_entry) = rows::entry_row(Some("Name (optional)"), None, None, None);
+    let name_entry = gtk::Entry::new();
 
     let folder_names = list_folder_names(parent);
     let mut combo_labels: Vec<String> = vec!["None".to_string()];
     combo_labels.extend(folder_names.iter().cloned());
     let combo_strs: Vec<&str> = combo_labels.iter().map(|s| s.as_str()).collect();
-    let (folder_row, folder_drop_down) = rows::combo_row(
-        "Folder",
-        Some("Where the feed will live in the sidebar"),
-        &combo_strs,
-    );
+    let folder_drop_down = gtk::DropDown::from_strings(&combo_strs);
     // NNW `b4361413f` (#4221): the initial folder mirrors the current
     // sidebar selection (selected feed → its folder; folder → itself;
     // otherwise top-level). Index +1 skips the "None" row.
@@ -68,19 +56,6 @@ pub fn present_with_url(parent: &WirespanWindow, url: Option<&str>) {
         .and_then(|name| folder_names.iter().position(|n| *n == name))
         .map_or(0, |idx| (idx + 1) as u32);
     folder_drop_down.set_selected(initial_folder_index);
-
-    // NewsFlash #905 analog: reader-on-by-default per feed at creation
-    // time. Same row copy as the feed-settings dialog so the two
-    // surfaces read as one setting.
-    let (reader_row, reader_switch) = rows::switch_row(
-        "Always use Reader View",
-        Some("Open every article from this feed in extracted-text mode."),
-    );
-
-    group.add(&url_row);
-    group.add(&name_row);
-    group.add(&folder_row);
-    group.add(&reader_row);
 
     // Status row at the bottom — shows discovery progress + error
     // messages without taking the user out of the dialog. Uses
@@ -131,7 +106,6 @@ pub fn present_with_url(parent: &WirespanWindow, url: Option<&str>) {
         let url_entry = url_entry.clone();
         let name_entry = name_entry.clone();
         let folder_drop_down = folder_drop_down.clone();
-        let reader_switch = reader_switch.clone();
         let combo_labels = combo_labels.clone();
         let status_label = status_label.clone();
         let add_btn = add_btn.clone();
@@ -157,7 +131,6 @@ pub fn present_with_url(parent: &WirespanWindow, url: Option<&str>) {
             } else {
                 combo_labels.get(folder_idx).cloned()
             };
-            let reader_on = reader_switch.is_active();
 
             // NNW `7ea15d7f7` (#3758), site 1: an exact match on the
             // entered URL short-circuits before discovery — no network
@@ -253,24 +226,6 @@ pub fn present_with_url(parent: &WirespanWindow, url: Option<&str>) {
                 });
                 match add_rx.await {
                     Ok(Ok(feed)) => {
-                        // Before the feed's first refresh, so its
-                        // articles open in Reader View from the start.
-                        if reader_on {
-                            let account = parent.account();
-                            let feed_for_settings = feed.clone();
-                            let (set_tx, set_rx) = tokio::sync::oneshot::channel();
-                            crate::spawn_on_runtime(async move {
-                                let flags = FeedFlags {
-                                    reader_view: Some(true),
-                                    ..FeedFlags::default()
-                                };
-                                let _ = set_tx
-                                    .send(account.set_feed_flags(&feed_for_settings, flags).await);
-                            });
-                            if let Ok(Err(e)) = set_rx.await {
-                                tracing::warn!(?e, "reader-view default upsert failed");
-                            }
-                        }
                         parent.show_toast(&format!("Added “{display_name}”."));
                         parent.reload_sidebar_after_opml_change();
                         parent.refresh_specific_feeds(vec![feed]);

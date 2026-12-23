@@ -1,0 +1,285 @@
+/* GTK's own widgets, drawn as AppKit draws them on macOS 26.
+ *
+ * The lower of the appearance's two layers (style.rs): nnw.css, above it,
+ * shapes NetNewsWire's own parts and wins wherever both say something, no
+ * matter how exact the selectors are. What nnw.css doesn't mention looks as
+ * it does here, whatever GTK theme the desktop has set, so a rule states
+ * everything such a theme could bring along (images, borders, shadows).
+ *
+ * Colors are the --nnw-* properties from palette.rs. No font family here
+ * (preferences.rs supplies it).
+ *
+ * It covers what vir-gtk's base sheet did (MIT, LICENSES/vir-gtk.txt). */
+
+/* ---- Surfaces -------------------------------------------------------- */
+
+window,
+.background {
+  background-color: var(--nnw-sidebar-bg);
+  background-image: none;
+  color: var(--nnw-label);
+}
+
+/* Only the windows GTK makes itself still have one (a file chooser
+ * without the desktop's portal, the print dialog). */
+headerbar {
+  min-height: 38px;
+  padding: 0 8px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--nnw-toolbar-title);
+}
+
+separator {
+  background-color: var(--nnw-separator);
+  background-image: none;
+}
+paned > separator {
+  min-width: 1px;
+  min-height: 1px;
+}
+
+popover > contents {
+  border: 1px solid var(--nnw-menu-rim);
+  background-color: var(--nnw-menu-bg);
+  background-image: none;
+  color: var(--nnw-menu-label);
+}
+popover > arrow {
+  border: 1px solid var(--nnw-menu-rim);
+  background-color: var(--nnw-menu-bg);
+}
+
+/* A help tag: 11pt text on a small panel of the menus' material. */
+tooltip,
+tooltip.background {
+  padding: 3px 7px;
+  border: 1px solid var(--nnw-menu-rim);
+  border-radius: 6px;
+  background-color: var(--nnw-menu-bg);
+  background-image: none;
+  box-shadow: none;
+  color: var(--nnw-menu-label);
+}
+tooltip label {
+  font-size: 11px;
+  color: inherit;
+}
+
+/* The message that comes up over the status bar and goes again. */
+.toast {
+  padding: 6px 12px;
+  border: 1px solid var(--nnw-menu-rim);
+  background-color: var(--nnw-menu-bg);
+  color: var(--nnw-menu-label);
+}
+.toast label { color: inherit; }
+
+/* ---- Text ------------------------------------------------------------ */
+
+/* Stated for the label itself: another theme's rule for labels would beat
+ * the color they inherit from the window (white text on a white window,
+ * under a dark theme). */
+label { color: var(--nnw-label); }
+label:disabled { color: var(--nnw-label-disabled); }
+image { color: inherit; }
+link,
+button.link,
+button.link label { color: var(--nnw-accent); }
+selection {
+  background-color: var(--nnw-focus-ring);
+  color: var(--nnw-label);
+}
+
+.title { font-weight: 700; }
+.title-2 { font-size: 140%; font-weight: 800; }
+.heading { font-weight: 700; }
+.caption { font-size: 82%; }
+.dim-label { color: var(--nnw-label-secondary); opacity: 1; }
+/* The big glyph of an empty list or article. */
+image.dim-label { opacity: 0.55; }
+.error { color: var(--nnw-red); }
+.numeric { font-feature-settings: "tnum"; }
+
+textview,
+textview > text {
+  background: none;
+  color: var(--nnw-label);
+}
+
+/* ---- Lists ----------------------------------------------------------- */
+
+list,
+listview,
+columnview {
+  background: none;
+  color: var(--nnw-label);
+}
+row {
+  border-radius: 0;
+  transition: none;
+}
+row.activatable:hover { background-color: var(--nnw-glass-hover); }
+/* A selection is a fill: the accent while its list has the keyboard, gray
+ * otherwise. */
+row:selected {
+  background-color: var(--nnw-selection-unfocused);
+  background-image: none;
+  box-shadow: none;
+}
+list:focus-within > row:selected,
+listview:focus-within > row:selected {
+  background-color: var(--nnw-selection);
+  color: var(--nnw-on-selection);
+}
+list:focus-within > row:selected label,
+listview:focus-within > row:selected label { color: inherit; }
+list:focus-within > row:selected label.dim-label,
+listview:focus-within > row:selected label.dim-label {
+  color: var(--nnw-on-selection-secondary);
+}
+
+/* A grouped form's panel. */
+.card,
+list.boxed-list {
+  border: none;
+  background-color: var(--nnw-group-bg);
+  background-image: none;
+  box-shadow: inset 0 0 0 1px var(--nnw-separator);
+  color: var(--nnw-label);
+}
+list.boxed-list > row { border-bottom: 1px solid var(--nnw-separator); }
+list.boxed-list > row:last-child { border-bottom: none; }
+
+/* GTK's own sizes: a theme that leaves them out doubles every indent. */
+treeexpander { border-spacing: 4px; }
+treeexpander indent { -gtk-icon-size: 8px; }
+
+/* ---- Controls -------------------------------------------------------- */
+
+/* A push button: 24pt, 6pt corners, a raised face without a border. */
+button {
+  min-height: 24px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 6px;
+  background-color: var(--nnw-control-bg);
+  background-image: none;
+  box-shadow: 0 0.5px 1.5px var(--nnw-control-shadow);
+  text-shadow: none;
+  color: var(--nnw-label);
+}
+button:hover { background-color: var(--nnw-control-hover); }
+button:active,
+button:checked { background-color: var(--nnw-control-pressed); }
+button.suggested-action {
+  background-color: var(--nnw-accent);
+  color: var(--nnw-on-selection);
+}
+button.suggested-action:hover { filter: brightness(1.08); }
+button.suggested-action:active { filter: brightness(0.9); }
+button.destructive-action { color: var(--nnw-red); }
+/* Dim, a button keeps a gray face with faint text, the default one too. */
+button:disabled,
+button.suggested-action:disabled {
+  background-color: var(--nnw-control-disabled);
+  box-shadow: none;
+  filter: none;
+  color: var(--nnw-label-disabled);
+}
+button.suggested-action label,
+button.destructive-action label,
+button:disabled label { color: inherit; }
+button.circular,
+button.pill { border-radius: 999px; }
+button.flat,
+button.link {
+  background-color: transparent;
+  box-shadow: none;
+}
+button.flat:hover { background-color: var(--nnw-glass-hover); }
+button.flat:active,
+button.flat:checked { background-color: var(--nnw-glass-pressed); }
+
+/* A text field: a well with a hairline rim. */
+entry,
+spinbutton {
+  min-height: 24px;
+  border: 1px solid var(--nnw-field-border);
+  border-radius: 6px;
+  background-color: var(--nnw-field-bg);
+  background-image: none;
+  box-shadow: none;
+  color: var(--nnw-label);
+}
+entry { padding: 0 7px; }
+/* Its steps are two quiet squares at the end, inside the rim. */
+spinbutton > text { padding: 0 7px; }
+spinbutton > button {
+  min-width: 22px;
+  min-height: 0;
+  margin: 2px 2px 2px 0;
+  padding: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  box-shadow: none;
+  -gtk-icon-size: 12px;
+}
+spinbutton > button:hover { background-color: var(--nnw-glass-hover); }
+spinbutton > button:active { background-color: var(--nnw-glass-pressed); }
+text > placeholder { color: var(--nnw-search-placeholder); }
+
+progressbar > trough,
+progressbar > trough > progress {
+  min-height: 4px;
+  border: none;
+  border-radius: 999px;
+  background-image: none;
+  box-shadow: none;
+}
+progressbar > trough { background-color: var(--nnw-control-pressed); }
+progressbar > trough > progress { background-color: var(--nnw-accent); }
+
+/* Scroll bars without a track, the knob in the shade the article's has. */
+scrollbar {
+  border: none;
+  background: none;
+}
+scrollbar slider {
+  min-width: 7px;
+  min-height: 7px;
+  border-color: transparent;
+  border-radius: 999px;
+  background-color: var(--nnw-scroller);
+  background-image: none;
+  box-shadow: none;
+}
+scrollbar slider:hover { background-color: var(--nnw-scroller-hover); }
+
+/* ---- Keyboard focus -------------------------------------------------- */
+
+/* GTK puts everything around the focused widget in the focus-visible state
+ * as well; :focus is the widget alone. Only that gets a ring, and a text
+ * field's is around the field, not around the text in it. */
+*:not(:focus):focus-visible,
+text:focus-visible,
+textview:focus-visible { outline: none; }
+/* AppKit's 3pt ring in the accent, outside the control. */
+button:focus:focus-visible,
+switch:focus:focus-visible,
+checkbutton:focus:focus-visible,
+scale:focus:focus-visible {
+  outline: 3px solid var(--nnw-focus-ring);
+  outline-offset: 0;
+}
+entry:focus-within,
+spinbutton:focus-within {
+  outline: none;
+  border-color: var(--nnw-accent);
+  box-shadow: 0 0 0 3px var(--nnw-focus-ring);
+}
+row:focus:focus-visible {
+  outline: 2px solid var(--nnw-focus-ring);
+  outline-offset: -2px;
+}

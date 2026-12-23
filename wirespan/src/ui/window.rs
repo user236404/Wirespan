@@ -12,12 +12,12 @@ use crate::database::accounts::Account;
 use crate::database::articles::ArticleSource;
 use crate::models::FeedFlags;
 use crate::network::ImageCache;
+use crate::nnw::alert::{Alert, Role};
 use crate::nnw::timeline::TimelineRow;
 use crate::paths::{favicon_cache_dir, image_cache_dir};
 use crate::ui::article_renderer::escape_html;
 use crate::ui::sidebar::{SidebarItem, selected_sidebar_item};
 use crate::ui::timeline::ArticleNode;
-use vir_gtk::widgets::{Alert, Appearance};
 
 pub(crate) mod imp {
     use super::*;
@@ -1760,16 +1760,14 @@ impl WirespanWindow {
              Wirespan starts. Starred articles in them will be deleted too. This \
              cannot be undone."
         };
-        let alert = Alert::new(Some(&heading), Some(body));
-        alert.add_response("cancel", "Cancel");
-        alert.add_response("delete", "Delete");
-        alert.set_response_appearance("delete", Appearance::Destructive);
-        alert.set_default_response(Some("cancel"));
+        let alert = Alert::new(&heading, Some(body));
+        alert.add_button("cancel", "Cancel", Role::Cancel);
+        alert.add_button("delete", "Delete", Role::Destructive);
 
         let window_weak = self.downgrade();
         let urls: Vec<String> = feeds.iter().map(|f| f.url.clone()).collect();
         let on_done = std::rc::Rc::new(on_done);
-        alert.connect_response(move |response| {
+        alert.connect_answer(move |response| {
             if response != "delete" {
                 return;
             }
@@ -1936,8 +1934,7 @@ impl WirespanWindow {
         for f in &folders {
             labels.push(f.as_str());
         }
-        let model = gtk::StringList::new(&labels);
-        let dropdown = gtk::DropDown::builder().model(&model).build();
+        let dropdown = crate::nnw::sheet::popup(&labels);
 
         // Best-effort: pre-select the feed's current folder. We don't
         // know it from the Feed struct alone (folder membership lives
@@ -1973,20 +1970,18 @@ impl WirespanWindow {
         }
 
         let alert = Alert::new(
-            Some("Move feed"),
+            "Move feed",
             Some("Choose where this feed should appear in the sidebar."),
         );
-        alert.add_response("cancel", "Cancel");
-        alert.add_response("move", "Move");
-        alert.set_response_appearance("move", Appearance::Suggested);
-        alert.set_default_response(Some("move"));
-        alert.set_extra_child(Some(&dropdown));
+        alert.add_button("cancel", "Cancel", Role::Cancel);
+        alert.add_button("move", "Move", Role::Default);
+        alert.set_accessory(&dropdown);
 
         let window_weak = self.downgrade();
         let feed_url = feed.url.clone();
         let dropdown_for_response = dropdown.clone();
         let folders_for_response = folders.clone();
-        alert.connect_response(move |response| {
+        alert.connect_answer(move |response| {
             if response != "move" {
                 return;
             }
@@ -2043,11 +2038,9 @@ impl WirespanWindow {
         };
         let display_name = feed.display_name();
 
-        let alert = Alert::new(Some(&format!("Settings for “{display_name}”")), None);
-        alert.add_response("cancel", "Cancel");
-        alert.add_response("save", "Save");
-        alert.set_response_appearance("save", Appearance::Suggested);
-        alert.set_default_response(Some("save"));
+        let alert = Alert::new(&format!("Settings for “{display_name}”"), None);
+        alert.add_button("cancel", "Cancel", Role::Cancel);
+        alert.add_button("save", "Save", Role::Default);
 
         let group = crate::ui::rows::group(None, None);
         let (notif_row, notif_switch) = crate::ui::rows::switch_row(
@@ -2063,7 +2056,7 @@ impl WirespanWindow {
         );
         group.add(&notif_row);
         group.add(&reader_row);
-        alert.set_extra_child(Some(group.widget()));
+        alert.set_accessory(group.widget());
 
         // Pre-load current values so the switches reflect the existing
         // state before the user touches them.
@@ -2086,7 +2079,7 @@ impl WirespanWindow {
         let feed_for_response = feed.clone();
         let notif_for_response = notif_switch.clone();
         let reader_for_response = reader_switch.clone();
-        alert.connect_response(move |response| {
+        alert.connect_answer(move |response| {
             if response != "save" {
                 return;
             }
@@ -2198,14 +2191,12 @@ impl WirespanWindow {
                 "Are you sure you want to delete the “{name}” folder? The {n} feeds in it will be deleted too."
             ),
         };
-        let alert = Alert::new(Some("Delete Folder"), Some(&detail));
-        alert.add_response("cancel", "Cancel");
-        alert.add_response("delete", "Delete");
-        alert.set_response_appearance("delete", Appearance::Destructive);
-        alert.set_default_response(Some("cancel"));
+        let alert = Alert::new("Delete Folder", Some(&detail));
+        alert.add_button("cancel", "Cancel", Role::Cancel);
+        alert.add_button("delete", "Delete", Role::Destructive);
 
         let window = self.downgrade();
-        alert.connect_response(move |response| {
+        alert.connect_answer(move |response| {
             if response != "delete" {
                 return;
             }

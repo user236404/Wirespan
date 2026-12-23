@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **One look everywhere.** Dialogs, buttons, fields and scroll bars are now drawn
+  by Wirespan itself, in the same style as the main window. A GTK theme set on the
+  desktop, as on KDE, no longer shows through.
+- **Small things in that style:** compact number fields, a check mark before the
+  chosen item in every pop-up list, help tags and messages on the menus' panel, and
+  a feed's settings with their explanations in full.
+- **vir-gtk is gone.** Wirespan no longer needs this library from Viaduct's author,
+  so building it takes one download less.
+
 ## 1.0.1 (23 December 2026)
 
 - **A new icon.** A swallow whose wings and tail are the two waves of the RSS

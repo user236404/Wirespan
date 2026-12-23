@@ -16,8 +16,8 @@
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
-use vir_gtk::widgets::{Alert, Appearance};
 
+use super::alert::{Alert, Role};
 use super::settings::Pane;
 use crate::database::accounts::{Account, RemoteLogin, stored_remote_login};
 use crate::database::delegate::MINIFLUX_ENDPOINT_KEY;
@@ -247,21 +247,18 @@ fn confirm_sign_out(
 ) {
     let settings_window = button.root().and_downcast::<gtk::Window>();
     let alert = Alert::new(
-        Some(&format!("Sign out of {name}?")),
+        &format!("Sign out of {name}?"),
         Some(&format!(
             "Wirespan forgets this account’s login. Your subscriptions and articles stay on {name}; Wirespan stops syncing with it the next time it opens."
         )),
     );
-    alert.add_response("cancel", "Cancel");
-    alert.add_response("sign-out", "Sign Out");
-    alert.set_response_appearance("sign-out", Appearance::Destructive);
-    alert.set_default_response(Some("cancel"));
-    alert.set_close_response("cancel");
+    alert.add_button("cancel", "Cancel", Role::Cancel);
+    alert.add_button("sign-out", "Sign Out", Role::Destructive);
 
     let button = button.downgrade();
     let status = status.downgrade();
     let anchor = settings_window.as_ref().map(|w| w.downgrade());
-    alert.connect_response(move |response| {
+    alert.connect_answer(move |response| {
         if response != "sign-out" {
             return;
         }
@@ -312,18 +309,15 @@ fn offer_quit(
     anchor: Option<glib::WeakRef<gtk::Window>>,
 ) {
     let alert = Alert::new(
-        Some(&format!("Signed out of {name}")),
+        &format!("Signed out of {name}"),
         Some(&format!(
             "Wirespan will open with {} next time. Quit now to switch?",
             login_name(next)
         )),
     );
-    alert.add_response("later", "Later");
-    alert.add_response("quit", "Quit Now");
-    alert.set_response_appearance("quit", Appearance::Suggested);
-    alert.set_default_response(Some("quit"));
-    alert.set_close_response("later");
-    alert.connect_response(move |response| {
+    alert.add_button("later", "Later", Role::Cancel);
+    alert.add_button("quit", "Quit Now", Role::Default);
+    alert.connect_answer(move |response| {
         if response == "quit"
             && let Some(parent) = parent.upgrade()
         {

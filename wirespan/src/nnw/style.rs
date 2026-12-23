@@ -2,24 +2,30 @@
 // Copyright (c) 2026 user236404
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-//! The appearance's stylesheet, on its own rung of vir-gtk's provider
-//! ladder: `USER + 3`, above vir-gtk's base sheet (`USER + 1`) and
-//! Wirespan's `APP_SHEET` (`USER + 2`), below vir-gtk's style-scope rung
-//! (`USER + 4`). Both lower sheets stay installed underneath and take this
-//! appearance's palette, so anything the sheet doesn't restate (dialogs,
-//! menus, preferences) still follows it.
+//! The appearance's stylesheets, in two layers over whatever the desktop
+//! and its GTK theme bring: `base.css` draws GTK's own widgets as AppKit
+//! draws its, and `nnw.css` shapes NetNewsWire's parts on top.
+//!
+//! GTK asks its style providers in the order of their priority, and the
+//! first to set a property wins, however exact the others' selectors are.
+//! So `base.css` can state everything about a plain button without ever
+//! getting in the way of a toolbar's.
 
-use gtk::prelude::SettingsExt;
-use vir_gtk::style::StyleManager;
+use std::cell::Cell;
 
-/// The sheet itself. Sizes are NetNewsWire's points written as CSS px
-/// (GTK's `pt` is 4/3 px). No `font-family` here: the family comes from
-/// `preferences.rs`'s font provider (house rule, spec.md §12.4).
+use gtk::prelude::*;
+
+/// Over the desktop's own `gtk.css`, which GTK reads at `USER`.
+const BASE_PRIORITY: u32 = gtk::STYLE_PROVIDER_PRIORITY_USER + 1;
+const SHEET_PRIORITY: u32 = gtk::STYLE_PROVIDER_PRIORITY_USER + 2;
+
+/// GTK's own widgets. No `font-family` in either sheet: the family comes
+/// from `preferences.rs`'s font provider (house rule, spec.md §12.4).
+const BASE: &str = include_str!("base.css");
+
+/// NetNewsWire's parts. Sizes are its points written as CSS px (GTK's `pt`
+/// is 4/3 px).
 const SHEET: &str = include_str!("nnw.css");
-
-fn rung() -> StyleManager {
-    StyleManager::at_priority(gtk::STYLE_PROVIDER_PRIORITY_USER + 3)
-}
 
 /// With the `rounded-corners` setting off: square corners on what the
 /// sheet rounds as a window or a panel (windows, sheets, dialogs, the
@@ -46,16 +52,15 @@ window.nnw-dialog list.boxed-list,
 }
 ";
 
-/// The full sheet for a resolved light or dark state: the `--nnw-*`
-/// custom properties, then the rules, then [`SQUARE`] unless `rounded`.
-pub fn sheet(dark: bool, rounded: bool) -> String {
+/// The lower layer: the colors for light or dark, then `base.css`.
+fn base(dark: bool) -> String {
+    super::palette::custom_properties(dark) + BASE
+}
+
+/// The upper layer: `nnw.css`, then [`SQUARE`] unless `rounded`.
+fn sheet(rounded: bool) -> String {
     let square = if rounded { "" } else { SQUARE };
-    format!(
-        "{}{}{}",
-        super::palette::custom_properties(dark),
-        SHEET,
-        square
-    )
+    format!("{SHEET}{square}")
 }
 
 /// Whether windows and panels draw rounded: the `rounded-corners`
@@ -66,19 +71,61 @@ pub fn rounded() -> bool {
         .unwrap_or(true)
 }
 
-/// Install the sheet. Called from `theme.rs::apply` on startup and on
-/// every dark/light flip.
-pub fn apply(dark: bool) {
-    rung().install(&sheet(dark, rounded()));
+/// The two layers' providers, on the display since the first [`apply`].
+struct Layers {
+    base: gtk::CssProvider,
+    sheet: gtk::CssProvider,
+    /// What each carries now, so that only the one that changes is read
+    /// again.
+    dark: Cell<Option<bool>>,
+    rounded: Cell<Option<bool>>,
 }
 
-/// Re-install the sheet when `rounded-corners` changes, so open windows
-/// square or round their corners at once. Called once, at startup.
-pub fn follow_rounded_corners() {
+impl Layers {
+    fn on(display: &gtk::gdk::Display) -> Self {
+        let layer = |priority| {
+            let provider = gtk::CssProvider::new();
+            gtk::style_context_add_provider_for_display(display, &provider, priority);
+            provider
+        };
+        Self {
+            base: layer(BASE_PRIORITY),
+            sheet: layer(SHEET_PRIORITY),
+            dark: Cell::new(None),
+            rounded: Cell::new(None),
+        }
+    }
+}
+
+/// Dress the display for light or dark, with round or square corners.
+fn apply() {
+    thread_local! {
+        static LAYERS: std::cell::OnceCell<Layers> = const { std::cell::OnceCell::new() };
+    }
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    LAYERS.with(|layers| {
+        let layers = layers.get_or_init(|| Layers::on(&display));
+        let (dark, rounded) = (crate::theme::is_dark(), rounded());
+        if layers.rounded.replace(Some(rounded)) != Some(rounded) {
+            layers.sheet.load_from_string(&sheet(rounded));
+        }
+        if layers.dark.replace(Some(dark)) != Some(dark) {
+            layers.base.load_from_string(&base(dark));
+        }
+    });
+}
+
+/// Put the sheets on the display, and keep them in step with the desktop's
+/// light or dark and with the `rounded-corners` setting. Called once, at
+/// startup, after [`crate::theme::init`].
+pub fn install() {
+    apply();
+    let settings = gtk::Settings::default().expect("GtkSettings requires a display");
+    crate::theme::connect_dark_changed(&settings, |_| apply());
     if let Some(settings) = crate::preferences::settings() {
-        settings.connect_changed(Some(super::keys::ROUNDED_CORNERS), |_, _| {
-            apply(crate::theme::is_dark())
-        });
+        settings.connect_changed(Some(super::keys::ROUNDED_CORNERS), |_, _| apply());
     }
 }
 
@@ -86,28 +133,11 @@ pub fn follow_rounded_corners() {
 mod tests {
     use super::*;
 
-    /// Every `var(--prefix-name)` reference in `css`.
-    fn var_refs<'a>(css: &'a str, prefix: &str) -> Vec<&'a str> {
-        let needle = format!("var(--{prefix}-");
-        css.match_indices(&needle)
-            .map(|(i, _)| {
-                let rest = &css[i + needle.len()..];
-                let end = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                    .unwrap_or(rest.len());
-                &rest[..end]
-            })
-            .collect()
-    }
-
-    /// GTK parses the whole sheet, in both modes, without one error: a
+    /// GTK parses both sheets, in every state, without one error: a
     /// declaration GTK rejects is dropped silently at run time.
     #[gtk::test]
-    fn sheet_parses_cleanly() {
-        if gtk::init().is_err() {
-            return; // no display to test against
-        }
-        for (dark, rounded) in [(false, true), (true, true), (false, false), (true, false)] {
+    fn the_sheets_parse_cleanly() {
+        for css in [base(false), base(true), sheet(true), sheet(false)] {
             let provider = gtk::CssProvider::new();
             let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             {
@@ -118,7 +148,7 @@ mod tests {
                         .push(format!("{}: {error}", section.to_str()));
                 });
             }
-            provider.load_from_string(&sheet(dark, rounded));
+            provider.load_from_string(&css);
             assert!(errors.borrow().is_empty(), "{:#?}", errors.borrow());
         }
     }
@@ -179,57 +209,36 @@ mod tests {
     /// sheet as it is.
     #[test]
     fn rounded_setting_picks_the_sheet() {
-        for dark in [false, true] {
-            assert!(!sheet(dark, true).contains(SQUARE));
-            assert!(sheet(dark, false).ends_with(SQUARE));
-            assert!(sheet(dark, false).starts_with(&sheet(dark, true)));
-        }
+        assert_eq!(sheet(true), SHEET);
+        assert!(sheet(false).starts_with(SHEET));
+        assert!(sheet(false).ends_with(SQUARE));
     }
 
     #[test]
-    fn sheet_sets_no_font_family() {
+    fn the_sheets_set_no_font_family() {
+        assert!(!BASE.contains("font-family"));
         assert!(!SHEET.contains("font-family"));
     }
 
+    /// Every color comes from the palette, so nothing is left behind in
+    /// dark or in light.
     #[test]
-    fn every_nnw_variable_is_defined() {
+    fn every_variable_is_in_the_palette() {
         let defined: Vec<&str> = crate::nnw::palette::property_names().collect();
-        for name in var_refs(SHEET, "nnw") {
-            assert!(
-                defined.contains(&name),
-                "--nnw-{name} is used but not defined"
-            );
+        for css in [BASE, SHEET] {
+            for reference in css.split("var(--").skip(1) {
+                let name = reference.split(')').next().unwrap_or_default();
+                let known = name
+                    .strip_prefix("nnw-")
+                    .is_some_and(|name| defined.contains(&name));
+                assert!(known, "--{name} is used but not defined");
+            }
         }
-    }
-
-    #[test]
-    fn every_palette_variable_is_a_vir_gtk_slot() {
-        let props = crate::nnw::palette::palette(false).to_css_custom_properties();
-        for name in var_refs(SHEET, "c") {
-            assert!(
-                props.contains(&format!("--c-{name}:")),
-                "--c-{name} is not a vir-gtk palette slot"
-            );
-        }
-    }
-
-    // `#[gtk::test]`: parsing needs an initialized GTK (see `ui::rows`).
-    #[gtk::test]
-    fn sheet_parses_without_errors_in_both_modes() {
-        for (dark, rounded) in [(false, true), (true, true), (false, false), (true, false)] {
-            let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            let provider = gtk::CssProvider::new();
-            let sink = errors.clone();
-            provider.connect_parsing_error(move |_, section, error| {
-                sink.borrow_mut()
-                    .push(format!("{}: {}", section.to_str(), error.message()));
-            });
-            provider.load_from_string(&sheet(dark, rounded));
-            assert!(
-                errors.borrow().is_empty(),
-                "CSS errors: {:?}",
-                errors.borrow()
-            );
-        }
+        // The plain widgets have no color of their own at all.
+        let rules: String = BASE
+            .split("*/")
+            .filter_map(|part| part.split("/*").next())
+            .collect();
+        assert!(!rules.contains('#') && !rules.contains("rgb"));
     }
 }

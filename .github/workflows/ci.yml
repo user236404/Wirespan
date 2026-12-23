@@ -66,7 +66,7 @@ jobs:
       - name: cargo-sources.json freshness guard
         # The Flatpak offline build vendors crates from the generated
         # manifest; a lock change without the regen leaves it pinning
-        # stale crates or a stale vir-gtk checkout. Fail CI whenever the
+        # stale crates. Fail CI whenever the
         # checked-in file disagrees with Cargo.lock (the Atrium guard
         # shape; it bit Atrium at v0.70.0 and again at v0.72.1).
         # Container jobs run as root against a host-owned checkout, so

@@ -125,7 +125,7 @@ pub(crate) fn status_page(icon: &str, title: &str, description: &str) -> gtk::Bo
     outer
 }
 
-fn populate(group: &vir_gtk::widgets::Group, stack: &gtk::Stack, log: &Arc<ActivityLog>) {
+fn populate(group: &rows::Group, stack: &gtk::Stack, log: &Arc<ActivityLog>) {
     group.clear();
     let snapshot = log.snapshot();
     if snapshot.is_empty() {

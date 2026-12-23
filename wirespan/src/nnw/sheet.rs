@@ -334,7 +334,7 @@ pub fn style_field(entry: &gtk::Entry, placeholder: Option<&str>) {
 
 /// The Add Feed sheet (`AddFeedSheet.xib`, 480pt wide): URL, Name and
 /// Folder, then Cancel and Add. Takes the Add Feed dialog's own widgets
-/// (out of the rows they were built in) and returns the window.
+/// and returns the window.
 pub fn add_feed(
     parent: &crate::ui::window::WirespanWindow,
     url_entry: &gtk::Entry,
@@ -344,15 +344,6 @@ pub fn add_feed(
     status: &gtk::Label,
     add: &gtk::Button,
 ) -> gtk::Window {
-    use super::toolbar::detach;
-    for widget in [
-        url_entry.upcast_ref::<gtk::Widget>(),
-        name_entry.upcast_ref(),
-        folder.upcast_ref(),
-        status.upcast_ref(),
-    ] {
-        detach(widget);
-    }
     let sheet = Sheet::new(parent, "Add Feed", 480);
 
     // The dialog keeps reading the (unshown) entry; the box feeds it.

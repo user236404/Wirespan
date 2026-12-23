@@ -59,8 +59,12 @@ No artwork from Apple, GNOME or NetNewsWire's app icon is included.
 ## Rust crates
 
 `LICENSES/Rust-crates.md` lists every crate in the program with its license.
+
 Part of `wirespan/src/theme/portal.rs` is adapted from **vir-gtk**, the widget
-kit Viaduct shares with its sibling apps (MIT, `LICENSES/vir-gtk.txt`).
+kit Viaduct shares with its sibling apps (MIT, `LICENSES/vir-gtk.txt`). Wirespan
+used the kit itself up to 1.0.1. Its own dialogs and base style replace it, and
+follow its outline: `wirespan/src/ui/rows.rs`, `wirespan/src/nnw/alert.rs` and
+`wirespan/src/nnw/base.css`.
 
 The program also uses GTK 4, WebKitGTK, GStreamer and GLib from the system or
 the Flatpak runtime. They are under the LGPL and are not part of this project.

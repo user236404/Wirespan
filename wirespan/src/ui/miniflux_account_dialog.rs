@@ -50,22 +50,15 @@ pub fn present(parent: &WirespanWindow) {
             "Your self-hosted Miniflux server (for example https://rss.example.com), and either its API token (Settings \u{2192} API keys) or a username and password. Saving verifies against the server first; a failed verification leaves the stored credentials untouched.",
         ),
     );
-    let (endpoint_row, endpoint_entry) = rows::entry_row(
-        Some("Server URL"),
-        None,
-        None,
-        Some("https://rss.example.com"),
-    );
+    let (endpoint_row, endpoint_entry) =
+        rows::entry_row("Server URL", None, Some("https://rss.example.com"));
     let (token_row, token_entry) = rows::entry_row(
-        Some("API token"),
-        None,
+        "API token",
         None,
         Some("leave blank to sign in with username and password"),
     );
-    let (user_row, user_entry) =
-        rows::entry_row(Some("Username (Basic auth)"), None, None, Some("you"));
-    let (password_row, password_entry) =
-        rows::entry_row(Some("Password (Basic auth)"), None, None, None);
+    let (user_row, user_entry) = rows::entry_row("Username (Basic auth)", None, Some("you"));
+    let (password_row, password_entry) = rows::entry_row("Password (Basic auth)", None, None);
     group.add(&endpoint_row);
     group.add(&token_row);
     group.add(&user_row);

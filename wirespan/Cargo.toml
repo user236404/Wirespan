@@ -9,7 +9,6 @@ repository.workspace = true
 default-run = "wirespan"
 
 [dependencies]
-vir-gtk = { git = "https://github.com/VirInvictus/vir-gtk.git", rev = "d37ef6ec" }
 wirespan-core = { path = "../wirespan-core" }
 gtk.workspace = true
 webkit6.workspace = true
