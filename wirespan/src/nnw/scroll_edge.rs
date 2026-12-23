@@ -28,9 +28,11 @@
 //!
 //! What it costs: while the content scrolls, the strips are drawn again
 //! every frame (still, nothing changes). Without a GPU (software GL)
-//! that took a scrolling test from 13 to 22 s of CPU; on a GPU
-//! it is a few small shader passes. The Glass switch in Settings turns
-//! it off: the strips go solid and nothing is drawn under them.
+//! scrolling an article then takes about 35 % of a core instead of 25 %
+//! (65 % with the glass and the glow on as well); on a GPU it is a few
+//! small shader passes. It has a switch of its own in Settings
+//! (`see-through-toolbars`), so it stays when the wallpaper's light is
+//! off: with this off the strips go solid and nothing is drawn under them.
 //!
 //! A row the keyboard (or a click on its visible part) selects while it
 //! is under the strip is scrolled out from under it, as NetNewsWire's
@@ -163,21 +165,36 @@ impl ScrollEdge {
         strip.set_parent(&edge);
         edge.imp().content.replace(Some(content.clone()));
         edge.imp().strip.replace(Some(strip.clone()));
+        if let Some(settings) = crate::preferences::settings() {
+            let weak = edge.downgrade();
+            settings.connect_changed(Some(super::keys::SEE_THROUGH_TOOLBARS), move |_, _| {
+                if let Some(edge) = weak.upgrade() {
+                    edge.queue_draw();
+                }
+            });
+        }
         edge
     }
 }
 
+/// Whether what scrolls under a strip shows through it.
+fn see_through() -> bool {
+    crate::preferences::settings()
+        .map(|s| s.boolean(super::keys::SEE_THROUGH_TOOLBARS))
+        .unwrap_or(true)
+}
+
 /// Draw what passes under a strip covering `strip`: the content (drawn by
-/// `content`) blurred, then the tint. With the glass off the strip is
-/// solid, the band's color (in light mode the pane's own, beneath), and
-/// nothing under it is drawn.
+/// `content`) blurred, then the tint. Not see-through, the strip is solid,
+/// the band's color (in light mode the pane's own, beneath), and nothing
+/// under it is drawn.
 fn draw_under_strip(
     snapshot: &gtk::Snapshot,
     strip: &graphene::Rect,
     content: impl Fn(&gtk::Snapshot),
 ) {
     let dark = crate::theme::is_dark();
-    if !super::glass::active() {
+    if !see_through() {
         if let Some(band) = super::palette::color("band-bg", dark) {
             snapshot.append_color(&band, strip);
         }

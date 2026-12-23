@@ -88,6 +88,7 @@ pub mod keys {
     pub const TIMELINE_THUMBNAILS: &str = "timeline-thumbnails";
     pub const GLASS: &str = "glass";
     pub const GLASS_WALLPAPER: &str = "glass-wallpaper";
+    pub const SEE_THROUGH_TOOLBARS: &str = "see-through-toolbars";
     pub const GRAPHICS_CHECK: &str = "graphics-check";
 }
 

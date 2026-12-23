@@ -357,7 +357,7 @@ pub fn install(window: &WirespanWindow) {
     timeline_group.append(&filter);
     timeline_row.append(&timeline_group);
     replace_header(timeline.upcast_ref(), &timeline_handle);
-    super::glass::underlay(&timeline_handle, super::glass::Surface::Band);
+    super::glass::underlay(&timeline_handle, super::glass::Surface::Timeline);
     super::scroll_edge::install(&timeline_handle);
 
     // ---- Article strip.
@@ -432,7 +432,7 @@ pub fn install(window: &WirespanWindow) {
     article_row.append(&end_controls);
     follow_window_buttons_setting(&start_controls, &end_controls);
     replace_header(article_root, &article_handle);
-    super::glass::underlay(&article_handle, super::glass::Surface::Band);
+    super::glass::underlay(&article_handle, super::glass::Surface::Article);
     super::scroll_edge::install(&article_handle);
 
     // ---- State.

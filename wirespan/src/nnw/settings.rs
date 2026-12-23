@@ -240,7 +240,7 @@ fn general(settings: &gio::Settings, parent: &WirespanWindow) -> gtk::Widget {
         "Keep refreshing after the window is closed",
     ));
     pane.help(
-        "wirespan keeps running without its window. The desktop asks for permission the \
+        "Wirespan keeps running without its window. The desktop asks for permission the \
          first time.",
     );
     let watch = dialog::watch_background_permission(settings, parent);
@@ -343,18 +343,20 @@ fn appearance(settings: &gio::Settings, _parent: &WirespanWindow) -> gtk::Widget
     );
     if super::gpu::turned_off_for_software(settings) {
         pane.help(
-            "And show what scrolls under the toolbars. Glass and the glow \
-             started off because this computer draws without a graphics card, \
-             where they slow scrolling.",
+            "This and the glow started off because this computer draws \
+             without a graphics card, where they slow scrolling.",
         );
-    } else {
-        pane.help("And show what scrolls under the toolbars.");
     }
     let pictures = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     pictures.set_halign(gtk::Align::Start);
     pane.more(&pictures);
     let status = pane.help("");
     super::glass::wallpaper_picker(settings, &pictures, &status);
+    pane.more(&check(
+        settings,
+        nnw_keys::SEE_THROUGH_TOOLBARS,
+        "Show what scrolls under the toolbars",
+    ));
     pane.widget()
 }
 

@@ -55,5 +55,6 @@ mod tests {
         assert_eq!(settings.string(keys::TIMELINE_THUMBNAILS), "none");
         assert!(settings.boolean(keys::GLASS));
         assert_eq!(settings.string(keys::GLASS_WALLPAPER), "");
+        assert!(settings.boolean(keys::SEE_THROUGH_TOOLBARS));
     }
 }

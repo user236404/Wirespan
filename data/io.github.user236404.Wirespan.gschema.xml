@@ -339,9 +339,21 @@
       <default>true</default>
       <summary>Glass</summary>
       <description>
-        Light from the wallpaper shows through the sidebar, the toolbar
-        band and the video window, blurred as through frosted glass and
-        strongest at the top, like macOS's glass.
+        Light from the wallpaper shows through the sidebar, the toolbars
+        and the video window, blurred as through frosted glass and
+        strongest at the top, like macOS's glass. The toolbars over the
+        timeline and the article each let in less than the pane before.
+      </description>
+    </key>
+
+    <key name="see-through-toolbars" type="b">
+      <default>true</default>
+      <summary>See-through toolbars</summary>
+      <description>
+        What scrolls under the toolbars of the timeline and the article
+        shows through them, blurred and dimmed, with the glass on or off.
+        When disabled they are solid, which scrolls faster on a computer
+        without a graphics card.
       </description>
     </key>
 

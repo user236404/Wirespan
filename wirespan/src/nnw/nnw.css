@@ -1114,6 +1114,26 @@ window.nnw-dialog windowcontrols.nnw-round > button:active {
 }
 /* In every window but the main one their glyphs always show. */
 window.nnw-dialog windowcontrols.nnw-round > button > image { opacity: 1; }
+/* The desktop's own style, as in the main window's toolbar. */
+window.nnw-dialog windowcontrols:not(.nnw-round) > button {
+  min-width: 28px;
+  min-height: 28px;
+  margin: 0 1px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  box-shadow: none;
+  background-image: none;
+  background-color: transparent;
+  color: var(--nnw-toolbar-icon);
+}
+window.nnw-dialog windowcontrols:not(.nnw-round) > button:hover {
+  background-color: var(--nnw-glass-hover);
+}
+window.nnw-dialog windowcontrols:not(.nnw-round) > button:active {
+  background-color: var(--nnw-glass-pressed);
+}
+window.nnw-dialog windowcontrols:not(.nnw-round) > button > image { -gtk-icon-size: 16px; }
 .nnw-glass-title {
   font-weight: 600;
   color: var(--nnw-toolbar-title);

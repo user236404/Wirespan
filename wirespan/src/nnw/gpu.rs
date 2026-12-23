@@ -11,6 +11,10 @@
 //! fast as it would draw: about 50 frames a second with both on, 105
 //! with glass off, 135 with the glow off and 175 with both off.
 //!
+//! What scrolls under the toolbars stays visible either way
+//! (`see-through-toolbars`): on its own it costs about a third of what the
+//! glass and the glow do.
+//!
 //! So once, before the first window shows, this looks at how GTK
 //! draws. If it draws in software, both settings turn off, unless the
 //! user already chose a value for one of them, which stays. The answer

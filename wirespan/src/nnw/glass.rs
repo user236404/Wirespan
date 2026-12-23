@@ -8,9 +8,10 @@
 //! them, blurred, as through frosted glass. It shows most at the top of
 //! the sidebar, which takes on the colors of the wallpaper behind it (a
 //! blue sky turns it blue) and fades back to the sidebar's own color
-//! within its first 150 points. Lower down, and in the toolbar band over
-//! the timeline and the article, only the wallpaper's broadest light and
-//! shade come through, a few levels either way.
+//! within its first 150 points. Lower down only the wallpaper's broadest
+//! light and shade come through, a few levels either way. The toolbar
+//! strips over the timeline and the article are the same glass, each a
+//! sheet thicker than the one to its left.
 //!
 //! A Linux app can't see behind its window, so this draws the same thing
 //! from the wallpaper itself: the picture GNOME or KDE shows, or one
@@ -36,8 +37,10 @@
 //!   brightness and a little of its color.
 //! - The toolbar band over the timeline and the article is the sidebar's
 //!   color (#2B2A29 and #2A2928), not the panes' (palette `band-bg`).
-//!   It takes the same top light, weaker: 60 % of the sidebar's at the
-//!   sidebar's edge, fading to 25 % at the window's right edge.
+//!   It takes the same top light, weaker away from the sidebar. macOS
+//!   fades it across the band; here it goes down in steps, one for each
+//!   pane ([`Surface::light`]), so the window reads as three sheets of
+//!   glass, the clearest on the left and the darkest on the right.
 //! - The window's edge is a dark hairline outside and, inside it, a 1pt
 //!   light rim (white at 10 %) over the glass (`.nnw-rim`).
 //!
@@ -76,12 +79,20 @@ const FAR_BLUR: f32 = 0.1;
 const TOP_EXTENT: f32 = 5.0;
 /// The grain's tile, in points.
 const GRAIN_TILE: i32 = 128;
-/// The top light in the toolbar band over the timeline and the article,
-/// as a share of the sidebar's: this much at the sidebar's edge, fading
-/// evenly to the last at the window's right edge, so it weakens as the
-/// bar goes darker away from the sidebar.
-const BAND_LIGHT_AT_SIDEBAR: f32 = 0.6;
-const BAND_LIGHT_AT_RIGHT: f32 = 0.25;
+/// How much of the sidebar's light the toolbar strips over the timeline
+/// and the article let through: even steps down, the same all along a
+/// strip, so each pane shows a level of its own.
+const TIMELINE_LIGHT: f32 = 0.6;
+const ARTICLE_LIGHT: f32 = 0.2;
+/// How much each strip dims what is behind it in dark mode, as another
+/// sheet of glass would: without it, a wallpaper that is dark itself
+/// leaves the panes alike.
+const TIMELINE_DIM: f32 = 0.07;
+const ARTICLE_DIM: f32 = 0.14;
+/// The strips' share of that light on white, in light mode. White shows
+/// all of the light's color and the sidebar's gray only what fits over it,
+/// so at the same strength the first two panes looked alike.
+const ON_WHITE: f32 = 0.75;
 
 /// One part of the light at the window's top: at the edge, how much of
 /// the lightly blurred wallpaper's color (its difference from gray) and
@@ -291,6 +302,14 @@ fn top_total(near: [f32; 3], look: Look, d: f32) -> [f32; 3] {
         }
     }
     sum
+}
+
+/// `delta` moved down until `base` has room for it: white glass can't get
+/// any brighter, so there the light's color shows as what is missing from
+/// the white.
+fn fitted(base: [f32; 3], delta: [f32; 3]) -> [f32; 3] {
+    let over = (0..3).fold(0.0_f32, |over, c| over.max(base[c] + delta[c] - 1.0));
+    delta.map(|d| d - over)
 }
 
 /// `picture` turned, pixel by pixel, into what to draw over `base` to add
@@ -583,12 +602,38 @@ fn keep_small_copy(pixbuf: &gtk::gdk_pixbuf::Pixbuf, small: &Path) {
 
 // ---- State --------------------------------------------------------------
 
+/// The light over a surface of one color, at full strength.
+struct Sheet {
+    body: gdk::Texture,
+    /// Each part of the top light, with its fade.
+    top: Vec<(gdk::Texture, TopLight)>,
+}
+
+impl Sheet {
+    fn new(wallpaper: &Wallpaper, look: Look, base: [f32; 3]) -> Self {
+        let body = layer(&wallpaper.far, base, |far| {
+            fitted(base, body_delta(far, wallpaper.mean, look))
+        });
+        let top = look.top.map(|light| {
+            let image = layer(&wallpaper.near, base, |near| {
+                fitted(base, top_delta(near, light))
+            });
+            (texture(&image), light)
+        });
+        Self {
+            body: texture(&body),
+            top: top.into(),
+        }
+    }
+}
+
 /// The textures for one color scheme.
 struct Layers {
     dark: bool,
-    body: gdk::Texture,
-    /// Each part of the top light, at full strength, with its fade.
-    top: Vec<(gdk::Texture, TopLight)>,
+    /// Over the sidebar's color.
+    sidebar: Rc<Sheet>,
+    /// Over the toolbar strips' color.
+    strip: Rc<Sheet>,
     /// The wallpaper's size in pixels, and its fit.
     size: (usize, usize),
     fit: Fit,
@@ -718,21 +763,18 @@ fn layers(dark: bool) -> Option<Rc<Layers>> {
         }
         let wallpaper = state.wallpaper.clone()?;
         let look = if dark { DARK } else { LIGHT };
-        let body = layer(&wallpaper.far, look.base, |far| {
-            body_delta(far, wallpaper.mean, look)
-        });
-        let top = look
-            .top
-            .iter()
-            .map(|light| {
-                let image = layer(&wallpaper.near, look.base, |near| top_delta(near, *light));
-                (texture(&image), *light)
-            })
-            .collect();
+        let sidebar = Rc::new(Sheet::new(&wallpaper, look, look.base));
+        // In dark mode the strips are the sidebar's color, in light mode
+        // the panes' white.
+        let strip = if dark {
+            sidebar.clone()
+        } else {
+            Rc::new(Sheet::new(&wallpaper, look, [1.0; 3]))
+        };
         let layers = Rc::new(Layers {
             dark,
-            body: texture(&body),
-            top,
+            sidebar,
+            strip,
             size: (wallpaper.near.width, wallpaper.near.height),
             fit: wallpaper.fit,
         });
@@ -757,8 +799,9 @@ fn grain_texture(scale: i32, dark: bool) -> gdk::Texture {
     })
 }
 
-/// `light`'s fade as gradient stops over its extent.
-fn top_light_stops(light: TopLight) -> Vec<gsk::ColorStop> {
+/// `light`'s fade as gradient stops over its extent, `strength` of it at
+/// the top.
+fn top_light_stops(light: TopLight, strength: f32) -> Vec<gsk::ColorStop> {
     const STEPS: usize = 12;
     (0..=STEPS)
         .map(|i| {
@@ -766,7 +809,7 @@ fn top_light_stops(light: TopLight) -> Vec<gsk::ColorStop> {
             let alpha = if i == STEPS {
                 0.0
             } else {
-                top_light(t * TOP_EXTENT * light.falloff, light)
+                strength * top_light(t * TOP_EXTENT * light.falloff, light)
             };
             gsk::ColorStop::new(t, gdk::RGBA::new(1.0, 1.0, 1.0, alpha))
         })
@@ -781,46 +824,36 @@ pub enum Surface {
     /// The sidebar, from the window's top to its bottom: lit at the top.
     #[default]
     Sidebar,
-    /// A toolbar strip over the timeline or the article. Glass in dark
-    /// mode, where the strip is the sidebar's color, its top light weaker
-    /// away from the sidebar ([`band_strength`]); in light mode it is the
-    /// pane's own white, which the glass leaves alone.
-    Band,
+    /// The toolbar strip over the timeline: a second sheet of glass.
+    Timeline,
+    /// The toolbar strip over the article: a third.
+    Article,
     /// A whole window (the video window): lit at the top.
     Frame,
 }
 
-/// How much of the sidebar's top light comes through the toolbar band at
-/// `x` (window coordinates), with the sidebar's edge at `edge` and the
-/// window `width` wide.
-fn band_strength(x: f32, edge: f32, width: f32) -> f32 {
-    let span = (width - edge).max(1.0);
-    let t = ((x - edge) / span).clamp(0.0, 1.0);
-    BAND_LIGHT_AT_SIDEBAR + (BAND_LIGHT_AT_RIGHT - BAND_LIGHT_AT_SIDEBAR) * t
-}
+impl Surface {
+    /// How much of the wallpaper's light it lets through.
+    fn light(self) -> f32 {
+        match self {
+            Self::Sidebar | Self::Frame => 1.0,
+            Self::Timeline => TIMELINE_LIGHT,
+            Self::Article => ARTICLE_LIGHT,
+        }
+    }
 
-/// The right edge of the sidebar's glass in `window`, in its
-/// coordinates: 0 while the sidebar is hidden.
-fn sidebar_edge(window: &gtk::Window) -> f32 {
-    STATE.with_borrow(|state| {
-        state
-            .surfaces
-            .iter()
-            .filter_map(|weak| weak.upgrade())
-            .filter(|layer| {
-                layer.imp().surface.get() == Surface::Sidebar
-                    && layer.is_mapped()
-                    && layer
-                        .root()
-                        .is_some_and(|root| &root == window.upcast_ref::<gtk::Root>())
-            })
-            .find_map(|layer| {
-                layer
-                    .compute_point(window, &graphene::Point::new(layer.width() as f32, 0.0))
-                    .map(|point| point.x())
-            })
-            .unwrap_or(0.0)
-    })
+    /// How much of what is behind it it takes away, in dark mode.
+    fn dim(self) -> f32 {
+        match self {
+            Self::Sidebar | Self::Frame => 0.0,
+            Self::Timeline => TIMELINE_DIM,
+            Self::Article => ARTICLE_DIM,
+        }
+    }
+
+    fn is_strip(self) -> bool {
+        matches!(self, Self::Timeline | Self::Article)
+    }
 }
 
 mod imp {
@@ -921,7 +954,7 @@ mod imp {
             let obj = self.obj();
             let surface = self.surface.get();
             let dark = crate::theme::is_dark();
-            if !active() || (surface == Surface::Band && !dark) {
+            if !active() {
                 return;
             }
             let (width, height) = (obj.width() as f32, obj.height() as f32);
@@ -958,56 +991,42 @@ mod imp {
             let picture =
                 graphene::Rect::new(x - corner.0 - origin.x(), y - corner.1 - origin.y(), w, h);
 
-            snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, width, height));
-            snapshot.append_scaled_texture(&layers.body, gsk::ScalingFilter::Linear, &picture);
-            // In the band, the top light weakens away from the sidebar:
-            // a second mask, across.
-            let across = (surface == Surface::Band).then(|| {
-                let edge = sidebar_edge(&window);
-                let right = window.width() as f32;
-                [
-                    gsk::ColorStop::new(
-                        0.0,
-                        gdk::RGBA::new(1.0, 1.0, 1.0, band_strength(edge, edge, right)),
-                    ),
-                    gsk::ColorStop::new(
-                        1.0,
-                        gdk::RGBA::new(1.0, 1.0, 1.0, band_strength(right, edge, right)),
-                    ),
-                ]
-                .map(|stop| (stop, edge - origin.x(), right - origin.x()))
-            });
-            for (texture, light) in &layers.top {
+            let whole = graphene::Rect::new(0.0, 0.0, width, height);
+            snapshot.push_clip(&whole);
+            if dark && surface.is_strip() {
+                snapshot.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, surface.dim()), &whole);
+            }
+            let strength = surface.light()
+                * if surface.is_strip() && !dark {
+                    ON_WHITE
+                } else {
+                    1.0
+                };
+            let sheet = if surface.is_strip() {
+                &layers.strip
+            } else {
+                &layers.sidebar
+            };
+            snapshot.push_opacity(f64::from(strength));
+            snapshot.append_scaled_texture(&sheet.body, gsk::ScalingFilter::Linear, &picture);
+            snapshot.pop();
+            for (texture, light) in &sheet.top {
                 let top = -origin.y();
                 let extent = TOP_EXTENT * light.falloff;
                 if top + extent <= 0.0 {
                     continue;
                 }
                 let lit = graphene::Rect::new(0.0, 0.0, width, (top + extent).min(height));
-                if let Some(stops) = &across {
-                    let (_, from, to) = stops[0];
-                    snapshot.push_mask(gsk::MaskMode::Alpha);
-                    snapshot.append_linear_gradient(
-                        &lit,
-                        &graphene::Point::new(from, 0.0),
-                        &graphene::Point::new(to.max(from + 1.0), 0.0),
-                        &stops.map(|(stop, _, _)| stop),
-                    );
-                    snapshot.pop();
-                }
                 snapshot.push_mask(gsk::MaskMode::Alpha);
                 snapshot.append_linear_gradient(
                     &lit,
                     &graphene::Point::new(0.0, top),
                     &graphene::Point::new(0.0, top + extent),
-                    &top_light_stops(*light),
+                    &top_light_stops(*light, strength),
                 );
                 snapshot.pop();
                 snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Linear, &picture);
                 snapshot.pop();
-                if across.is_some() {
-                    snapshot.pop();
-                }
             }
             // The grain, lined up with the window so surfaces side by
             // side show one sheet of glass.
@@ -1049,11 +1068,11 @@ impl GlassLayer {
 }
 
 /// Put glass under `widget`'s other children. `widget` must stack them
-/// (a `BinLayout`: the sidebar, a toolbar strip's `WindowHandle`). A band
+/// (a `BinLayout`: the sidebar, a toolbar strip's `WindowHandle`). A
 /// strip's handle takes the band's color (`.nnw-band`), under the glass.
 pub fn underlay(widget: &impl IsA<gtk::Widget>, surface: Surface) {
     let widget = widget.as_ref();
-    if surface == Surface::Band {
+    if surface.is_strip() {
         widget.add_css_class("nnw-band");
     }
     let layer = GlassLayer::new(surface);
@@ -1272,23 +1291,30 @@ mod tests {
         (172.0, [0.0, 1.0, 1.0]),
     ];
 
-    /// The sky gives the sidebar's top the measured colors all the way
-    /// down, and none past the glow's extent.
+    /// Three sheets of glass, each letting in less than the one to its
+    /// left by the same step.
     #[test]
-    fn the_band_light_weakens_away_from_the_sidebar() {
-        // Sidebar edge at 260 in a window 1200 wide.
-        assert_eq!(band_strength(260.0, 260.0, 1200.0), BAND_LIGHT_AT_SIDEBAR);
-        assert_eq!(band_strength(1200.0, 260.0, 1200.0), BAND_LIGHT_AT_RIGHT);
-        let middle = band_strength(730.0, 260.0, 1200.0);
-        assert!((middle - (BAND_LIGHT_AT_SIDEBAR + BAND_LIGHT_AT_RIGHT) / 2.0).abs() < 1e-6);
-        // Left of the edge (under the sidebar) and past the window: held.
-        assert_eq!(band_strength(0.0, 260.0, 1200.0), BAND_LIGHT_AT_SIDEBAR);
-        assert_eq!(band_strength(1500.0, 260.0, 1200.0), BAND_LIGHT_AT_RIGHT);
-        // Sidebar hidden: the fade runs across the whole window.
-        assert_eq!(band_strength(0.0, 0.0, 1200.0), BAND_LIGHT_AT_SIDEBAR);
-        const { assert!(BAND_LIGHT_AT_RIGHT < BAND_LIGHT_AT_SIDEBAR && BAND_LIGHT_AT_SIDEBAR < 1.0) };
+    fn each_pane_lets_in_less_than_the_one_before() {
+        let [sidebar, timeline, article] =
+            [Surface::Sidebar, Surface::Timeline, Surface::Article].map(Surface::light);
+        assert!(sidebar > timeline && timeline > article && article > 0.0);
+        assert!(((sidebar - timeline) - (timeline - article)).abs() < 1e-6);
     }
 
+    /// White glass takes the light's color by losing the rest of it, and
+    /// a surface with room takes the light as it is.
+    #[test]
+    fn white_glass_shows_the_lights_color() {
+        let blue = [-0.02, -0.01, 0.03];
+        assert_eq!(fitted([0.5; 3], blue), blue);
+        let on_white = fitted([1.0; 3], blue);
+        assert!(close(on_white, [-0.05, -0.04, 0.0], 1e-6), "{on_white:?}");
+        // Light alone, with no color, leaves white white.
+        assert!(close(fitted([1.0; 3], [0.02; 3]), [0.0; 3], 1e-6));
+    }
+
+    /// The sky gives the sidebar's top the measured colors all the way
+    /// down, and none past the glow's extent.
     #[test]
     fn the_top_light_matches_the_screenshots() {
         for &(d, want) in MEASURED {
@@ -1326,10 +1352,12 @@ mod tests {
     #[test]
     fn the_fades_run_from_full_to_nothing() {
         for light in DARK.top {
-            let stops = top_light_stops(light);
-            assert_eq!(stops.first().map(|s| s.offset()), Some(0.0));
-            assert_eq!(stops.first().map(|s| s.color().alpha()), Some(1.0));
-            assert_eq!(stops.last().map(|s| s.color().alpha()), Some(0.0));
+            for strength in [1.0, 0.5] {
+                let stops = top_light_stops(light, strength);
+                assert_eq!(stops.first().map(|s| s.offset()), Some(0.0));
+                assert_eq!(stops.first().map(|s| s.color().alpha()), Some(strength));
+                assert_eq!(stops.last().map(|s| s.color().alpha()), Some(0.0));
+            }
         }
     }
 
