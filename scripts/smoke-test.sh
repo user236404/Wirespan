@@ -53,9 +53,15 @@ set_key refresh-on-startup true
 set_key color-scheme force-dark
 gio launch "$ENTRY"
 window=
-for _ in $(seq 60); do
+for second in $(seq 60); do
   window=$(xdotool search --onlyvisible --name Wirespan 2>/dev/null | tail -1 || true)
   [ -n "$window" ] && break
+  # On a busy machine gio now and then quits before its request has left
+  # (GNOME, which keeps running, doesn't). The bus writes down each one.
+  if [ "$second" = 10 ] && ! grep -q "Activating service name='$APP_ID'" "$OUT/app.log"; then
+    echo "the bus never got the request; clicking again"
+    gio launch "$ENTRY"
+  fi
   sleep 1
 done
 [ -n "$window" ] || { echo "a click on the icon opens no window"; exit 1; }
