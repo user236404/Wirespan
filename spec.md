@@ -1,6 +1,6 @@
 # Wirespan: Application Specification
 
-**Version:** 1.0.1. Version and phase numbers in the text are those of Viaduct, which Wirespan was originally based on.  
+**Version:** 1.0.2. Version and phase numbers in the text are those of Viaduct, which Wirespan was originally based on.  
 **Target:** GTK4 ≥ 4.16, WebKitGTK 6.0, Wayland (Hyprland or GNOME). *(libadwaita dropped in v3.0.0; §12 is the post-libadwaita design contract.)*  
 **Language:** Rust (2024 Edition)  
 **Build System:** Cargo workspace (`wirespan-core` + `wirespan`) / Meson wrapper for Flatpak packaging  

@@ -46,6 +46,15 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.2" date="2026-12-23">
+      <description>
+        <ul>
+          <li>Dialogs, buttons, fields and scroll bars in the same style as the main window</li>
+          <li>A GTK theme set on the desktop, as on KDE, no longer shows through</li>
+          <li>A feed's settings show their explanations in full</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-23">
       <description>
         <ul>

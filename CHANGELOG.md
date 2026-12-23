@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2 (23 December 2026)
 
 - **One look everywhere.** Dialogs, buttons, fields and scroll bars are now drawn
   by Wirespan itself, in the same style as the main window. A GTK theme set on the
