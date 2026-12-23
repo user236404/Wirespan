@@ -44,7 +44,7 @@ case $package in
     tar -tzf "$package" > archive.txt
     folder=$(sed -n '1s|/.*||p' archive.txt)
     "$folder/install.sh"
-    sed -n "s|^$folder/\\(\\(bin\\|share\\)/.*[^/]\\)\$|$HOME/.local/\\1|p" archive.txt > installed.txt
+    grep -E "^$folder/(bin|share)/.*[^/]$" archive.txt | sed "s|^$folder|$HOME/.local|" > installed.txt
     test -s installed.txt
     ;;
   *) echo "what is $package?" >&2; exit 2 ;;
