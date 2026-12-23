@@ -110,10 +110,11 @@ PKGINFO
       case $library in
         libgtk-4.*) echo gtk4 ;;
         libwebkitgtk-6.0.* | libjavascriptcoregtk-6.0.*) echo webkitgtk-6.0 ;;
-        libglib-2.0.* | libgobject-2.0.* | libgio-2.0.*) echo glib2 ;;
-        libpango-1.0.*) echo pango ;;
+        libglib-2.0.* | libgobject-2.0.* | libgio-2.0.* | libgmodule-2.0.*) echo glib2 ;;
+        libpango-1.0.* | libpangocairo-1.0.*) echo pango ;;
+        libharfbuzz.*) echo harfbuzz ;;
         libgdk_pixbuf-2.0.*) echo gdk-pixbuf2 ;;
-        libcairo.*) echo cairo ;;
+        libcairo.* | libcairo-gobject.*) echo cairo ;;
         libgraphene-1.0.*) echo graphene ;;
         libsoup-3.0.*) echo libsoup3 ;;
         # In every Arch system.
