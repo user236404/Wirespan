@@ -21,6 +21,12 @@ case $prefix in
 esac
 schemas=$prefix/share/glib-2.0/schemas
 
+# What there is to install. Not with find, which a small system may lack.
+files_in() {
+  for file in "$1"/*; do
+    if [ -d "$file" ]; then files_in "$file"; else echo "$file"; fi
+  done
+}
 # Most systems have it on the path, Debian and Ubuntu beside the library.
 compile_schemas() {
   for tool in "$(command -v glib-compile-schemas || true)" \
@@ -41,7 +47,7 @@ refresh_menus() {
 }
 
 if [ -n "$remove" ]; then
-  find bin share -type f | while IFS= read -r file; do rm -f "$prefix/$file"; done
+  { files_in bin; files_in share; } | while IFS= read -r file; do rm -f "$prefix/$file"; done
   rmdir "$prefix/share/licenses/$APP_ID" 2>/dev/null || true
   compile_schemas >/dev/null
   refresh_menus
@@ -72,7 +78,7 @@ TEXT
   exit 1
 fi
 
-find bin share -type f | while IFS= read -r file; do
+{ files_in bin; files_in share; } | while IFS= read -r file; do
   mode=644
   [ "$file" = bin/wirespan ] && mode=755
   install -Dm$mode "$file" "$prefix/$file"

@@ -41,9 +41,11 @@ case $package in
       *) echo "no packages known for $ID" >&2; exit 1 ;;
     esac
     tar -xzf "$package"
-    folder=$(tar -tzf "$package" | sed -n '1s|/.*||p')
+    tar -tzf "$package" > archive.txt
+    folder=$(sed -n '1s|/.*||p' archive.txt)
     "$folder/install.sh"
-    (cd "$folder" && find bin share -type f) | sed "s|^|$HOME/.local/|" > installed.txt
+    sed -n "s|^$folder/\\(\\(bin\\|share\\)/.*[^/]\\)\$|$HOME/.local/\\1|p" archive.txt > installed.txt
+    test -s installed.txt
     ;;
   *) echo "what is $package?" >&2; exit 2 ;;
 esac
@@ -62,8 +64,9 @@ case $ID in
       tesseract-data-eng xdotool xorg-server-xvfb xorg-xauth
     ;;
   opensuse*)
-    zypper -n install ImageMagick dbus-1-daemon glib2-tools gawk python3 \
-      tesseract-ocr tesseract-ocr-traineddata-eng xauth xdotool xvfb-run
+    # By what is in them, because the names of these packages have changed.
+    zypper -n install /usr/bin/{awk,convert,dbus-daemon,dbus-run-session,gio,gsettings} \
+      /usr/bin/{import,python3,tesseract,xauth,xdotool,xvfb-run} tesseract-ocr-traineddata-eng
     ;;
 esac
 scripts/smoke-test.sh native
