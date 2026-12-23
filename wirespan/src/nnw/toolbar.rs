@@ -217,27 +217,55 @@ pub(crate) fn window_controls(side: gtk::PackType) -> gtk::WindowControls {
 /// macOS; with it the end controls have nothing to show.
 const MAC_LAYOUT: &str = "close,minimize,maximize:";
 
+/// A desktop's button layout without the app icon. KDE puts one in the
+/// window's top left corner, where it is a tiny copy of what the task bar
+/// already shows.
+fn without_icon(layout: &str) -> String {
+    let side = |buttons: &str| {
+        let kept: Vec<&str> = buttons
+            .split(',')
+            .filter(|button| button.trim() != "icon")
+            .collect();
+        kept.join(",")
+    };
+    let sides: Vec<String> = layout.split(':').map(side).collect();
+    sides.join(":")
+}
+
 /// Apply the `window-buttons` setting now and whenever it changes:
 /// "mac" puts round close, minimize and maximize buttons on the left,
 /// where NetNewsWire's lights sit; "desktop" leaves both ends to the
-/// desktop's own layout and look.
+/// desktop's own layout and look, but for the app icon.
 /// Either way they are GTK's window controls, so each button does
 /// exactly what the desktop does for it.
 pub(super) fn follow_window_buttons_setting(
     start: &gtk::WindowControls,
     end: &gtk::WindowControls,
 ) {
+    let settings = crate::preferences::settings();
+    let desktop = start.settings();
     let apply = {
         let start = start.downgrade();
         let end = end.downgrade();
-        move |mode: &str| {
+        let settings = settings.clone();
+        let desktop = desktop.downgrade();
+        move || {
             let (Some(start), Some(end)) = (start.upgrade(), end.upgrade()) else {
                 return;
             };
-            let mac = mode == "mac";
-            let layout = mac.then_some(MAC_LAYOUT);
-            start.set_decoration_layout(layout);
-            end.set_decoration_layout(layout);
+            let mac = settings
+                .as_ref()
+                .is_some_and(|s| s.string(super::keys::WINDOW_BUTTONS) == "mac");
+            let layout = if mac {
+                Some(MAC_LAYOUT.to_string())
+            } else {
+                desktop
+                    .upgrade()
+                    .and_then(|desktop| desktop.gtk_decoration_layout())
+                    .map(|layout| without_icon(&layout))
+            };
+            start.set_decoration_layout(layout.as_deref());
+            end.set_decoration_layout(layout.as_deref());
             if mac {
                 start.add_css_class("nnw-round");
             } else {
@@ -245,14 +273,15 @@ pub(super) fn follow_window_buttons_setting(
             }
         }
     };
-    let Some(settings) = crate::preferences::settings() else {
-        apply("desktop");
-        return;
-    };
-    apply(&settings.string(super::keys::WINDOW_BUTTONS));
-    settings.connect_changed(Some(super::keys::WINDOW_BUTTONS), move |settings, key| {
-        apply(&settings.string(key));
-    });
+    let apply = Rc::new(apply);
+    apply();
+    {
+        let apply = apply.clone();
+        desktop.connect_gtk_decoration_layout_notify(move |_| apply());
+    }
+    if let Some(settings) = settings {
+        settings.connect_changed(Some(super::keys::WINDOW_BUTTONS), move |_, _| apply());
+    }
 }
 
 /// What the toolbar needs to keep up to date after it is built.
@@ -834,6 +863,46 @@ mod tests {
         assert_eq!(kinds, ["close", "minimize", "maximize"]);
         assert!(end.is_empty());
         assert!(!end.is_visible());
+        window.destroy();
+    }
+
+    #[test]
+    fn the_desktops_layout_loses_only_the_icon() {
+        // KDE's, GNOME's with all buttons, one with the icon among others.
+        assert_eq!(
+            without_icon("icon:minimize,maximize,close"),
+            ":minimize,maximize,close"
+        );
+        assert_eq!(
+            without_icon("appmenu:minimize,maximize,close"),
+            "appmenu:minimize,maximize,close"
+        );
+        assert_eq!(without_icon("close,icon:maximize"), "close:maximize");
+        assert_eq!(without_icon("icon"), "");
+        assert_eq!(without_icon(":"), ":");
+    }
+
+    /// With KDE's layout the start of the toolbar is empty, so it takes no
+    /// space there, and it stays so when the desktop's layout changes.
+    #[gtk::test]
+    fn no_app_icon_in_the_corner() {
+        let window = gtk::Window::new();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let start = window_controls(gtk::PackType::Start);
+        let end = window_controls(gtk::PackType::End);
+        row.append(&start);
+        row.append(&end);
+        window.set_child(Some(&row));
+        let desktop = start.settings();
+        desktop.set_gtk_decoration_layout(Some("icon:close"));
+        follow_window_buttons_setting(&start, &end);
+        assert!(start.is_empty() && !start.is_visible());
+        assert!(!end.is_empty());
+
+        desktop.set_gtk_decoration_layout(Some("close,icon:"));
+        assert_eq!(start.decoration_layout().as_deref(), Some("close:"));
+        assert!(!start.is_empty() && end.is_empty());
+        desktop.reset_property("gtk-decoration-layout");
         window.destroy();
     }
 
