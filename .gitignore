@@ -37,4 +37,6 @@ debug-memory.log
 # What scripts/package-native.sh and scripts/smoke-test.sh make.
 /Wirespan-*.rpm
 /Wirespan-*.deb
+/Wirespan-*.pkg.tar.zst
+/Wirespan-*.tar.gz
 /smoke-test/

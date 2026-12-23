@@ -62,7 +62,8 @@ play in the article are all built in.
 ## Install
 
 There is a Flatpak, which works on most distributions and brings everything it
-needs, and there are packages for Fedora, Ubuntu and Debian.
+needs, and there are packages for Fedora, Ubuntu, Debian and Arch Linux. For
+anything else there is a plain archive.
 
 ### Flatpak
 
@@ -85,7 +86,7 @@ It also shows up in your app menu. The first install downloads the GNOME
 runtime, so give it a few minutes. If the menu doesn’t show it yet, log out and
 back in once.
 
-### Fedora, Ubuntu and Debian packages
+### Fedora, Ubuntu, Debian and Arch packages
 
 These use GTK and WebKitGTK from your system, and bring them in if they’re
 missing. From the [latest release](../../releases/latest), download the file for
@@ -95,20 +96,37 @@ your system and processor:
 |---|---|---|
 | Fedora 44 or newer | `Wirespan-x86_64.rpm` | `Wirespan-aarch64.rpm` |
 | Ubuntu 26.04, Debian 13 or newer | `Wirespan-x86_64.deb` | `Wirespan-aarch64.deb` |
+| Arch Linux | `Wirespan-x86_64.pkg.tar.zst` | `Wirespan-aarch64.pkg.tar.zst` |
 
 Then, in the folder it was saved to:
 
 ```sh
 sudo dnf install ./Wirespan-$(uname -m).rpm      # Fedora
 sudo apt install ./Wirespan-$(uname -m).deb      # Ubuntu, Debian
+sudo pacman -U Wirespan-$(uname -m).pkg.tar.zst  # Arch
 ```
 
 To update, install the newer file the same way. To take it out again, use
-`sudo dnf remove wirespan` or `sudo apt remove wirespan`. Your feeds and
-settings stay.
+`sudo dnf remove wirespan`, `sudo apt remove wirespan` or
+`sudo pacman -R wirespan`. Your feeds and settings stay.
 
-Have the Flatpak or a package, not both: your app menu shows only one of them,
-and each keeps its own feeds.
+Have only one of these downloads installed: your app menu shows just one of
+them, and the Flatpak keeps its own feeds.
+
+### Any other distribution
+
+`Wirespan-x86_64.tar.gz` and `Wirespan-aarch64.tar.gz` need GTK 4.16 and
+WebKitGTK 6.0 or newer from your system. On openSUSE Tumbleweed, for example:
+
+```sh
+sudo zypper install libgtk-4-1 libwebkitgtk-6_0-4
+tar -xzf Wirespan-$(uname -m).tar.gz
+./wirespan-*/install.sh
+```
+
+That puts it in `~/.local`, for you alone. For everyone on the computer, run
+`sudo ./wirespan-*/install.sh /usr/local`. To take it out again, add `--remove`
+after `install.sh`.
 
 ### More
 

@@ -14,6 +14,8 @@ cat <<NOTES
 | **Flatpak**, for any distribution | \`Wirespan-x86_64.flatpak\` | \`Wirespan-aarch64.flatpak\` |
 | **RPM**, for Fedora 44 or newer | \`Wirespan-x86_64.rpm\` | \`Wirespan-aarch64.rpm\` |
 | **DEB**, for Ubuntu 26.04, Debian 13 or newer | \`Wirespan-x86_64.deb\` | \`Wirespan-aarch64.deb\` |
+| **Arch** package | \`Wirespan-x86_64.pkg.tar.zst\` | \`Wirespan-aarch64.pkg.tar.zst\` |
+| **Archive**, for anything else | \`Wirespan-x86_64.tar.gz\` | \`Wirespan-aarch64.tar.gz\` |
 
 Not sure which processor you have? \`uname -m\` prints the name in the file.
 The [README](https://github.com/user236404/Wirespan/blob/v$1/README.md#install) has the steps for each.

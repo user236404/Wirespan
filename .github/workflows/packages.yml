@@ -3,11 +3,13 @@ name: Packages
 # Builds what readers download, for Intel/AMD and for ARM: installs it, starts
 # it, and keeps it as a download of the run.
 #
-#   Wirespan-<arch>.flatpak   on every change
-#   Wirespan-<arch>.rpm       on a tag or when started by hand
-#   Wirespan-<arch>.deb       the same
+#   Wirespan-<arch>.flatpak       on every change
+#   Wirespan-<arch>.rpm           on a tag or when started by hand
+#   Wirespan-<arch>.deb           the same
+#   Wirespan-<arch>.pkg.tar.zst   the same
+#   Wirespan-<arch>.tar.gz        the same
 #
-# A tag `v1.2.3` also attaches all six to a draft release.
+# A tag `v1.2.3` also attaches all ten to a draft release.
 
 on:
   push:
@@ -109,7 +111,7 @@ jobs:
           if-no-files-found: error
 
   native:
-    name: rpm + deb (${{ matrix.arch }})
+    name: native packages (${{ matrix.arch }})
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
@@ -130,7 +132,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates curl git meson rpm \
+            build-essential ca-certificates curl git libarchive-tools meson rpm zstd \
             libgtk-4-dev libwebkitgtk-6.0-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -148,6 +150,16 @@ jobs:
           name: Wirespan-${{ matrix.arch }}.deb
           path: Wirespan-${{ matrix.arch }}.deb
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Wirespan-${{ matrix.arch }}.pkg.tar.zst
+          path: Wirespan-${{ matrix.arch }}.pkg.tar.zst
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Wirespan-${{ matrix.arch }}.tar.gz
+          path: Wirespan-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
 
   native-test:
     name: ${{ matrix.kind }} on ${{ matrix.system }} (${{ matrix.arch }})
@@ -156,7 +168,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x86_64, aarch64]
-        system: [Fedora 45, Fedora 44, Ubuntu 26.04, Debian 13]
+        system: [Fedora 45, Fedora 44, Ubuntu 26.04, Debian 13, openSUSE, Debian 13 by hand]
         include:
           - arch: x86_64
             runner: ubuntu-24.04
@@ -174,54 +186,35 @@ jobs:
           - system: Debian 13
             image: public.ecr.aws/docker/library/debian:trixie
             kind: deb
+          - system: openSUSE
+            image: registry.opensuse.org/opensuse/tumbleweed:latest
+            kind: tar.gz
+          # Where install.sh finds GLib's tool in another place.
+          - system: Debian 13 by hand
+            image: public.ecr.aws/docker/library/debian:trixie
+            kind: tar.gz
+          # Arch has no image for ARM: see arch-arm-test.
+          - system: Arch Linux
+            arch: x86_64
+            runner: ubuntu-24.04
+            image: public.ecr.aws/docker/library/archlinux:latest
+            kind: pkg.tar.zst
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     container: ${{ matrix.image }}
     env:
-      PACKAGE: Wirespan-${{ matrix.arch }}.${{ matrix.kind }}
       # WebKit can't make its own sandbox inside a container.
       WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
     steps:
+      # GitHub's own steps need these two, and openSUSE's image is bare.
+      - if: matrix.system == 'openSUSE'
+        run: zypper -n install gzip tar
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ env.PACKAGE }}
-      # Before anything else is installed, so that the package has to bring in
-      # all it needs. The Fedora repository that is left out is the one whose
-      # server GitHub's runners can't reach.
-      - name: Install it, as a reader would
-        run: |
-          if [ "${{ matrix.kind }}" = rpm ]; then
-            dnf install -y --disablerepo=fedora-cisco-openh264 "./$PACKAGE"
-            rpm -ql wirespan > installed.txt
-          else
-            apt-get update
-            apt-get install -y "./$PACKAGE"
-            dpkg -L wirespan > installed.txt
-          fi
-          test -x /usr/bin/wirespan
-      - name: Install the test tools
-        run: |
-          if [ "${{ matrix.kind }}" = rpm ]; then
-            dnf install -y --disablerepo=fedora-cisco-openh264 ImageMagick \
-              dbus-daemon python3 tesseract xdotool xorg-x11-server-Xvfb xorg-x11-xauth
-          else
-            apt-get install -y --no-install-recommends dbus imagemagick \
-              libglib2.0-bin python3 tesseract-ocr xauth xdotool xvfb
-          fi
-      - name: Start it and look
-        run: scripts/smoke-test.sh native
-      - name: Remove it again
-        run: |
-          if [ "${{ matrix.kind }}" = rpm ]; then
-            dnf remove -y wirespan
-          else
-            apt-get remove -y wirespan
-          fi
-          while read -r file; do
-            [ -d "$file" ] || [ ! -e "$file" ] || { echo "still there: $file"; exit 1; }
-          done < installed.txt
-          test -s "$HOME/.local/share/wirespan/local.opml"
+          name: Wirespan-${{ matrix.arch }}.${{ matrix.kind }}
+      - name: Install it, start it and look, remove it
+        run: scripts/test-package.sh Wirespan-${{ matrix.arch }}.${{ matrix.kind }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -229,9 +222,49 @@ jobs:
           path: smoke-test/
           if-no-files-found: ignore
 
+  arch-arm-test:
+    name: pkg.tar.zst on Arch Linux ARM (aarch64)
+    needs: native
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Wirespan-aarch64.pkg.tar.zst
+      # Arch Linux ARM publishes a system to unpack, signed with the key it
+      # names on https://archlinuxarm.org/about/downloads, and no image.
+      - name: Get Arch Linux ARM
+        env:
+          KEY: 68B3537F39A313B3E574D06777193F152BDBE6A6
+          SYSTEM: ArchLinuxARM-aarch64-latest.tar.gz
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 --remote-name-all \
+            "http://os.archlinuxarm.org/os/$SYSTEM" "http://os.archlinuxarm.org/os/$SYSTEM.sig"
+          curl -fsSL --retry 5 -o keys.gpg \
+            https://raw.githubusercontent.com/archlinuxarm/archlinuxarm-keyring/master/archlinuxarm.gpg
+          gpg --batch --import keys.gpg
+          gpg --batch --status-fd 1 --verify "$SYSTEM.sig" "$SYSTEM" |
+            grep -F "[GNUPG:] VALIDSIG" | grep -qF "$KEY"
+          docker import "$SYSTEM" archlinuxarm
+      - name: Install it, start it and look, remove it
+        run: |
+          docker run --rm -v "$PWD:/wirespan" -w /wirespan \
+            -e HOME=/root -e PATH=/usr/local/sbin:/usr/local/bin:/usr/bin \
+            -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 archlinuxarm bash -c '
+              pacman-key --init && pacman-key --populate archlinuxarm &&
+              scripts/test-package.sh Wirespan-aarch64.pkg.tar.zst'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-test-Arch Linux ARM-aarch64
+          path: smoke-test/
+          if-no-files-found: ignore
+
   release:
     name: draft release
-    needs: [flatpak, native-test]
+    needs: [flatpak, native-test, arch-arm-test]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -247,8 +280,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           scripts/release-notes.sh "${TAG#v}" > notes.md
+          files=()
+          for kind in flatpak rpm deb pkg.tar.zst tar.gz; do
+            files+=("Wirespan-x86_64.$kind" "Wirespan-aarch64.$kind")
+          done
           gh release create "$TAG" --draft --verify-tag \
-            --title "Wirespan ${TAG#v}" --notes-file notes.md \
-            Wirespan-x86_64.flatpak Wirespan-aarch64.flatpak \
-            Wirespan-x86_64.rpm Wirespan-aarch64.rpm \
-            Wirespan-x86_64.deb Wirespan-aarch64.deb
+            --title "Wirespan ${TAG#v}" --notes-file notes.md "${files[@]}"
