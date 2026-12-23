@@ -375,40 +375,24 @@ fn already_subscribed_error_text(folder_names: &[String]) -> String {
 /// one of the two schemes or carries no usable address. Both real-world
 /// shapes normalize: `feed://example.com/rss` (the scheme replaces the
 /// transport) and `feed:https://example.com/rss` (RFC 7464 style, scheme
-/// stacked on a full URL).
+/// stacked on a full URL). GIO hands the second one over as
+/// `feed:///https:/example.com/rss`, so any number of slashes will do.
 pub fn normalize_subscription_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let (scheme, rest) = trimmed.split_once(':')?;
     if !scheme.eq_ignore_ascii_case("feed") && !scheme.eq_ignore_ascii_case("feeds") {
         return None;
     }
-    let rest = rest.trim();
-    if rest.is_empty() {
-        return None;
-    }
-    if let Some(address) = rest
-        .strip_prefix("https://")
-        .or_else(|| rest.strip_prefix("http://"))
-    {
-        // `feed:https://…` / `feed:http://…`: keep the embedded transport.
-        Some(format!(
-            "{}://{address}",
-            if rest.starts_with("http://") {
-                "http"
-            } else {
-                "https"
-            }
-        ))
-    } else {
-        // `feed://…` or `feed:example.com/rss` (scheme replaces the
-        // transport): default to https.
-        let address = rest.trim_start_matches("//");
-        if address.is_empty() {
-            None
-        } else {
-            Some(format!("https://{address}"))
-        }
-    }
+    let rest = rest.trim().trim_start_matches('/');
+    // `feed:https://…` / `feed:http://…` keep the embedded transport;
+    // for `feed://…` and `feed:example.com/rss`, where the scheme replaced
+    // it, https.
+    let (transport, address) = [("https", "https:"), ("http", "http:")]
+        .into_iter()
+        .find_map(|(name, prefix)| Some((name, rest.strip_prefix(prefix)?)))
+        .unwrap_or(("https", rest));
+    let address = address.trim_start_matches('/');
+    (!address.is_empty()).then(|| format!("{transport}://{address}"))
 }
 
 #[cfg(test)]
@@ -432,6 +416,15 @@ mod tests {
             normalize_subscription_url("feed:http://example.com/rss.xml").as_deref(),
             Some("http://example.com/rss.xml")
         );
+        // The same two as they arrive from the desktop.
+        assert_eq!(
+            normalize_subscription_url("feed:///https:/example.com/rss.xml").as_deref(),
+            Some("https://example.com/rss.xml")
+        );
+        assert_eq!(
+            normalize_subscription_url("feed:///http:/example.com/a//b").as_deref(),
+            Some("http://example.com/a//b")
+        );
         // feeds: variant, case-insensitive, whitespace-tolerant.
         assert_eq!(
             normalize_subscription_url("  FEEDS://example.com/f ").as_deref(),
@@ -442,6 +435,7 @@ mod tests {
         assert_eq!(normalize_subscription_url("magnet:?xt=urn:btih:x"), None);
         assert_eq!(normalize_subscription_url("feed:"), None);
         assert_eq!(normalize_subscription_url("feed://"), None);
+        assert_eq!(normalize_subscription_url("feed:https://"), None);
         assert_eq!(normalize_subscription_url(""), None);
     }
 
