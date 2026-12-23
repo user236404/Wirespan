@@ -10,6 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -24,7 +25,7 @@ use windows::UI::Composition::{Compositor, ContainerVisual};
 use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
@@ -124,11 +125,20 @@ fn device() -> Result<Device> {
 }
 
 /// The place WebView2 draws a page into.
+///
+/// Windows starts a capture over when the size of what is captured changes,
+/// and what the page draws meanwhile is missing from the pictures, sometimes
+/// for good. So the captured place is larger than the page and grows in
+/// steps, and a picture is the page's part of it.
 pub(crate) struct Stage {
     /// What is captured. A visual that something else draws into can't be.
     root: ContainerVisual,
     page: ContainerVisual,
+    room: Cell<(i32, i32)>,
 }
+
+/// How much the captured place grows at a time, in pixels.
+const STEP: i32 = 512;
 
 impl Stage {
     pub fn new(size: (i32, i32)) -> Result<Self> {
@@ -136,6 +146,7 @@ impl Stage {
         let stage = Self {
             root: compositor.CreateContainerVisual()?,
             page: compositor.CreateContainerVisual()?,
+            room: Cell::default(),
         };
         stage.root.Children()?.InsertAtTop(&stage.page)?;
         stage.resize(size)?;
@@ -146,13 +157,32 @@ impl Stage {
         &self.page
     }
 
-    fn resize(&self, (width, height): (i32, i32)) -> Result<()> {
-        let size = Vector2 {
+    /// Give the page this size, and say how large a place is captured now.
+    fn resize(&self, size: (i32, i32)) -> Result<(i32, i32)> {
+        let vector = |(width, height): (i32, i32)| Vector2 {
             X: width as f32,
             Y: height as f32,
         };
-        self.root.SetSize(size)?;
-        self.page.SetSize(size)
+        let steps = |length: i32| (length.max(1) + STEP - 1) / STEP * STEP;
+        let room = self.room.get();
+        let room = (room.0.max(steps(size.0)), room.1.max(steps(size.1)));
+        if self.room.replace(room) != room {
+            self.root.SetSize(vector(room))?;
+            self.show_again();
+        }
+        self.page.SetSize(vector(size))?;
+        Ok(room)
+    }
+
+    /// Have pictures taken once the capture has started over: a change that
+    /// nobody can see, and back.
+    fn show_again(&self) {
+        for (after, opacity) in [(100, 0.999), (400, 1.0)] {
+            let root = self.root.clone();
+            glib::timeout_add_local_once(Duration::from_millis(after), move || {
+                let _ = root.SetOpacity(opacity);
+            });
+        }
     }
 }
 
@@ -168,7 +198,9 @@ pub(crate) struct Capture {
     waiting: Waiting,
     /// Where the processor can read a picture, and its size.
     staging: RefCell<Option<(ID3D11Texture2D, u32, u32)>>,
+    /// The page's size, and that of the whole picture.
     size: Cell<(i32, i32)>,
+    room: Cell<(i32, i32)>,
 }
 
 /// Keep the newest of the frames in `pool` and have the view draw it.
@@ -177,6 +209,7 @@ fn frames_arrived(number: u32, pool: &Direct3D11CaptureFramePool) -> Result<()> 
         return Ok(());
     };
     while let Ok(frame) = pool.TryGetNextFrame() {
+        tracing::trace!(size = ?frame.ContentSize(), "a picture of the page");
         if let Some(older) = waiting.replace(Some(frame)) {
             older.Close()?;
         }
@@ -203,7 +236,7 @@ impl Capture {
             &device.winrt,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             2,
-            size_of_pool(size),
+            size_of_pool(stage.room.get()),
         )?;
         let session = pool.CreateCaptureSession(&item)?;
         // Neither is ours to have on every Windows, and neither matters for
@@ -229,6 +262,7 @@ impl Capture {
             waiting,
             staging: RefCell::default(),
             size: Cell::new(size),
+            room: stage.room.clone(),
         };
         capture.session.StartCapture()?;
         Ok(capture)
@@ -238,13 +272,16 @@ impl Capture {
         if self.size.replace(size) == size {
             return Ok(());
         }
-        stage.resize(size)?;
-        self.pool.Recreate(
-            &self.device.winrt,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size_of_pool(size),
-        )
+        let room = stage.resize(size)?;
+        if self.room.replace(room) != room {
+            self.pool.Recreate(
+                &self.device.winrt,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                size_of_pool(room),
+            )?;
+        }
+        Ok(())
     }
 
     /// The newest picture, if there is one that wasn't fetched yet.
@@ -258,8 +295,6 @@ impl Capture {
     }
 
     fn read(&self, frame: &Direct3D11CaptureFrame) -> Result<gdk::Texture> {
-        // While the size changes, the page fills only a part of the picture.
-        let content = frame.ContentSize()?;
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         let Device {
             device, context, ..
@@ -270,7 +305,9 @@ impl Capture {
             let picture: ID3D11Texture2D = access.GetInterface()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             picture.GetDesc(&mut desc);
-            let (width, height) = (desc.Width, desc.Height);
+            let (width, height) = self.size.get();
+            let width = (width.max(1) as u32).min(desc.Width);
+            let height = (height.max(1) as u32).min(desc.Height);
 
             let mut staging = self.staging.borrow_mut();
             if staging
@@ -278,6 +315,8 @@ impl Capture {
                 .is_none_or(|(_, w, h)| (*w, *h) != (width, height))
             {
                 let readable = D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: height,
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -294,11 +333,17 @@ impl Capture {
             let Some((copy, ..)) = staging.as_ref() else {
                 return Err(E_FAIL.into());
             };
-            context.CopyResource(copy, &picture);
+            let page = D3D11_BOX {
+                left: 0,
+                top: 0,
+                front: 0,
+                right: width,
+                bottom: height,
+                back: 1,
+            };
+            context.CopySubresourceRegion(copy, 0, 0, 0, 0, &picture, 0, Some(&page));
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             context.Map(copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let width = (content.Width.max(1) as u32).min(width);
-            let height = (content.Height.max(1) as u32).min(height);
             let stride = map.RowPitch as usize;
             let len = stride * (height as usize - 1) + width as usize * 4;
             let pixels = std::slice::from_raw_parts(map.pData.cast::<u8>(), len);

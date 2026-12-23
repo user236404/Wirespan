@@ -23,10 +23,12 @@ window.nnw {
 window.nnw.csd {
   border-radius: 16px;
   box-shadow: 0 0 0 1px var(--nnw-window-rim),
+              0 6px 22px 0 transparent,
               0 12px 40px 2px var(--nnw-window-shadow);
 }
-/* The clear one is as large as the active window's: on Windows and X11 a
- * window whose shadow shrinks moves. */
+/* Each state has the other's shadow too, clear and in the same place. GTK
+ * fades from one list to the other, and a shadow that shrinks on the way
+ * moves or resizes the window on Windows and X11. */
 window.nnw.csd:backdrop {
   box-shadow: 0 0 0 1px var(--nnw-window-rim),
               0 6px 22px 0 var(--nnw-window-shadow-backdrop),

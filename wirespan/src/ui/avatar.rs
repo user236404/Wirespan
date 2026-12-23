@@ -40,10 +40,6 @@ mod imp {
         const NAME: &'static str = "WirespanAvatar";
         type Type = super::Avatar;
         type ParentType = gtk::Widget;
-
-        fn class_init(klass: &mut Self::Class) {
-            klass.set_layout_manager_type::<gtk::BinLayout>();
-        }
     }
 
     impl ObjectImpl for Avatar {
@@ -91,17 +87,27 @@ mod imp {
     impl WidgetImpl for Avatar {
         // Cap measured size at the size request: without this, a loaded
         // favicon's intrinsic size becomes the natural width and the row's
-        // icon slot (via the sidebar's icon stack) eats title width.
+        // icon slot (via the sidebar's icon stack) eats title width. GTK asks
+        // a layout manager in place of this, so the avatar has none.
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            let (min, nat, min_base, nat_base) = self.parent_measure(orientation, for_size);
+            let Some(stack) = self.stack.borrow().clone() else {
+                return (0, 0, -1, -1);
+            };
+            let (min, nat, ..) = stack.measure(orientation, for_size);
             let cap = match orientation {
                 gtk::Orientation::Horizontal => self.obj().width_request(),
                 _ => self.obj().height_request(),
             };
             if cap < 0 {
-                return (min, nat, min_base, nat_base);
+                return (min, nat, -1, -1);
             }
-            (min.min(cap), nat.min(cap), min_base, nat_base)
+            (min.min(cap), nat.min(cap), -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(stack) = self.stack.borrow().as_ref() {
+                stack.allocate(width, height, baseline, None);
+            }
         }
     }
 
@@ -138,6 +144,11 @@ mod imp {
                 gtk::cairo::FontWeight::Bold,
             );
             cr.set_font_size(r * 0.9);
+            // Windows would smooth them in colors otherwise.
+            if let Ok(mut options) = gtk::cairo::FontOptions::new() {
+                options.set_antialias(gtk::cairo::Antialias::Gray);
+                cr.set_font_options(&options);
+            }
             if let Ok(ext) = cr.text_extents(&initials) {
                 let tx = cx - (ext.width() / 2.0 + ext.x_bearing());
                 let ty = cy - (ext.height() / 2.0 + ext.y_bearing());
@@ -234,6 +245,24 @@ mod tests {
         assert_eq!(initials_for("xkcd"), "X");
         assert_eq!(initials_for("  the  quick  brown"), "TQ");
         assert_eq!(initials_for(""), "");
+    }
+
+    #[gtk::test]
+    fn a_large_favicon_keeps_to_the_slot() {
+        let avatar = Avatar::new(24);
+        let pixels = glib::Bytes::from_owned(vec![255u8; 64 * 64 * 4]);
+        avatar.set_custom_image(Some(
+            gtk::gdk::MemoryTexture::new(64, 64, gtk::gdk::MemoryFormat::R8g8b8a8, &pixels, 64 * 4)
+                .upcast_ref(),
+        ));
+        for (orientation, other) in [
+            (gtk::Orientation::Horizontal, -1),
+            (gtk::Orientation::Horizontal, 30),
+            (gtk::Orientation::Vertical, 30),
+        ] {
+            let (min, nat, ..) = avatar.measure(orientation, other);
+            assert_eq!((min, nat), (24, 24));
+        }
     }
 
     #[test]

@@ -34,9 +34,10 @@ debug-memory.log
 # runs; the default build dir must never land in git.
 .flatpak-builder/
 
-# What scripts/package-native.sh and scripts/smoke-test.sh make.
+# What the scripts in scripts/ make.
 /Wirespan-*.rpm
 /Wirespan-*.deb
 /Wirespan-*.pkg.tar.zst
 /Wirespan-*.tar.gz
+/Wirespan-*-windows.zip
 /smoke-test/

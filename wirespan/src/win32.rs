@@ -9,7 +9,10 @@ use gtk::gdk;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    SetStdHandle,
+};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -22,9 +25,20 @@ use windows::core::{HSTRING, Result, w};
 pub fn start() -> bool {
     // SAFETY: plain calls.
     unsafe {
-        // Started from a terminal, `--debug` and errors show there. There is
-        // none otherwise, and then this fails.
-        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        // Started from a terminal, `--debug` and errors show there, or go
+        // where the terminal was told to send them, which attaching to it
+        // forgets. Without a terminal this fails.
+        let sent_to =
+            [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| (which, GetStdHandle(which)));
+        if AttachConsole(ATTACH_PARENT_PROCESS).is_ok() {
+            for (which, handle) in sent_to {
+                if let Ok(handle) = handle
+                    && !handle.is_invalid()
+                {
+                    let _ = SetStdHandle(which, handle);
+                }
+            }
+        }
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(crate::preferences::APP_ID));
     }
     if let Ok(cache) = crate::paths::cache_dir() {

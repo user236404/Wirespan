@@ -631,6 +631,15 @@ impl Engine {
     pub fn resize(&self, view: &WebView, size: (i32, i32), scale: f64) -> Result<()> {
         tracing::debug!(?size, scale, "the page's size");
         self.size.set(size);
+        // The capture first: it lets go of the pictures it has, and the page
+        // may draw itself only once at its new size.
+        if self.capture.borrow().is_none() {
+            let capture = Capture::start(view, &self.stage, size)?;
+            self.capture.replace(Some(capture));
+        }
+        if let Some(capture) = self.capture.borrow().as_ref() {
+            capture.resize(&self.stage, size)?;
+        }
         // SAFETY: plain calls.
         unsafe {
             self.controller
@@ -641,15 +650,7 @@ impl Engine {
                 top: 0,
                 right: size.0,
                 bottom: size.1,
-            })?;
-        }
-        if self.capture.borrow().is_none() {
-            let capture = Capture::start(view, &self.stage, size)?;
-            self.capture.replace(Some(capture));
-        }
-        match self.capture.borrow().as_ref() {
-            Some(capture) => capture.resize(&self.stage, size),
-            None => Ok(()),
+            })
         }
     }
 
