@@ -3519,7 +3519,7 @@ dependencies = [
 
 [[package]]
 name = "wirespan"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ammonia",
  "dom_smoothie",
@@ -3542,7 +3542,7 @@ dependencies = [
 
 [[package]]
 name = "wirespan-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ashpd",
  "crossbeam-channel",

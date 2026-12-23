@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1 (23 December 2026)
+
+- **A new icon.** A swallow whose wings and tail are the two waves of the RSS
+  symbol, in black, white and gray over a yellow dot. The sizes for trays and
+  task bars are drawn on their own, so they stay sharp.
+- **No number on the app icon** in docks and task bars. They draw it too small to
+  read. To have it back, turn on "Show the number of unread articles" next to "App
+  Icon" in the General settings. The counts in the sidebar stay as they are.
+- **No small app icon in the window's top left corner** on KDE.
+
 ## 1.0.0 (22 December 2026)
 
 The first version. Wirespan was originally based on

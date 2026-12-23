@@ -46,6 +46,15 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.1" date="2026-12-23">
+      <description>
+        <ul>
+          <li>A new icon</li>
+          <li>The unread count on the app icon is off, with a setting to turn it on</li>
+          <li>No small app icon in the window's top left corner on KDE</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-22">
       <description>
         <p>The first release.</p>
