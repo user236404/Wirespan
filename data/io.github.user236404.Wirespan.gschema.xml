@@ -238,6 +238,17 @@
       </description>
     </key>
 
+    <key name="icon-unread-badge" type="b">
+      <default>false</default>
+      <summary>Unread count on the app icon</summary>
+      <description>
+        When true, docks and task bars that can (KDE's task manager, Dash
+        to Dock, Ubuntu's dock) show the number of unread articles on
+        Wirespan's icon. Off by default: they draw it so small that a
+        count of more than two digits is hard to read.
+      </description>
+    </key>
+
     <key name="timeline-show-read" type="b">
       <default>true</default>
       <summary>Show read articles in feed and folder timelines</summary>

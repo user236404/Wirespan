@@ -39,6 +39,7 @@ pub mod keys {
     pub const SIDEBAR_HIDE_READ_FEEDS: &str = "sidebar-hide-read-feeds";
     pub const DINOSAURS_MONTH_THRESHOLD: &str = "dinosaurs-month-threshold";
     pub const UNREAD_COUNT_DISPLAY: &str = "unread-count-display";
+    pub const ICON_UNREAD_BADGE: &str = "icon-unread-badge";
     pub const WELCOME_SHOWN: &str = "welcome-shown";
 }
 

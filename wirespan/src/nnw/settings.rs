@@ -226,6 +226,15 @@ fn general(settings: &gio::Settings, parent: &WirespanWindow) -> gtk::Widget {
             &[("count", "Show"), ("dot", "Show dot"), ("hidden", "Hide")],
         ),
     );
+    pane.row(
+        "App Icon:",
+        &check(
+            settings,
+            keys::ICON_UNREAD_BADGE,
+            "Show the number of unread articles",
+        ),
+    );
+    pane.help("In docks and taskbars that can.");
 
     pane.group();
     pane.row("Refresh Feeds:", &refresh_popup(settings));
