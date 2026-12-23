@@ -58,6 +58,18 @@ async fn simultaneous_read_and_star_both_stick() {
             .unwrap();
         assert_eq!(flags.get(&id), Some(&(true, true)), "{id} lost a flag");
     }
+
+    // An article opened from a notification is marked read just before the
+    // timeline asks for its rows' flags. The answer has to have the change.
+    for i in 0..32 {
+        let id = format!("opened{i}");
+        let (read, flags) = tokio::join!(
+            account.set_articles_read(vec![id.clone()], true),
+            account.fetch_statuses_after_changes(vec![id.clone()])
+        );
+        read.unwrap();
+        assert_eq!(flags.unwrap().get(&id), Some(&(true, false)), "{id}");
+    }
 }
 
 /// Only what the user changed goes to the server. Marking a starred article

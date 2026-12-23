@@ -367,7 +367,7 @@ impl TimelineView {
     pub fn refresh_statuses_then(&self, account: Arc<Account>, done: impl FnOnce() + 'static) {
         let store = self.store();
         let mut ids: Vec<String> = Vec::with_capacity(store.n_items() as usize);
-        let mut nodes: Vec<ArticleNode> = Vec::with_capacity(ids.capacity());
+        let mut nodes: Vec<(ArticleNode, (bool, bool))> = Vec::with_capacity(ids.capacity());
         for i in 0..store.n_items() {
             let Some(obj) = store.item(i) else { continue };
             let Some(node) = obj.downcast_ref::<ArticleNode>() else {
@@ -377,22 +377,22 @@ impl TimelineView {
                 continue;
             };
             ids.push(article.article_id.clone());
-            nodes.push(node.clone());
+            nodes.push((node.clone(), node.status()));
         }
         if ids.is_empty() {
             done();
             return;
         }
         glib::spawn_future_local(async move {
-            match account.fetch_statuses_by_ids(ids).await {
+            match account.fetch_statuses_after_changes(ids).await {
                 Ok(map) => {
-                    for node in nodes {
+                    for (node, before) in nodes {
                         if let Some(article) = node.article() {
-                            let (read, starred) = map
+                            let stored = map
                                 .get(&article.article_id)
                                 .copied()
                                 .unwrap_or((false, false));
-                            node.set_status(read, starred);
+                            node.set_status(before, stored);
                         }
                     }
                 }

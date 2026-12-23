@@ -354,6 +354,18 @@ impl Account {
             .await
     }
 
+    /// [`Account::fetch_statuses_by_ids`], once the read and star changes
+    /// already on their way are stored. For the timeline's rows: reads have
+    /// connections of their own, so a plain fetch can overtake the change
+    /// made just before it and bring the old flag back.
+    pub async fn fetch_statuses_after_changes(
+        &self,
+        ids: Vec<String>,
+    ) -> Result<HashMap<String, (bool, bool)>> {
+        let _guard = self.status_flag_lock.lock().await;
+        self.fetch_statuses_by_ids(ids).await
+    }
+
     async fn set_status_flag(
         &self,
         ids: Vec<String>,
