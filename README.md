@@ -42,8 +42,8 @@ glow of NewsFax. Switch from the corner of the window.
 ## At home on your desktop
 
 Light or dark follows your system, and the sidebar picks up a little color from
-your wallpaper, like frosted glass. Use your desktop’s own window buttons, as
-here on GNOME, or round ones on the left.
+your wallpaper, like frosted glass. The window buttons are your desktop’s own, as
+here on GNOME, or round ones on the left if you prefer.
 
 <img src="docs/images/desktop-dark.png" width="100%" alt="Wirespan on a GNOME desktop in dark mode, with the desktop's own window buttons">
 

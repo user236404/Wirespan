@@ -12,8 +12,14 @@ is in [`docs/viaduct/changelog.md`](docs/viaduct/changelog.md). New since:
   Viaduct's own files aren't touched.
 - **Dark articles in dark mode.** They used to stay white with WebKitGTK 2.52 and
   GTK 4.20 or newer, as on Ubuntu 26.04.
+- **A smooth start.** The window opens with your feeds, counts, headlines and
+  icons already in place, and the last article fades in. It used to open empty
+  and fill up in jumps.
+- **Your desktop's own window buttons** by default. The round ones on the left are
+  still there, in the Appearance settings.
 - **No surprise password prompt.** On a desktop without a keyring yet, the app
   used to ask for a password for a new one before its window opened.
+- **Feed links written as `feed:https://…`** fill in the right address.
 - **A Flatpak that works.** It opens from its icon in the app menu, has sound for
   videos, a tray icon, and settings that last, and every change is built, installed and started on GitHub.
 - **Packages too**: an RPM for Fedora 44 or newer, and a DEB for Ubuntu 26.04,
