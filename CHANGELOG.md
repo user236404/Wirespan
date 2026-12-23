@@ -7,7 +7,9 @@
   Articles are drawn by WebView2, which is part of Windows 11. There is no download
   yet; the README says how to build it.
 - **Fixed:** the date in the Default article theme had letters of two sizes, and an
-  article opened from a notification could keep its unread dot.
+  article opened from a notification could keep its unread dot. A click on the
+  magnifying glass in the search field starts the search; what you typed after it
+  went to the article list, where letters are shortcuts.
 
 ## 1.0.2 (23 December 2026)
 

@@ -457,6 +457,7 @@ pub fn install(window: &WirespanWindow) {
         if let Some(glass) = entry.first_child().and_downcast::<gtk::Image>() {
             glass.set_icon_name(Some(icons::SEARCH));
         }
+        search_on_click(&entry);
         article_row.append(&entry);
         connect_search_title(&entry, &title, &subtitle, window);
         // Escape clears the field, as in NSSearchField, which ends the
@@ -691,6 +692,19 @@ fn filter_button(window: &WirespanWindow) -> gtk::Button {
     button
 }
 
+/// A click on the magnifying glass or the field's rim starts typing too, as
+/// in NSSearchField. GTK only takes one on the text, and what was typed
+/// after the others went to the article list, where letters are shortcuts.
+fn search_on_click(entry: &gtk::SearchEntry) {
+    let click = gtk::GestureClick::new();
+    click.connect_pressed(|click, _, _, _| {
+        if let Some(entry) = click.widget() {
+            entry.grab_focus();
+        }
+    });
+    entry.add_controller(click);
+}
+
 /// While a search runs the title reads "Search: <text>" with no count
 /// (`updateWindowTitle`'s search case).
 fn connect_search_title(
@@ -848,6 +862,24 @@ mod tests {
             assert_eq!(button.has_tooltip(), !open);
         }
         assert_eq!(button.tooltip_text().as_deref(), Some("Tag"));
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn a_click_on_the_magnifying_glass_starts_the_search() {
+        let entry = gtk::SearchEntry::new();
+        search_on_click(&entry);
+        let window = gtk::Window::builder().child(&entry).build();
+        window.present();
+        gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
+        let click = entry
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .find_map(|controller| controller.ok()?.downcast::<gtk::GestureClick>().ok())
+            .expect("the field takes clicks");
+        click.emit_by_name::<()>("pressed", &[&1i32, &5.0f64, &5.0f64]);
+        let focus = gtk::prelude::GtkWindowExt::focus(&window).expect("a place to type");
+        assert!(focus.is_ancestor(&entry));
         window.destroy();
     }
 
