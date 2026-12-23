@@ -1,6 +1,6 @@
 [package]
 name = "wirespan"
-description = "A quiet, native news reader for Linux, with the look and feel of NetNewsWire."
+description = "A quiet, native news reader for Linux and Windows, with the look and feel of NetNewsWire."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

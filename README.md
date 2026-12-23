@@ -5,7 +5,7 @@
 <h1 align="center">Wirespan</h1>
 
 <p align="center">
-  A quiet, native news reader for Linux.<br>
+  A quiet, native news reader for Linux and Windows.<br>
   The NetNewsWire look and feel, built with Rust and GTK 4.
 </p>
 
@@ -152,6 +152,30 @@ cargo run --release
 ```
 
 For distribution packages there is a Meson build (`meson setup builddir`).
+
+</details>
+
+<details>
+<summary><b>Build it on Windows</b></summary>
+
+<br>
+
+Windows 11 on ARM is what this was tested on. You need [MSYS2](https://www.msys2.org)
+and, from [rustup.rs](https://rustup.rs), Rust with the default host
+`aarch64-pc-windows-gnullvm` (`x86_64-pc-windows-gnullvm` for Intel and AMD). Then,
+in MSYS2's CLANGARM64 shell (CLANG64 for Intel and AMD):
+
+```sh
+pacman -S $MINGW_PACKAGE_PREFIX-{gtk4,librsvg,webview2-loader,clang,llvm-tools}
+export PATH="$PATH:$(cygpath "$USERPROFILE")/.cargo/bin"
+cargo run --release              # start it
+scripts/package-windows.sh       # or make a zip that runs on its own
+```
+
+The zip holds a folder that you can put anywhere. Articles are shown with
+WebView2, which is part of Windows 11. Your feeds are in `%LOCALAPPDATA%\wirespan`.
+Windows can't snap Wirespan's window to half of the screen, as GTK doesn't
+support that, and a screen reader can't read the article yet.
 
 </details>
 

@@ -1,7 +1,7 @@
 # Wirespan: Application Specification
 
 **Version:** 1.0.2. Version and phase numbers in the text are those of Viaduct, which Wirespan was originally based on.  
-**Target:** GTK4 ≥ 4.16, WebKitGTK 6.0, Wayland (Hyprland or GNOME). *(libadwaita dropped in v3.0.0; §12 is the post-libadwaita design contract.)*  
+**Target:** GTK4 ≥ 4.16, WebKitGTK 6.0, Wayland (Hyprland or GNOME); Windows 11 with WebView2 in place of WebKitGTK. *(libadwaita dropped in v3.0.0; §12 is the post-libadwaita design contract.)*  
 **Language:** Rust (2024 Edition)  
 **Build System:** Cargo workspace (`wirespan-core` + `wirespan`) / Meson wrapper for Flatpak packaging  
 **License:** MIT
@@ -68,6 +68,8 @@ Unconstrained web engines are memory black holes. wirespan ships **exactly one**
 8. **Hover URL overlay:** `mouse-target-changed` updates a `gtk::Label` overlay (osd + caption) in the bottom-left so the user can preview link destinations.
 9. **Videos play in the article** (`article_video.rs`). Until one is clicked it is only a picture with a play button, and nothing above is relaxed. A click turns on what the player needs (JavaScript, media without a gesture; for YouTube and Vimeo also local storage in the ephemeral session), and leaving the article turns it off again. The CSP allows no script in either state: only the app's own player runs, in its own script world. Videos and embeds are the only content WebKit fetches directly.
 9. **Memory:** see §11 for the full budget + measured numbers + the architectural floor analysis. The locked-down WebProcess + the GTK4 / WebKitGTK shared libraries pin an anon floor inside the main process that no Rust-side allocator tuning can reach (`#[global_allocator] = mimalloc` only redirects Rust allocations; the C side keeps its own glibc heap). **Dropping libadwaita in v3.0.0 lowered that floor**: a 130-feed refresh cycle now measures `anon_mb ≈ 112` and `peak_mb ≈ 302` (was ~150 MB anon / ~333–364 MB peak with libadwaita), so the de-adwaita move was memory-positive, not just neutral. The single-WebView constraint is the biggest knob we *do* control here; every additional `WebKitWebView` would add ~100–150 MB.
+
+**On Windows** there is no WebKitGTK. The `webview2/` crate has the part of its API that Wirespan uses, on WebView2, so the points above hold there too: one web view, the same settings, the same CSP and the same `wirespan-img://` handler. AGENTS.md §3 ("Windows") has the details.
 
 ### 2.3 Widget Tree
 

@@ -273,7 +273,7 @@ pub fn retention_days(settings: &gio::Settings) -> i64 {
 /// v2.5.0: whether the user has opted into running wirespan in the
 /// background after the main window is closed. Drives the
 /// hide-instead-of-quit branch in `connect_close_request` and the
-/// system-tray indicator (see `tray.rs`).
+/// system-tray indicator (see `tray/`).
 pub fn run_in_background(settings: &gio::Settings) -> bool {
     settings.boolean(keys::RUN_IN_BACKGROUND)
 }

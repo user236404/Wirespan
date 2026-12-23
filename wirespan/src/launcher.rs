@@ -18,7 +18,7 @@
 //! Off by default (the `icon-unread-badge` setting): a dock draws the
 //! number so small that a count of more than two digits can't be read.
 //! The sidebar's Unread Counts setting doesn't affect it. The tray icon's
-//! tooltip carries the count either way (`tray.rs`).
+//! tooltip carries the count either way (`tray/`).
 
 use std::cell::Cell;
 

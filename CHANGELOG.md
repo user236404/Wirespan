@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Wirespan runs on Windows.** Everything is there: the look, videos in the
+  article, the tray icon, notifications and the dark mode that follows the system.
+  Articles are drawn by WebView2, which is part of Windows 11. There is no download
+  yet; the README says how to build it.
+
 ## 1.0.2 (23 December 2026)
 
 - **One look everywhere.** Dialogs, buttons, fields and scroll bars are now drawn
