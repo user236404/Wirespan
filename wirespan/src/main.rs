@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Brandon LaRocque
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
+// A program with windows, which Windows gives no console of its own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 // v2.6.12: replace glibc malloc with mimalloc for the binary. The
 // v2.6.11 SQLite WAL containment bounded the file→RSS contribution,
 // but RSS still drifted up cycle-over-cycle due to glibc's per-thread
@@ -19,7 +22,7 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use tracing_subscriber::{EnvFilter, fmt};
 use wirespan::database::accounts::Account;
-use wirespan::{fonts, icons, paths, preferences, ui, viaduct_import};
+use wirespan::{fonts, icons, paths, ui};
 
 /// How long after the window opens `Account::maintain_storage` runs.
 const STORAGE_MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -36,7 +39,12 @@ fn main() -> glib::ExitCode {
     // spawned so this is fine. Skip if the user has already exported the
     // variable so a power user can tune higher / disable purging.
     tune_mimalloc();
+    #[cfg(not(windows))]
     video_in_system_memory();
+    #[cfg(windows)]
+    if !wirespan::win32::start() {
+        return glib::ExitCode::FAILURE;
+    }
     init_tracing();
 
     // Point GSettings at our compiled schema dir before any gio call. Dev
@@ -70,19 +78,8 @@ fn main() -> glib::ExitCode {
         .expect("Unable to create Tokio runtime");
     wirespan::init_runtime(rt);
 
-    // The first start after Viaduct brings its feeds along. This has to come
-    // before Wirespan's own folders exist.
-    match viaduct_import::import_files() {
-        Ok(true) => {
-            preferences::import_from_viaduct();
-            match wirespan::block_on_runtime(viaduct_import::import_logins()) {
-                Ok(logins) => info!(logins, "copied Viaduct's sync logins"),
-                Err(err) => warn!(?err, "couldn't copy Viaduct's sync logins"),
-            }
-        }
-        Ok(false) => {}
-        Err(err) => warn!(?err, "couldn't copy Viaduct's feeds"),
-    }
+    #[cfg(not(windows))]
+    import_from_viaduct();
 
     if let Err(err) = paths::ensure_dirs() {
         error!(?err, "failed to create XDG directories; aborting");
@@ -225,6 +222,24 @@ fn main() -> glib::ExitCode {
     exit
 }
 
+/// The first start after Viaduct brings its feeds along. This has to come
+/// before Wirespan's own folders exist.
+#[cfg(not(windows))]
+fn import_from_viaduct() {
+    use wirespan::{preferences, viaduct_import};
+    match viaduct_import::import_files() {
+        Ok(true) => {
+            preferences::import_from_viaduct();
+            match wirespan::block_on_runtime(viaduct_import::import_logins()) {
+                Ok(logins) => info!(logins, "copied Viaduct's sync logins"),
+                Err(err) => warn!(?err, "couldn't copy Viaduct's sync logins"),
+            }
+        }
+        Ok(false) => {}
+        Err(err) => warn!(?err, "couldn't copy Viaduct's feeds"),
+    }
+}
+
 fn log_session_memory_summary() {
     let (rss_mb, peak_mb) = wirespan::read_memory_mb();
     let budget_mb = 600u64;
@@ -264,6 +279,7 @@ fn tune_mimalloc() {
 /// video played. The cost, where the GPU path works, is one copy of each
 /// frame through the CPU while a video plays. A variable the user set
 /// stays as they set it. The web processes inherit these when they start.
+#[cfg(not(windows))]
 fn video_in_system_memory() {
     for name in [
         "WEBKIT_GST_DMABUF_SINK_DISABLED",
@@ -360,6 +376,8 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
         return;
     }
 
+    #[cfg(windows)]
+    icons::add_to_search_path();
     // Light or dark comes first: everything below reads `theme::is_dark()`.
     wirespan::theme::init(wirespan::preferences::settings());
     // The look, over any system gtk.css, and in step with light and dark.

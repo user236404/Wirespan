@@ -22,5 +22,16 @@ url.workspace = true
 jiff.workspace = true
 md-5.workspace = true
 lru.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
 oo7.workspace = true
 ashpd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+reqwest = { workspace = true, features = ["system-proxy"] }
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security_Credentials",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Threading",
+] }

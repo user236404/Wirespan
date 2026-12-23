@@ -2,7 +2,9 @@
 // Copyright (c) 2026 user236404
 // Licensed under the MIT License. See LICENSE in the project root for details.
 
-//! In a file of its own because it changes the process's environment.
+//! In a file of its own because it changes the process's environment. Windows
+//! keeps its certificates in a store of its own, which no variable points to.
+#![cfg(not(windows))]
 
 #[test]
 fn clients_build_when_there_is_no_certificate_to_trust() {

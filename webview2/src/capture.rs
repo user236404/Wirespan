@@ -1,0 +1,334 @@
+// Copyright (c) 2026 user236404
+// Licensed under the MIT License. See LICENSE in the project root for details.
+
+//! The off-screen page's picture, as GTK textures.
+//!
+//! WebView2 draws into a visual that is in no window. Windows' screen
+//! capture watches that visual and hands over a picture each time it
+//! changes, so a page at rest costs nothing.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
+use windows::UI::Composition::{Compositor, ContainerVisual};
+use windows::Win32::Foundation::{E_FAIL, HMODULE};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
+use windows::Win32::System::WinRT::{
+    CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
+};
+use windows::core::{Error, Interface, Ref, Result};
+use windows_numerics::Vector2;
+
+use crate::view::WebView;
+
+/// The graphics card's side of things, one for all web views.
+#[derive(Clone)]
+struct Device {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    winrt: IDirect3DDevice,
+}
+
+thread_local! {
+    static COMPOSITOR: RefCell<Option<Compositor>> = const { RefCell::new(None) };
+    static DEVICE: RefCell<Option<Device>> = const { RefCell::new(None) };
+    /// Where the frames of each running capture go. Windows may release its
+    /// handler for them on a thread of its own, so that one has only the
+    /// number of its entry here.
+    static RUNNING: RefCell<HashMap<u32, (glib::WeakRef<WebView>, Waiting)>> = RefCell::default();
+    static NEXT: Cell<u32> = const { Cell::new(0) };
+}
+
+fn compositor() -> Result<Compositor> {
+    if let Some(compositor) = COMPOSITOR.with_borrow(Clone::clone) {
+        return Ok(compositor);
+    }
+    // The compositor and the capture's events need a dispatcher queue, which
+    // GTK's main loop serves. It stays for good. If this fails there is one.
+    // SAFETY: the options are what the function wants.
+    unsafe {
+        let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_NONE,
+        });
+        if let Ok(queue) = queue {
+            std::mem::forget(queue);
+        }
+    }
+    let compositor = Compositor::new()?;
+    COMPOSITOR.set(Some(compositor.clone()));
+    Ok(compositor)
+}
+
+fn device() -> Result<Device> {
+    if let Some(device) = DEVICE.with_borrow(Clone::clone) {
+        return Ok(device);
+    }
+    let mut failure = Error::from(E_FAIL);
+    // The second one is Windows' software renderer.
+    for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+        let (mut device, mut context) = (None, None);
+        // SAFETY: both pointers are to places that wait for the result.
+        let made = unsafe {
+            D3D11CreateDevice(
+                None,
+                kind,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        };
+        match (made, device, context) {
+            (Ok(()), Some(device), Some(context)) => {
+                let dxgi: IDXGIDevice = device.cast()?;
+                // SAFETY: a plain call.
+                let winrt = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }?.cast()?;
+                let device = Device {
+                    device,
+                    context,
+                    winrt,
+                };
+                DEVICE.set(Some(device.clone()));
+                return Ok(device);
+            }
+            (Err(error), ..) => failure = error,
+            _ => {}
+        }
+    }
+    Err(failure)
+}
+
+/// The place WebView2 draws a page into.
+pub(crate) struct Stage {
+    /// What is captured. A visual that something else draws into can't be.
+    root: ContainerVisual,
+    page: ContainerVisual,
+}
+
+impl Stage {
+    pub fn new(size: (i32, i32)) -> Result<Self> {
+        let compositor = compositor()?;
+        let stage = Self {
+            root: compositor.CreateContainerVisual()?,
+            page: compositor.CreateContainerVisual()?,
+        };
+        stage.root.Children()?.InsertAtTop(&stage.page)?;
+        stage.resize(size)?;
+        Ok(stage)
+    }
+
+    pub fn page(&self) -> &ContainerVisual {
+        &self.page
+    }
+
+    fn resize(&self, (width, height): (i32, i32)) -> Result<()> {
+        let size = Vector2 {
+            X: width as f32,
+            Y: height as f32,
+        };
+        self.root.SetSize(size)?;
+        self.page.SetSize(size)
+    }
+}
+
+type Waiting = Rc<RefCell<Option<Direct3D11CaptureFrame>>>;
+
+/// A running capture of a [`Stage`].
+pub(crate) struct Capture {
+    number: u32,
+    device: Device,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    /// The newest picture, not fetched yet.
+    waiting: Waiting,
+    /// Where the processor can read a picture, and its size.
+    staging: RefCell<Option<(ID3D11Texture2D, u32, u32)>>,
+    size: Cell<(i32, i32)>,
+}
+
+/// Keep the newest of the frames in `pool` and have the view draw it.
+fn frames_arrived(number: u32, pool: &Direct3D11CaptureFramePool) -> Result<()> {
+    let Some((view, waiting)) = RUNNING.with_borrow(|running| running.get(&number).cloned()) else {
+        return Ok(());
+    };
+    while let Ok(frame) = pool.TryGetNextFrame() {
+        if let Some(older) = waiting.replace(Some(frame)) {
+            older.Close()?;
+        }
+    }
+    if let Some(view) = view.upgrade() {
+        view.queue_draw();
+    }
+    Ok(())
+}
+
+fn size_of_pool((width, height): (i32, i32)) -> SizeInt32 {
+    SizeInt32 {
+        Width: width,
+        Height: height,
+    }
+}
+
+impl Capture {
+    /// Capture `stage` and have `view` drawn whenever it changes.
+    pub fn start(view: &WebView, stage: &Stage, size: (i32, i32)) -> Result<Self> {
+        let device = device()?;
+        let item = GraphicsCaptureItem::CreateFromVisual(&stage.root)?;
+        let pool = Direct3D11CaptureFramePool::Create(
+            &device.winrt,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            size_of_pool(size),
+        )?;
+        let session = pool.CreateCaptureSession(&item)?;
+        // Neither is ours to have on every Windows, and neither matters for
+        // a visual.
+        let _ = session.SetIsCursorCaptureEnabled(false);
+        let _ = session.SetIsBorderRequired(false);
+
+        let number = NEXT.get();
+        NEXT.set(number.wrapping_add(1));
+        // Called on this thread, which made the pool.
+        pool.FrameArrived(&TypedEventHandler::new(
+            move |pool: Ref<Direct3D11CaptureFramePool>, _| frames_arrived(number, pool.ok()?),
+        ))?;
+        let waiting = Waiting::default();
+        RUNNING.with_borrow_mut(|running| {
+            running.insert(number, (view.downgrade(), waiting.clone()));
+        });
+        let capture = Self {
+            number,
+            device,
+            pool,
+            session,
+            waiting,
+            staging: RefCell::default(),
+            size: Cell::new(size),
+        };
+        capture.session.StartCapture()?;
+        Ok(capture)
+    }
+
+    pub fn resize(&self, stage: &Stage, size: (i32, i32)) -> Result<()> {
+        if self.size.replace(size) == size {
+            return Ok(());
+        }
+        stage.resize(size)?;
+        self.pool.Recreate(
+            &self.device.winrt,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            size_of_pool(size),
+        )
+    }
+
+    /// The newest picture, if there is one that wasn't fetched yet.
+    pub fn fetch(&self) -> Result<Option<gdk::Texture>> {
+        let Some(frame) = self.waiting.take() else {
+            return Ok(None);
+        };
+        let texture = self.read(&frame);
+        frame.Close()?;
+        texture.map(Some)
+    }
+
+    fn read(&self, frame: &Direct3D11CaptureFrame) -> Result<gdk::Texture> {
+        // While the size changes, the page fills only a part of the picture.
+        let content = frame.ContentSize()?;
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        let Device {
+            device, context, ..
+        } = &self.device;
+        // SAFETY: the surface is a texture, and the memory Windows maps is
+        // read before it is let go of.
+        unsafe {
+            let picture: ID3D11Texture2D = access.GetInterface()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            picture.GetDesc(&mut desc);
+            let (width, height) = (desc.Width, desc.Height);
+
+            let mut staging = self.staging.borrow_mut();
+            if staging
+                .as_ref()
+                .is_none_or(|(_, w, h)| (*w, *h) != (width, height))
+            {
+                let readable = D3D11_TEXTURE2D_DESC {
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                    ..desc
+                };
+                let mut made = None;
+                device.CreateTexture2D(&readable, None, Some(&mut made))?;
+                *staging = made.map(|made| (made, width, height));
+            }
+            let Some((copy, ..)) = staging.as_ref() else {
+                return Err(E_FAIL.into());
+            };
+            context.CopyResource(copy, &picture);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let width = (content.Width.max(1) as u32).min(width);
+            let height = (content.Height.max(1) as u32).min(height);
+            let stride = map.RowPitch as usize;
+            let len = stride * (height as usize - 1) + width as usize * 4;
+            let pixels = std::slice::from_raw_parts(map.pData.cast::<u8>(), len);
+            let bytes = glib::Bytes::from(pixels);
+            context.Unmap(copy, 0);
+            Ok(gdk::MemoryTexture::new(
+                width as i32,
+                height as i32,
+                gdk::MemoryFormat::B8g8r8a8Premultiplied,
+                &bytes,
+                stride,
+            )
+            .upcast())
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        RUNNING.with_borrow_mut(|running| running.remove(&self.number));
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+        if let Some(frame) = self.waiting.take() {
+            let _ = frame.Close();
+        }
+    }
+}
+
+/// The graphics card went away (a new driver, a computer that slept): the
+/// next capture starts with it anew.
+pub(crate) fn forget_device() {
+    DEVICE.set(None);
+}

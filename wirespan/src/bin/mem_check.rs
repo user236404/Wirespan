@@ -394,26 +394,9 @@ fn redirect_xdg(tmp: &Path) {
 }
 
 fn read_vm_hwm_mb() -> Option<u64> {
-    read_proc_status_kb("VmHWM").map(|kb| kb / 1024)
+    Some(wirespan::read_memory_mb().1).filter(|mb| *mb > 0)
 }
 
 fn read_vm_rss_mb() -> Option<u64> {
-    read_proc_status_kb("VmRSS").map(|kb| kb / 1024)
-}
-
-fn read_proc_status_kb(field: &str) -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix(field)
-            && let Some(rest) = rest.strip_prefix(':')
-        {
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            if let Some(kb_str) = parts.first()
-                && let Ok(kb) = kb_str.parse::<u64>()
-            {
-                return Some(kb);
-            }
-        }
-    }
-    None
+    Some(wirespan::read_memory_mb().0).filter(|mb| *mb > 0)
 }

@@ -355,6 +355,49 @@ pub fn inset_timeline(list: &gtk::ListView, selection: &gtk::SingleSelection) {
     });
 }
 
+/// Show `list` from its very top, spacer and all. `scroll_to` alone lines
+/// up the first row with the top edge, which is under the strip.
+pub fn show_top(list: &gtk::ListView) {
+    list.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+    if let Some(clock) = list.frame_clock() {
+        return top_after_layout(list, &clock);
+    }
+    // The window opens once its lists are filled.
+    let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let own = handler.clone();
+    handler.set(Some(list.connect_realize(move |list| {
+        if let Some(id) = own.take() {
+            list.disconnect(id);
+        }
+        if let Some(clock) = list.frame_clock() {
+            top_after_layout(list, &clock);
+        }
+    })));
+}
+
+fn top_after_layout(list: &gtk::ListView, clock: &gdk::FrameClock) {
+    let weak = list.downgrade();
+    let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let own = handler.clone();
+    // The list turns the row into a scroll position as it is laid out.
+    handler.set(Some(clock.connect_layout(move |clock| {
+        let Some(id) = own.take() else {
+            return;
+        };
+        // A row that was selected meanwhile has its own place.
+        if let Some(list) = weak.upgrade()
+            && let Some(scroller) = list.parent().and_downcast::<gtk::ScrolledWindow>()
+            && scroller.vadjustment().value() <= f64::from(INSET)
+        {
+            scroller.vadjustment().set_value(0.0);
+        }
+        // Disconnect after this emission returns.
+        let clock = clock.clone();
+        glib::idle_add_local_once(move || clock.disconnect(id));
+    })));
+    clock.request_phase(gdk::FrameClockPhase::LAYOUT);
+}
+
 /// Scrolls the selected row out from under the strip once the list has
 /// laid out (and scrolled) for the new selection.
 #[derive(Default)]
@@ -471,5 +514,58 @@ mod tests {
         assert_eq!(sections.section(0), (0, 3));
         assert_eq!(sections.section(2), (0, 3));
         assert_eq!(sections.section(3), (3, u32::MAX));
+    }
+
+    #[gtk::test]
+    fn a_new_list_shows_from_its_top() {
+        let store = gio::ListStore::new::<gtk::StringObject>();
+        let selection = gtk::SingleSelection::builder()
+            .model(&timeline_model(&store))
+            .autoselect(false)
+            .can_unselect(true)
+            .build();
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            row.set_height_request(80);
+            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+            item.set_child(Some(&row));
+        });
+        let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
+        inset_timeline(&list, &selection);
+        let scroller = gtk::ScrolledWindow::builder().child(&list).build();
+        let window = gtk::Window::builder()
+            .default_width(300)
+            .default_height(400)
+            .child(&scroller)
+            .build();
+
+        let settle = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+            while std::time::Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+            }
+        };
+        let fill = |rows: u32| {
+            let rows: Vec<_> = (0..rows)
+                .map(|n| gtk::StringObject::new(&n.to_string()))
+                .collect();
+            store.splice(0, store.n_items(), &rows);
+            show_top(&list);
+            settle();
+            scroller.vadjustment().value()
+        };
+        fill(40);
+        window.present();
+        settle();
+        assert_eq!(
+            scroller.vadjustment().value(),
+            0.0,
+            "the list the window opens with"
+        );
+        scroller.vadjustment().set_value(900.0);
+        settle();
+        assert_eq!(fill(30), 0.0, "the next one, after reading far down");
+        window.destroy();
     }
 }

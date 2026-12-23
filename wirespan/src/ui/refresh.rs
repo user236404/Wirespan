@@ -19,6 +19,7 @@ use std::sync::Arc;
 use crate::database::accounts::Account;
 use crate::database::opml::OpmlFile;
 use crate::models::Feed;
+use crate::notifications::{self, Notification};
 use crate::ui::window::WirespanWindow;
 
 impl WirespanWindow {
@@ -173,14 +174,10 @@ impl WirespanWindow {
     /// network is skipped, and one runs a few seconds after it comes
     /// back (DNS and the like settle first).
     ///
-    /// Sleep: logind's `PrepareForSleep` on the system bus (NetNewsWire's
-    /// `NSWorkspace.willSleepNotification` / `didWakeNotification`). On
-    /// wake, a refresh runs if the periodic interval went by while the
-    /// machine slept: GLib's timers run on the monotonic clock, which
-    /// stops during sleep, so the periodic timer alone would wait out
-    /// the rest of its interval. With no system bus (a container, a
-    /// sandbox without the logind permission) sleep simply isn't
-    /// followed.
+    /// Sleep (`crate::sleep`): on wake, a refresh runs if the periodic
+    /// interval went by while the machine slept. GLib's timers run on the
+    /// monotonic clock, which stops during sleep, so the periodic timer
+    /// alone would wait out the rest of its interval.
     fn wire_refresh_conditions(&self) {
         let monitor = gio::NetworkMonitor::default();
         self.imp()
@@ -196,34 +193,15 @@ impl WirespanWindow {
 
         let weak = self.downgrade();
         glib::spawn_future_local(async move {
-            let bus = match gio::bus_get_future(gio::BusType::System).await {
-                Ok(bus) => bus,
-                Err(e) => {
-                    tracing::debug!(?e, "no system bus; sleep and wake aren't followed");
-                    return;
+            let heard = weak.clone();
+            let subscription = crate::sleep::follow(move |going_to_sleep| {
+                if let Some(window) = heard.upgrade() {
+                    window.prepare_for_sleep(going_to_sleep);
                 }
-            };
-            let Some(window) = weak.upgrade() else {
-                return;
-            };
-            let weak = window.downgrade();
-            let subscription = bus.subscribe_to_signal(
-                Some("org.freedesktop.login1"),
-                Some("org.freedesktop.login1.Manager"),
-                Some("PrepareForSleep"),
-                Some("/org/freedesktop/login1"),
-                None,
-                gio::DBusSignalFlags::NONE,
-                move |signal| {
-                    let Some((going_to_sleep,)) = signal.parameters.get::<(bool,)>() else {
-                        return;
-                    };
-                    if let Some(window) = weak.upgrade() {
-                        window.prepare_for_sleep(going_to_sleep);
-                    }
-                },
-            );
-            window.imp().sleep_subscription.replace(Some(subscription));
+            });
+            if let (Some(subscription), Some(window)) = (subscription.await, weak.upgrade()) {
+                window.imp().sleep_subscription.replace(Some(subscription));
+            }
         });
     }
 
@@ -614,15 +592,17 @@ impl WirespanWindow {
                 });
                 let mut sent: Vec<String> = Vec::new();
                 for article in &plan.articles {
-                    let notif = gio::Notification::new(&display_name);
-                    notif.set_body(Some(&article.title));
-                    notif.set_priority(gio::NotificationPriority::Normal);
-                    notif.set_default_action_and_target_value(
-                        "app.open-article",
-                        Some(&(s.feed_url.as_str(), article.article_id.as_str()).to_variant()),
-                    );
                     let id = article_notification_id(&article.article_id);
-                    app.send_notification(Some(&id), &notif);
+                    notifications::send(
+                        &app,
+                        &Notification {
+                            id: &id,
+                            title: &display_name,
+                            body: &article.title,
+                            feed_url: &s.feed_url,
+                            article_id: &article.article_id,
+                        },
+                    );
                     sent.push(id);
                 }
                 if plan.rest > 0 {
@@ -637,19 +617,21 @@ impl WirespanWindow {
                     } else {
                         format!("{} more new articles", plan.rest)
                     };
-                    let notif = gio::Notification::new(&display_name);
-                    notif.set_body(Some(&body));
-                    notif.set_priority(gio::NotificationPriority::Normal);
-                    // No article: opens the feed.
-                    notif.set_default_action_and_target_value(
-                        "app.open-article",
-                        Some(&(s.feed_url.as_str(), "").to_variant()),
-                    );
                     // Per-feed `id` so the notification daemon coalesces
                     // repeated refreshes of the same feed instead of
                     // stacking them.
                     let id = feed_notification_id(&feed_id);
-                    app.send_notification(Some(&id), &notif);
+                    notifications::send(
+                        &app,
+                        &Notification {
+                            id: &id,
+                            title: &display_name,
+                            body: &body,
+                            feed_url: &s.feed_url,
+                            // Opens the feed.
+                            article_id: "",
+                        },
+                    );
                     sent.push(id);
                 }
                 if let Some(window) = weak.upgrade() {
@@ -677,7 +659,7 @@ impl WirespanWindow {
                 .strip_prefix(ARTICLE_NOTIFICATION_PREFIX)
                 .is_some_and(|article_id| read.contains(article_id));
             if is_read {
-                app.withdraw_notification(id);
+                notifications::withdraw(&app, id);
             }
             !is_read
         });
@@ -700,7 +682,7 @@ impl WirespanWindow {
         self.imp().sent_notification_ids.borrow_mut().retain(|id| {
             let per_feed = id.starts_with(FEED_NOTIFICATION_PREFIX);
             if per_feed {
-                app.withdraw_notification(id);
+                notifications::withdraw(&app, id);
             }
             !per_feed
         });

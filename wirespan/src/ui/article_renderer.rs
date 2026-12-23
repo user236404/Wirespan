@@ -1867,13 +1867,14 @@ pub fn themed_page(
     let theme_extra = crate::nnw::article::theme_css(&theme, font_scale, line_height)
         + crate::nnw::article::TOOLBAR_INSET_CSS;
     let style = format!(
-        "{}{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
         accent_root_css,
         font_face_css(),
         theme.stylesheet,
         theme.dark_overlay.unwrap_or_default(),
         theme_extra,
         WIRESPAN_PANE_OVERRIDE_CSS,
+        crate::nnw::article::ENGINE_CSS,
         article_video::STYLE,
         user_font_css,
     );
