@@ -147,6 +147,15 @@ fn capsule() -> gtk::Box {
     group
 }
 
+/// Keep the button's help tag away while its menu is open. On Windows the
+/// opening menu counts as a move of the pointer, and the tag came up over
+/// the menu's first item.
+pub(super) fn no_help_tag_over_menu(button: &gtk::MenuButton) {
+    button.connect_active_notify(|button| {
+        button.set_has_tooltip(!button.is_active() && button.tooltip_text().is_some());
+    });
+}
+
 /// Restyle a button Wirespan owns for a capsule: new glyph, no frame.
 fn adopt_into_capsule(button: &gtk::Widget, icon: &str) {
     detach(button);
@@ -155,6 +164,7 @@ fn adopt_into_capsule(button: &gtk::Widget, icon: &str) {
     if let Some(menu) = button.downcast_ref::<gtk::MenuButton>() {
         menu.set_icon_name(icon);
         menu.set_always_show_arrow(false);
+        no_help_tag_over_menu(menu);
     } else if let Some(toggle) = button.downcast_ref::<gtk::ToggleButton>() {
         toggle.set_icon_name(icon);
     } else if let Some(plain) = button.downcast_ref::<gtk::Button>() {
@@ -197,6 +207,7 @@ fn add_menu_button() -> gtk::MenuButton {
         popover.set_halign(gtk::Align::Start);
     }
     button.update_property(&[gtk::accessible::Property::Label("Add Item")]);
+    no_help_tag_over_menu(&button);
     button
 }
 
@@ -816,6 +827,29 @@ fn app_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gtk::test]
+    fn an_open_menu_has_no_help_tag_over_it() {
+        let menu = gio::Menu::new();
+        menu.append(Some("Item"), None);
+        let button = gtk::MenuButton::builder()
+            .menu_model(&menu)
+            .tooltip_text("Tag")
+            .build();
+        no_help_tag_over_menu(&button);
+        let window = gtk::Window::builder().child(&button).build();
+        window.present();
+        for open in [true, false] {
+            button.set_active(open);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while button.has_tooltip() == open && std::time::Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+            }
+            assert_eq!(button.has_tooltip(), !open);
+        }
+        assert_eq!(button.tooltip_text().as_deref(), Some("Tag"));
+        window.destroy();
+    }
 
     /// The template ids this module looks up still exist: if Wirespan
     /// renames one, the button would silently stay in the hidden header.

@@ -643,7 +643,8 @@ popover.menu modelbutton > accelerator {
   margin-left: 24px;
   color: var(--nnw-label-secondary);
 }
-popover.menu modelbutton:hover > accelerator { color: var(--nnw-on-selection-secondary); }
+popover.menu modelbutton:hover > accelerator,
+popover.menu modelbutton:selected > accelerator { color: var(--nnw-on-selection-secondary); }
 /* Toggles and choices show a check mark when on and nothing when off,
  * in a column before the text, as AppKit menus do. */
 popover.menu check,
