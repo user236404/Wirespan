@@ -377,7 +377,10 @@ fn build_ui(app: &gtk::Application, account: Arc<Account>) {
     }
 
     #[cfg(windows)]
-    icons::add_to_search_path();
+    {
+        icons::add_to_search_path();
+        wirespan::win32::draw_text_smoothly();
+    }
     // Light or dark comes first: everything below reads `theme::is_dark()`.
     wirespan::theme::init(wirespan::preferences::settings());
     // The look, over any system gtk.css, and in step with light and dark.

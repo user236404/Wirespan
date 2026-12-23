@@ -4,12 +4,16 @@
 //! What several of the Windows parts need.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
-use gtk::gdk;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
-use windows::Win32::Foundation::HWND;
+use gtk::{gdk, glib};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     SetStdHandle,
@@ -17,8 +21,8 @@ use windows::Win32::System::Console::{
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_ICONINFORMATION, MB_YESNO, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SetWindowPos,
+    GetWindowRect, IDYES, MB_ICONINFORMATION, MB_YESNO, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
 };
 use windows::core::{HSTRING, Result, w};
 
@@ -114,6 +118,115 @@ pub fn follow_content(window: &impl IsA<gtk::Window>) {
                 clock.disconnect(handler);
             }
         });
+    });
+}
+
+/// Open a window that isn't kept over another in the middle of `home` all
+/// the same. Windows puts such windows down from the screen's corner, one
+/// after the other.
+pub fn open_over(window: &impl IsA<gtk::Window>, home: &impl IsA<gtk::Window>) {
+    let home = home.as_ref().downgrade();
+    window.as_ref().connect_map(move |window| {
+        if let Some(home) = home.upgrade().filter(|home| !home.is_suspended())
+            && let (Some(window), Some(home)) = (handle(window), handle(&home))
+        {
+            let _ = center(window, home);
+        }
+    });
+}
+
+fn center(window: HWND, home: HWND) -> Result<()> {
+    let (mut own, mut over) = (RECT::default(), RECT::default());
+    let mut screen = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain calls for windows that are there.
+    unsafe {
+        GetWindowRect(window, &mut own)?;
+        GetWindowRect(home, &mut over)?;
+        GetMonitorInfoW(
+            MonitorFromWindow(home, MONITOR_DEFAULTTONEAREST),
+            &mut screen,
+        )
+        .ok()?;
+        let free = screen.rcWork;
+        let place = |own: i32, from: i32, to: i32, least: i32, most: i32| {
+            ((from + to - own) / 2).min(most - own).max(least)
+        };
+        SetWindowPos(
+            window,
+            None,
+            place(
+                own.right - own.left,
+                over.left,
+                over.right,
+                free.left,
+                free.right,
+            ),
+            place(
+                own.bottom - own.top,
+                over.top,
+                over.bottom,
+                free.top,
+                free.bottom,
+            ),
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+}
+
+/// Let GTK choose how it draws text, as it does everywhere but on Windows.
+/// There it starts with every letter and line rounded up to whole pixels,
+/// which spaces the letters unevenly and makes the lists taller.
+pub fn draw_text_smoothly() {
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_font_rendering(gtk::FontRendering::Automatic);
+    }
+}
+
+/// A menu opens with the keyboard at its first entry, which then looks
+/// chosen. Everywhere else the pointer takes that away again at once; on
+/// Windows it often doesn't. In a menu opened by a key the entry stays
+/// chosen.
+pub fn open_menus_unmarked(window: &impl IsA<gtk::Window>) {
+    let by_pointer = Rc::new(Cell::new(false));
+    let input = gtk::EventControllerLegacy::new();
+    input.set_propagation_phase(gtk::PropagationPhase::Capture);
+    input.connect_event({
+        let by_pointer = by_pointer.clone();
+        move |_, event| {
+            match event.event_type() {
+                gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => by_pointer.set(true),
+                gdk::EventType::KeyPress => by_pointer.set(false),
+                _ => {}
+            }
+            glib::Propagation::Proceed
+        }
+    });
+    window.as_ref().add_controller(input);
+    unmark_menus(window.as_ref(), by_pointer);
+}
+
+fn unmark_menus(window: &gtk::Window, by_pointer: Rc<Cell<bool>>) {
+    let last = glib::WeakRef::<gtk::Widget>::new();
+    window.connect_focus_widget_notify(move |window| {
+        let entry = GtkWindowExt::focus(window);
+        let menu = entry
+            .as_ref()
+            .and_then(|entry| entry.ancestor(gtk::PopoverMenu::static_type()));
+        let opened = menu.is_some() && menu != last.upgrade();
+        last.set(menu.as_ref());
+        if let Some(entry) = entry.filter(|_| opened) {
+            if by_pointer.get() {
+                entry.unset_state_flags(gtk::StateFlags::SELECTED);
+            } else {
+                // GTK doesn't mark it again where it was unmarked before.
+                entry.set_state_flags(gtk::StateFlags::SELECTED, false);
+            }
+        }
     });
 }
 
@@ -312,8 +425,69 @@ fn icon_file() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gtk::glib;
     use std::time::{Duration, Instant};
+
+    #[gtk::test]
+    fn letters_are_not_moved_to_whole_pixels() {
+        draw_text_smoothly();
+        let label = gtk::Label::new(Some("All Unread"));
+        assert!(!label.pango_context().is_round_glyph_positions());
+    }
+
+    #[gtk::test]
+    fn a_window_of_its_own_opens_in_the_middle_of_the_other() {
+        let open = |width, height| {
+            let window = gtk::Window::builder()
+                .default_width(width)
+                .default_height(height);
+            window.build()
+        };
+        let middle = |window: &gtk::Window| {
+            let mut area = RECT::default();
+            // SAFETY: the window is there.
+            unsafe { GetWindowRect(handle(window).expect("a window"), &mut area) }
+                .expect("a place");
+            (area.left + area.right, area.top + area.bottom)
+        };
+        let (home, window) = (open(700, 500), open(300, 200));
+        home.present();
+        open_over(&window, &home);
+        window.present();
+        let (home_at, window_at) = (middle(&home), middle(&window));
+        assert!(
+            (home_at.0 - window_at.0).abs() <= 2,
+            "{home_at:?} {window_at:?}"
+        );
+        assert!(
+            (home_at.1 - window_at.1).abs() <= 2,
+            "{home_at:?} {window_at:?}"
+        );
+        window.destroy();
+        home.destroy();
+    }
+
+    #[gtk::test]
+    fn only_a_menu_opened_by_a_key_has_an_entry_chosen() {
+        let menu = gtk::gio::Menu::new();
+        menu.append(Some("Item"), None);
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        let button = gtk::MenuButton::builder().popover(&popover).build();
+        let window = gtk::Window::builder().child(&button).build();
+        let by_pointer = Rc::new(Cell::new(false));
+        unmark_menus(&window, by_pointer.clone());
+        window.present();
+        for pointer in [false, true, false] {
+            by_pointer.set(pointer);
+            popover.popup();
+            let entry = GtkWindowExt::focus(&window).expect("the menu has the keyboard");
+            assert!(entry.is_ancestor(&popover));
+            let chosen = entry.state_flags().contains(gtk::StateFlags::SELECTED);
+            assert_eq!(chosen, !pointer);
+            popover.popdown();
+            button.grab_focus();
+        }
+        window.destroy();
+    }
 
     #[gtk::test]
     fn a_fixed_window_follows_its_content() {

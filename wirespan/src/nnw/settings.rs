@@ -175,7 +175,10 @@ fn build(parent: &WirespanWindow, settings: &gio::Settings) -> gtk::Window {
     super::glass::glass_window(&window, &content);
     crate::ui::close_on_escape(&window);
     #[cfg(windows)]
-    crate::win32::follow_content(&window);
+    {
+        crate::win32::follow_content(&window);
+        crate::win32::open_over(&window, parent);
+    }
 
     // Open on the tab shown last; without a transition, so the window
     // starts at that pane's size.

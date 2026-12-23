@@ -66,6 +66,10 @@ mkdir -p "$work/schemas" "$stage/$schemas"
 cp "data/$APP_ID.gschema.xml" "$prefix/$schemas"/org.gtk.gtk4.*.xml "$work/schemas/"
 glib-compile-schemas --strict --targetdir="$stage/$schemas" "$work/schemas"
 
+# The app icon, for the questions Wirespan asks.
+mkdir -p "$stage/share/icons"
+cp -r data/icons/hicolor "$stage/share/icons/"
+
 # The licenses: Wirespan's, and those of the libraries beside it.
 licenses=$stage/licenses
 mkdir -p "$licenses/libraries"
