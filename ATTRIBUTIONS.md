@@ -45,8 +45,11 @@ projects released.
 
 ## Icons
 
-- The app icon, the swallow on the wire, and the five `wirespan-*` symbols in
-  `wirespan/src/icons.rs` are made for this project and share its license.
+- The app icon, the swallow, and the five `wirespan-*` symbols in
+  `wirespan/src/icons.rs` are made for this project and share its license. The
+  swallow's waves and dot allude to the feed icon, which Mozilla's
+  [guidelines](https://www.mozilla.org/en-US/foundation/feed-icon-guidelines/)
+  let anyone use for web feeds.
 - Everything in `data/icons/nnw/` and `data/icons/stock/` is from
   [Phosphor Icons](https://phosphoricons.com/) 2.0.8, unchanged but for the
   file names. MIT, `LICENSES/Phosphor-Icons.txt`.

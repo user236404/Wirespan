@@ -299,14 +299,43 @@ fn start_service(tx: tokio::sync::mpsc::UnboundedSender<TrayAction>) {
     });
 }
 
-/// The app icon, the same files the system-wide install puts into hicolor.
-const ICON_PNG_256: &[u8] =
-    include_bytes!("../../data/icons/hicolor/256x256/apps/io.github.user236404.Wirespan.png");
-const ICON_PNG_512: &[u8] =
-    include_bytes!("../../data/icons/hicolor/512x512/apps/io.github.user236404.Wirespan.png");
+/// The app icon at one size, the same file the system-wide install puts
+/// into hicolor.
+macro_rules! icon_png {
+    ($size:literal) => {
+        (
+            $size,
+            include_bytes!(concat!(
+                "../../data/icons/hicolor/",
+                $size,
+                "x",
+                $size,
+                "/apps/io.github.user236404.Wirespan.png"
+            )) as &[u8],
+        )
+    };
+}
+
+/// Every size there is. 48 pixels and less are simplified drawings, which
+/// stay legible in a tray; a bigger one scaled down doesn't.
+const ICON_PNGS: [(i32, &[u8]); 7] = [
+    icon_png!(16),
+    icon_png!(22),
+    icon_png!(24),
+    icon_png!(32),
+    icon_png!(48),
+    icon_png!(256),
+    icon_png!(512),
+];
 
 /// The pixel sizes a tray gets: up to 64 at a scale of 2.
-const PIXMAP_SIZES: [i32; 2] = [64, 128];
+const PIXMAP_SIZES: [i32; 6] = [22, 24, 32, 48, 64, 128];
+
+/// The smallest file that covers `size` pixels.
+fn png_for(size: i32) -> &'static [u8] {
+    let covers = ICON_PNGS.iter().find(|(px, _)| *px >= size);
+    covers.unwrap_or(&ICON_PNGS[ICON_PNGS.len() - 1]).1
+}
 
 /// The icon as pixels, made once per process. ksni asks for a copy on
 /// every update (each change of the unread count) and hosts read it over
@@ -322,7 +351,7 @@ fn cached_icons() -> Vec<ksni::Icon> {
             PIXMAP_SIZES
                 .into_iter()
                 .filter_map(|size| {
-                    decode_icon(ICON_PNG_256, size)
+                    decode_icon(png_for(size), size)
                         .inspect_err(|e| {
                             tracing::warn!(size, error = %e, "tray icon decode failed");
                         })
@@ -374,8 +403,9 @@ fn decode_icon(png_bytes: &[u8], size: i32) -> Result<ksni::Icon, String> {
 /// ```text
 ///   $XDG_CACHE_HOME/wirespan/tray-icons/
 ///   └── hicolor/
-///       ├── 256x256/apps/io.github.user236404.Wirespan.png
-///       └── 512x512/apps/io.github.user236404.Wirespan.png
+///       ├── index.theme
+///       ├── 16x16/apps/io.github.user236404.Wirespan.png
+///       └── … one folder for each of `ICON_PNGS`
 /// ```
 ///
 /// Returns `None` (caller falls back to empty `icon_theme_path`) when
@@ -392,26 +422,25 @@ fn install_tray_icon_theme() -> Option<String> {
     // declaring which subdirs hold which size buckets. Without it,
     // `St.IconTheme.lookup_icon_for_scale` (the GNOME Shell wrapper
     // that AppIndicator drives — see `appIndicator.js _getIconData`)
-    // can't enumerate our 256x256 / 512x512 subdirs and falls back to
+    // can't enumerate our size subdirs and falls back to
     // the placeholder. `Hidden=true` keeps the theme out of any
     // user-facing theme picker; `Type=Fixed` says "this directory
     // holds icons at exactly this size" rather than threshold/scalable.
-    const INDEX_THEME: &str = "[Icon Theme]
-Name=Wirespan Tray
-Comment=wirespan tray indicator icons (auto-generated; safe to delete)
-Hidden=true
-Directories=256x256/apps,512x512/apps
-
-[256x256/apps]
-Size=256
-Context=Applications
-Type=Fixed
-
-[512x512/apps]
-Size=512
-Context=Applications
-Type=Fixed
-";
+    let folders: Vec<String> = ICON_PNGS
+        .iter()
+        .map(|(size, _)| format!("{size}x{size}/apps"))
+        .collect();
+    let mut index_theme = format!(
+        "[Icon Theme]\nName=Wirespan Tray\n\
+         Comment=wirespan tray indicator icons (auto-generated; safe to delete)\n\
+         Hidden=true\nDirectories={}\n",
+        folders.join(",")
+    );
+    for ((size, _), folder) in ICON_PNGS.iter().zip(&folders) {
+        index_theme.push_str(&format!(
+            "\n[{folder}]\nSize={size}\nContext=Applications\nType=Fixed\n"
+        ));
+    }
 
     let base = match crate::paths::cache_dir() {
         Ok(p) => p.join("tray-icons"),
@@ -427,25 +456,23 @@ Type=Fixed
     }
     let index_path = theme_root.join("index.theme");
     let needs_index = match std::fs::read_to_string(&index_path) {
-        Ok(existing) => existing != INDEX_THEME,
+        Ok(existing) => existing != index_theme,
         Err(_) => true,
     };
-    if needs_index && let Err(e) = std::fs::write(&index_path, INDEX_THEME) {
+    if needs_index && let Err(e) = std::fs::write(&index_path, &index_theme) {
         tracing::warn!(?index_path, ?e, "tray icon theme: index.theme write failed");
         return None;
     }
 
-    for (size, bytes) in [(256, ICON_PNG_256), (512, ICON_PNG_512)] {
-        let dir = theme_root.join(format!("{size}x{size}/apps"));
+    for ((_, bytes), folder) in ICON_PNGS.iter().zip(&folders) {
+        let dir = theme_root.join(folder);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             tracing::warn!(?dir, ?e, "tray icon theme: create_dir_all failed");
             return None;
         }
         let path = dir.join(format!("{ICON_NAME}.png"));
-        let needs_write = match std::fs::metadata(&path) {
-            Ok(m) => m.len() != bytes.len() as u64,
-            Err(_) => true,
-        };
+        // An older version may have left its own icon here.
+        let needs_write = std::fs::read(&path).map_or(true, |old| old != *bytes);
         if needs_write && let Err(e) = std::fs::write(&path, bytes) {
             tracing::warn!(?path, ?e, "tray icon theme: write failed");
             return None;
@@ -475,11 +502,24 @@ mod tests {
         assert_eq!(unread_tooltip(42), "42 unread");
     }
 
+    /// Every file has the size its folder says, and a small tray gets a
+    /// small drawing rather than a big one scaled down.
+    #[test]
+    fn each_size_has_its_own_file() {
+        for (size, png) in ICON_PNGS {
+            let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+            assert_eq!((side(16), side(20)), (size as u32, size as u32));
+        }
+        assert_eq!(png_for(24), ICON_PNGS[2].1);
+        assert_eq!(png_for(64), ICON_PNGS[5].1);
+        assert_eq!(png_for(4096), ICON_PNGS[6].1);
+    }
+
     #[test]
     fn the_icon_is_sent_small_with_alpha_first() {
         let icons = cached_icons();
         let sizes: Vec<_> = icons.iter().map(|icon| (icon.width, icon.height)).collect();
-        assert_eq!(sizes, [(64, 64), (128, 128)]);
+        assert_eq!(sizes, PIXMAP_SIZES.map(|size| (size, size)));
         for icon in icons {
             assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
             // A see-through corner and a solid centre.

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/icon.svg" width="136" height="136" alt="The Wirespan icon: a swallow on a wire at dusk">
+  <img src="docs/images/icon.svg" width="136" height="136" alt="The Wirespan icon: a white swallow whose wings and gray tail are the waves of the RSS symbol, over a yellow dot">
 </p>
 
 <h1 align="center">Wirespan</h1>

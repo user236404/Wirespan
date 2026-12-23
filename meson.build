@@ -18,7 +18,7 @@
 project(
   'wirespan',
   'rust',
-  version: '1.0.0',
+  version: '1.0.1',
   meson_version: '>= 0.59.0',
   license: 'MIT',
 )
@@ -138,14 +138,13 @@ if get_option('svg-icons')
     install_dir: datadir / 'icons' / 'hicolor' / 'symbolic' / 'apps',
   )
 endif
-install_data(
-  'data/icons/hicolor/256x256/apps/' + application_id + '.png',
-  install_dir: datadir / 'icons' / 'hicolor' / '256x256' / 'apps',
-)
-install_data(
-  'data/icons/hicolor/512x512/apps/' + application_id + '.png',
-  install_dir: datadir / 'icons' / 'hicolor' / '512x512' / 'apps',
-)
+# 48 pixels and less are drawings of their own, simplified to stay legible.
+foreach size : ['16x16', '22x22', '24x24', '32x32', '48x48', '256x256', '512x512']
+  install_data(
+    'data/icons/hicolor' / size / 'apps' / application_id + '.png',
+    install_dir: datadir / 'icons' / 'hicolor' / size / 'apps',
+  )
+endforeach
 
 summary({
   'prefix': prefix,
