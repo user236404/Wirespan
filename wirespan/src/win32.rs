@@ -4,6 +4,7 @@
 //! What several of the Windows parts need.
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -19,6 +20,7 @@ use windows::Win32::System::Console::{
     SetStdHandle,
 };
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IDYES, MB_ICONINFORMATION, MB_YESNO, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE,
@@ -47,10 +49,44 @@ pub fn start() -> bool {
         }
         let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(crate::preferences::APP_ID));
     }
+    let exe = std::env::current_exe().unwrap_or_default();
+    if let Some(folders) = portable_folders(&exe) {
+        keep_everything_in(&folders);
+    } else {
+        // The installer looks for this name to see whether Wirespan runs. It
+        // goes when the program ends.
+        // SAFETY: a plain call.
+        let _ = unsafe { CreateMutexW(None, false, &HSTRING::from(crate::preferences::APP_ID)) };
+    }
     if let Ok(cache) = crate::paths::cache_dir() {
         webkit6::set_data_folder(cache.join("webview2"));
     }
     webkit6::is_available() || offer_webview2()
+}
+
+/// A portable Wirespan (`packaging/windows/portable.nsi`) has a file called
+/// `portable` beside it. What it saves is then in folders beside its own.
+fn portable_folders(exe: &Path) -> Option<[(&'static str, PathBuf); 3]> {
+    let program = exe.parent()?;
+    let home = program.parent()?;
+    program.join("portable").is_file().then(|| {
+        [
+            ("XDG_DATA_HOME", home.join("data")),
+            ("XDG_CACHE_HOME", home.join("cache")),
+            ("XDG_CONFIG_HOME", home.join("config")),
+        ]
+    })
+}
+
+/// The preferences too, which are in the registry otherwise.
+fn keep_everything_in(folders: &[(&str, PathBuf)]) {
+    // SAFETY: nothing else runs yet.
+    unsafe {
+        for (name, folder) in folders {
+            std::env::set_var(name, folder);
+        }
+        std::env::set_var("GSETTINGS_BACKEND", "keyfile");
+    }
 }
 
 /// Windows 11 and most of Windows 10 have WebView2. Where it is missing,
@@ -411,7 +447,7 @@ pub fn register_app() -> Result<()> {
 }
 
 /// The app icon as a file, for Windows to show.
-fn icon_file() -> Option<std::path::PathBuf> {
+fn icon_file() -> Option<PathBuf> {
     let path = crate::paths::cache_dir().ok()?.join("app-icon.png");
     let png = crate::tray::png_for(256);
     let same = std::fs::read(&path).is_ok_and(|old| old == png);
@@ -426,6 +462,21 @@ fn icon_file() -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_portable_wirespan_keeps_its_files_beside_it() {
+        let home = std::env::temp_dir().join(format!("wirespan-portable-{}", std::process::id()));
+        let exe = home.join("program").join("wirespan.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert!(portable_folders(&exe).is_none());
+
+        std::fs::write(exe.with_file_name("portable"), "1.0.2").unwrap();
+        let folders = portable_folders(&exe).unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(folders[0], ("XDG_DATA_HOME", home.join("data")));
+        assert!(folders.iter().all(|(_, to)| to.starts_with(&home)));
+        assert!(portable_folders(Path::new("wirespan.exe")).is_none());
+    }
 
     #[gtk::test]
     fn letters_are_not_moved_to_whole_pixels() {

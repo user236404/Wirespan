@@ -39,5 +39,5 @@ debug-memory.log
 /Wirespan-*.deb
 /Wirespan-*.pkg.tar.zst
 /Wirespan-*.tar.gz
-/Wirespan-*-windows.zip
+/Wirespan-*.exe
 /smoke-test/

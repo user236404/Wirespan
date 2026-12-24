@@ -169,11 +169,20 @@ in MSYS2's CLANGARM64 shell (CLANG64 for Intel and AMD):
 pacman -S $MINGW_PACKAGE_PREFIX-{gtk4,librsvg,webview2-loader,clang,llvm-tools}
 export PATH="$PATH:$(cygpath "$USERPROFILE")/.cargo/bin"
 cargo run --release              # start it
-scripts/package-windows.sh       # or make a zip that runs on its own
+scripts/package-windows.sh       # or make the two downloads; needs Inno Setup 6
 ```
 
-The zip holds a folder that you can put anywhere. Articles are shown with
-WebView2, which is part of Windows 11. Your feeds are in `%LOCALAPPDATA%\wirespan`.
+[Inno Setup](https://jrsoftware.org) comes with `winget install JRSoftware.InnoSetup`.
+The script makes:
+
+- `Wirespan-<arch>-setup.exe`, an installer. It needs no administrator, and
+  taking Wirespan out again keeps your feeds, which are in `%LOCALAPPDATA%\wirespan`.
+- `Wirespan-<arch>-portable.exe`, one file that runs from anywhere, such as a USB
+  stick. It keeps everything in `Wirespan Data` beside it, so move the two
+  together. Only the login of a sync account stays on the computer.
+
+Neither is signed yet, so Windows warns when you open one that you downloaded.
+Articles are shown with WebView2, which is part of Windows 11.
 Windows can't snap Wirespan's window to half of the screen, as GTK doesn't
 support that, and a screen reader can't read the article yet.
 

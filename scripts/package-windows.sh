@@ -1,28 +1,41 @@
 #!/usr/bin/env bash
-# Build the Windows package for this processor, Wirespan-<arch>-windows.zip:
-# a folder to put anywhere, with the program and all it needs.
+# Build the two Windows downloads for this processor:
+#
+#   Wirespan-<arch>-setup.exe      installs it, without an administrator
+#   Wirespan-<arch>-portable.exe   runs from anywhere and keeps its files beside it
 #
 # Run it in an MSYS2 shell, CLANGARM64 or CLANG64, which have the libraries
 # for ARM and for Intel/AMD. From the shell's own packages it needs gtk4,
-# librsvg, webview2-loader, clang and llvm-tools, and Rust with the host
-# <arch>-pc-windows-gnullvm. It works in build/windows, which has to be new.
+# librsvg, webview2-loader, clang and llvm-tools, and besides them Rust with
+# the host <arch>-pc-windows-gnullvm and Inno Setup 6
+# (https://jrsoftware.org). It works in build/windows, which has to be new.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP_ID=io.github.user236404.Wirespan
 prefix=${MINGW_PREFIX:?run this in an MSYS2 shell}
 arch=${MINGW_CHOST%%-*}
-out=$PWD/Wirespan-$arch-windows.zip
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 work=$PWD/build/windows
 stage=$work/Wirespan
 if [ -e "$work" ]; then
   echo "build/windows is left from an earlier run. Move it away first." >&2
   exit 1
 fi
+# Where Inno Setup installs itself for one person, and for everyone.
+for iscc in "${ISCC:-}" "$(cygpath -F 28)/Programs/Inno Setup 6/ISCC.exe" \
+  "$(cygpath -F 42)/Inno Setup 6/ISCC.exe"; do
+  if [ -x "$iscc" ]; then break; fi
+done
+if [ ! -x "$iscc" ]; then
+  echo "Inno Setup 6 is missing. Install it, or say where ISCC.exe is with ISCC=." >&2
+  exit 1
+fi
 mkdir -p "$stage"
 
 cargo build --release --locked --package wirespan --bin wirespan
-cp "$(cygpath -u "${CARGO_TARGET_DIR:-target}")/release/wirespan.exe" "$stage/"
+target=$(cygpath -u "${CARGO_TARGET_DIR:-target}")
+cp "$target/release/wirespan.exe" "$stage/"
 llvm-strip --strip-unneeded "$stage/wirespan.exe"
 
 # GLib starts these two: a bus, over which a second Wirespan finds the first,
@@ -98,5 +111,18 @@ xargs pacman -Qqo < "$work/libraries" | sort -u > "$work/packages"
   done < "$work/packages"
 } > "$licenses/libraries/README.txt"
 
-bsdtar -C "$work" -a -cf "$out" Wirespan
-ls -lh "$out"
+# The icon that the build put into the program.
+icon=$(find "$target/release/build" -name wirespan.ico -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
+test -s "$icon"
+
+# What is in it, so that the portable file knows whether it is unpacked.
+build=$version-$(cd "$stage" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-12)
+
+win() { cygpath -w "$1"; }
+export MSYS2_ARG_CONV_EXCL='*'
+for kind in installer portable; do
+  "$iscc" /Qp "/DVersion=$version" "/DBuild=$build" "/DArch=$arch" "/DStage=$(win "$stage")" \
+    "/DIcon=$(win "$icon")" "/DPicture=$(win "$PWD/data/icons/hicolor/256x256/apps/$APP_ID.png")" \
+    "/DOut=$(win "$PWD")" "$(win "$PWD/packaging/windows/$kind.iss")"
+done
+ls -lh "Wirespan-$arch-setup.exe" "Wirespan-$arch-portable.exe"
