@@ -32,6 +32,8 @@ MinVersion=10.0.18362
 ; Wirespan has this name while it runs (win32.rs). Its files can't be replaced
 ; then, and it may run without a window.
 AppMutex={#Id}
+; What GLib started for it ends 3 seconds later. Setup tries for longer.
+CloseApplications=no
 DisableProgramGroupPage=yes
 ChangesAssociations=yes
 SetupIconFile={#Icon}
@@ -83,4 +85,22 @@ Filename: "{app}\wirespan.exe"; Description: "{cm:LaunchProgram,Wirespan}"; Flag
 procedure InitializeWizard;
 begin
   WizardForm.WizardBitmapImage2.Height := WizardForm.WizardBitmapImage2.Width;
+end;
+
+{ GLib's helper keeps some of the files for 3 seconds after Wirespan ends.
+  Taking them out doesn't wait for that by itself. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  I: Integer;
+  Helper: String;
+begin
+  Helper := ExpandConstant('{app}\gdbus.exe');
+  if (CurUninstallStep = usUninstall) and FileExists(Helper) then
+    for I := 1 to 40 do
+      try
+        TFileStream.Create(Helper, fmOpenReadWrite or fmShareDenyNone).Free;
+        Break;
+      except
+        Sleep(250);
+      end;
 end;
