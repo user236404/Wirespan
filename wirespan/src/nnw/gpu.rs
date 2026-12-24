@@ -116,11 +116,7 @@ const GL_RENDERER: u32 = 0x1F01;
 /// A GL context must be current on this thread.
 unsafe fn gl_string(name: u32) -> Option<String> {
     type GetString = unsafe extern "C" fn(u32) -> *const c_char;
-    unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-    // RTLD_DEFAULT: every library already loaded.
-    let symbol = unsafe { dlsym(std::ptr::null_mut(), c"epoxy_glGetString".as_ptr()) };
+    let symbol = epoxy_symbol(c"epoxy_glGetString");
     if symbol.is_null() {
         return None;
     }
@@ -132,6 +128,30 @@ unsafe fn gl_string(name: u32) -> Option<String> {
             .to_string_lossy()
             .into_owned()
     })
+}
+
+/// Something libepoxy exports, or null.
+#[cfg(not(windows))]
+fn epoxy_symbol(name: &CStr) -> *mut c_void {
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    // RTLD_DEFAULT: every library already loaded.
+    // SAFETY: a plain call.
+    unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) }
+}
+
+#[cfg(windows)]
+fn epoxy_symbol(name: &CStr) -> *mut c_void {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{PCSTR, w};
+    // SAFETY: plain calls. GTK has loaded the library.
+    unsafe {
+        GetModuleHandleW(w!("libepoxy-0.dll"))
+            .ok()
+            .and_then(|library| GetProcAddress(library, PCSTR(name.as_ptr().cast())))
+            .map_or(std::ptr::null_mut(), |symbol| symbol as *mut c_void)
+    }
 }
 
 /// Mesa's software renderers (llvmpipe, softpipe, swrast, lavapipe) and

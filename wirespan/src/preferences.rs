@@ -8,7 +8,8 @@
 //! Port of NNW's `AppDefaults` / `AppearancePreferencesView` for Linux.
 //! NNW uses `UserDefaults` (NSUserDefaults); we use `gio::Settings`. Storage
 //! is dconf (gsettings backend) — sandbox-friendly under Flatpak via
-//! `org.freedesktop.portal.Settings`.
+//! `org.freedesktop.portal.Settings` — and the registry on Windows, under
+//! `HKEY_CURRENT_USER\Software\GSettings`.
 
 use gtk::gio;
 use gtk::glib;
@@ -44,12 +45,15 @@ pub mod keys {
 }
 
 /// Where Viaduct keeps its preferences in dconf.
+#[cfg(not(windows))]
 const VIADUCT_PATH: &str = "/io/github/virinvictus/Viaduct/";
+#[cfg(not(windows))]
 const DCONF_PATH: &str = "/io/github/user236404/Wirespan/";
 
 /// Take over Viaduct's preferences, for the first start after it. The keys
 /// are the same. Its schema isn't installed here, so this goes through the
 /// `dconf` tool; without it, and in a Flatpak, preferences start afresh.
+#[cfg(not(windows))]
 pub fn import_from_viaduct() {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -269,7 +273,7 @@ pub fn retention_days(settings: &gio::Settings) -> i64 {
 /// v2.5.0: whether the user has opted into running wirespan in the
 /// background after the main window is closed. Drives the
 /// hide-instead-of-quit branch in `connect_close_request` and the
-/// system-tray indicator (see `tray.rs`).
+/// system-tray indicator (see `tray/`).
 pub fn run_in_background(settings: &gio::Settings) -> bool {
     settings.boolean(keys::RUN_IN_BACKGROUND)
 }

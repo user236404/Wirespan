@@ -95,8 +95,8 @@ pub(crate) mod imp {
         /// Whether a timed refresh may run: asleep, offline
         /// (`ui::refresh_gate`, NetNewsWire's `AccountRefreshTimer`).
         pub refresh_gate: RefCell<crate::ui::refresh_gate::RefreshGate>,
-        /// logind's `PrepareForSleep` on the system bus, while subscribed.
-        pub sleep_subscription: RefCell<Option<gio::SignalSubscription>>,
+        /// Tells when the computer sleeps and wakes.
+        pub sleep_subscription: RefCell<Option<crate::sleep::Subscription>>,
         /// The refresh waiting for the network to settle after a
         /// reconnect.
         pub reconnect_refresh: RefCell<Option<glib::SourceId>>,
@@ -731,9 +731,7 @@ impl WirespanWindow {
                         // article in one feed the next feed opened hundreds
                         // of rows down.
                         if count > 0 {
-                            timeline
-                                .list_view()
-                                .scroll_to(0, gtk::ListScrollFlags::NONE, None);
+                            crate::nnw::scroll_edge::show_top(&timeline.list_view());
                         }
                         // A real selection that fetches empty gets the
                         // "nothing fetched yet" state; the generic

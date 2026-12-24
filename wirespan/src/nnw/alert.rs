@@ -85,6 +85,8 @@ impl Alert {
             .build();
         window.set_titlebar(Some(&super::sheet::no_titlebar()));
         window.add_css_class("nnw-alert");
+        #[cfg(windows)]
+        crate::win32::follow_content(&window);
 
         // Not in a build run from the source tree, where the icon isn't
         // installed and GTK would show a broken picture.

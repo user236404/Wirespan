@@ -12,6 +12,9 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "build/windows.rs"]
+mod windows;
+
 fn main() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR unset");
     // Workspace layout (v1.5.0+): the binary crate sits at `wirespan/` and
@@ -29,6 +32,10 @@ fn main() {
 
     if !data_dir.exists() {
         return;
+    }
+
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        windows::embed_resources(&data_dir);
     }
 
     match Command::new("glib-compile-schemas").arg(&data_dir).status() {

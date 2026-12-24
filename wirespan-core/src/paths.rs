@@ -11,17 +11,17 @@ use crate::network::inoreader::ReaderAPIVariant;
 const APP_DIR: &str = "wirespan";
 
 pub fn data_dir() -> Result<PathBuf> {
-    Ok(xdg_home("XDG_DATA_HOME", ".local/share")?.join(APP_DIR))
+    app_dir("XDG_DATA_HOME", ".local/share", "data")
 }
 
 pub fn cache_dir() -> Result<PathBuf> {
-    Ok(xdg_home("XDG_CACHE_HOME", ".cache")?.join(APP_DIR))
+    app_dir("XDG_CACHE_HOME", ".cache", "cache")
 }
 
 /// v4.4.3 — user config root (`$XDG_CONFIG_HOME/wirespan`). Hosts the
 /// optional Inoreader app-registration file.
 pub fn config_dir() -> Result<PathBuf> {
-    Ok(xdg_home("XDG_CONFIG_HOME", ".config")?.join(APP_DIR))
+    app_dir("XDG_CONFIG_HOME", ".config", "config")
 }
 
 /// Optional Inoreader app-registration file: `{"app_id": "…", "app_key":
@@ -132,17 +132,26 @@ pub fn image_cache_dir() -> Result<PathBuf> {
     Ok(cache_dir()?.join("images"))
 }
 
+/// Where the desktop looks for the user's fonts. Windows has no such folder,
+/// so there they stay among Wirespan's own files.
 pub fn fonts_dir() -> Result<PathBuf> {
-    Ok(xdg_home("XDG_DATA_HOME", ".local/share")?
+    if cfg!(windows) {
+        return Ok(data_dir()?.join("fonts"));
+    }
+    Ok(home_dir("XDG_DATA_HOME", ".local/share")?
         .join("fonts")
         .join(APP_DIR))
 }
 
 /// The user icon-theme root (`$XDG_DATA_HOME/icons`). Bundled sidebar
 /// glyphs install into its `hicolor/scalable/apps` subtree so they
-/// resolve through the standard fallback chain.
+/// resolve through the standard fallback chain. On Windows it is a folder of
+/// Wirespan's own, which the app adds to that chain.
 pub fn icons_dir() -> Result<PathBuf> {
-    Ok(xdg_home("XDG_DATA_HOME", ".local/share")?.join("icons"))
+    if cfg!(windows) {
+        return Ok(data_dir()?.join("icons"));
+    }
+    Ok(home_dir("XDG_DATA_HOME", ".local/share")?.join("icons"))
 }
 
 pub fn ensure_dirs() -> Result<()> {
@@ -162,14 +171,28 @@ pub fn ensure_dirs() -> Result<()> {
     Ok(())
 }
 
-fn xdg_home(var: &str, fallback_under_home: &str) -> Result<PathBuf> {
-    if let Ok(value) = env::var(var)
-        && !value.is_empty()
-    {
-        return Ok(PathBuf::from(value));
+/// One of Wirespan's folders: below the XDG variable `var` or its usual place
+/// in the home folder. On Windows, where that variable is seldom set, it is
+/// `%LOCALAPPDATA%\wirespan\<on_windows>`.
+fn app_dir(var: &str, below_home: &str, on_windows: &str) -> Result<PathBuf> {
+    if cfg!(windows) && xdg_dir(var).is_none() {
+        let local = env::var_os("LOCALAPPDATA").ok_or(WirespanError::MissingHome)?;
+        return Ok(PathBuf::from(local).join(APP_DIR).join(on_windows));
+    }
+    Ok(home_dir(var, below_home)?.join(APP_DIR))
+}
+
+fn home_dir(var: &str, below_home: &str) -> Result<PathBuf> {
+    if let Some(dir) = xdg_dir(var) {
+        return Ok(dir);
     }
     let home = env::var("HOME").map_err(|_| WirespanError::MissingHome)?;
-    Ok(PathBuf::from(home).join(fallback_under_home))
+    Ok(PathBuf::from(home).join(below_home))
+}
+
+fn xdg_dir(var: &str) -> Option<PathBuf> {
+    let value = env::var(var).ok().filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(value))
 }
 
 #[cfg(test)]
@@ -233,6 +256,7 @@ mod tests {
         });
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn data_dir_falls_back_to_home() {
         with_env(
@@ -246,6 +270,26 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_keeps_everything_in_one_folder() {
+        with_env(
+            &[
+                ("XDG_DATA_HOME", None),
+                ("XDG_CACHE_HOME", Some("")),
+                ("LOCALAPPDATA", Some(r"C:\Users\me\AppData\Local")),
+            ],
+            || {
+                let app = PathBuf::from(r"C:\Users\me\AppData\Local\wirespan");
+                assert_eq!(data_dir().unwrap(), app.join("data"));
+                assert_eq!(cache_dir().unwrap(), app.join("cache"));
+                assert_eq!(fonts_dir().unwrap(), app.join(r"data\fonts"));
+                assert_eq!(icons_dir().unwrap(), app.join(r"data\icons"));
+            },
+        );
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn empty_xdg_var_falls_back_to_home() {
         with_env(

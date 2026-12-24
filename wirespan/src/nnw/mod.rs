@@ -131,6 +131,8 @@ pub fn attach_menu(popover: &impl IsA<gtk::Popover>, widget: &impl IsA<gtk::Widg
 pub fn install(window: &crate::ui::window::WirespanWindow) {
     let imp = window.imp();
     window.add_css_class("nnw");
+    #[cfg(windows)]
+    crate::win32::open_menus_unmarked(window);
     imp.sidebar_view.get().add_css_class("nnw-sidebar");
     imp.timeline_view.get().add_css_class("nnw-timeline");
     imp.article_pane.get().add_css_class("nnw-article");

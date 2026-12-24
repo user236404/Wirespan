@@ -52,15 +52,28 @@ window.nnw-dialog list.boxed-list,
 }
 ";
 
+/// The X that closes a window, 10 px wide instead of 8. On Windows the
+/// icon is GTK's own, whose X is smaller than the two signs beside it.
+/// The button around it keeps its size.
+#[cfg(windows)]
+const CLOSE: &str = "
+.nnw-toolbar windowcontrols:not(.nnw-round) > button.close > image,
+window.nnw-dialog windowcontrols:not(.nnw-round) > button.close > image {
+  -gtk-icon-size: 20px;
+}
+";
+#[cfg(not(windows))]
+const CLOSE: &str = "";
+
 /// The lower layer: the colors for light or dark, then `base.css`.
 fn base(dark: bool) -> String {
     super::palette::custom_properties(dark) + BASE
 }
 
-/// The upper layer: `nnw.css`, then [`SQUARE`] unless `rounded`.
+/// The upper layer: `nnw.css`, [`CLOSE`], then [`SQUARE`] unless `rounded`.
 fn sheet(rounded: bool) -> String {
     let square = if rounded { "" } else { SQUARE };
-    format!("{SHEET}{square}")
+    format!("{SHEET}{CLOSE}{square}")
 }
 
 /// Whether windows and panels draw rounded: the `rounded-corners`
@@ -209,7 +222,7 @@ mod tests {
     /// sheet as it is.
     #[test]
     fn rounded_setting_picks_the_sheet() {
-        assert_eq!(sheet(true), SHEET);
+        assert_eq!(sheet(true), format!("{SHEET}{CLOSE}"));
         assert!(sheet(false).starts_with(SHEET));
         assert!(sheet(false).ends_with(SQUARE));
     }

@@ -174,6 +174,11 @@ fn build(parent: &WirespanWindow, settings: &gio::Settings) -> gtk::Window {
     content.append(&stack);
     super::glass::glass_window(&window, &content);
     crate::ui::close_on_escape(&window);
+    #[cfg(windows)]
+    {
+        crate::win32::follow_content(&window);
+        crate::win32::open_over(&window, parent);
+    }
 
     // Open on the tab shown last; without a transition, so the window
     // starts at that pane's size.
@@ -248,10 +253,12 @@ fn general(settings: &gio::Settings, parent: &WirespanWindow) -> gtk::Widget {
         keys::RUN_IN_BACKGROUND,
         "Keep refreshing after the window is closed",
     ));
-    pane.help(
+    pane.help(if cfg!(windows) {
+        "Wirespan keeps running without its window, as an icon in the notification area."
+    } else {
         "Wirespan keeps running without its window. The desktop asks for permission the \
-         first time.",
-    );
+         first time."
+    });
     let watch = dialog::watch_background_permission(settings, parent);
     pane.disconnect_on_destroy(settings, watch);
 

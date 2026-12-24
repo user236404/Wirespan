@@ -23,11 +23,16 @@ window.nnw {
 window.nnw.csd {
   border-radius: 16px;
   box-shadow: 0 0 0 1px var(--nnw-window-rim),
+              0 6px 22px 0 transparent,
               0 12px 40px 2px var(--nnw-window-shadow);
 }
+/* Each state has the other's shadow too, clear and in the same place. GTK
+ * fades from one list to the other, and a shadow that shrinks on the way
+ * moves or resizes the window on Windows and X11. */
 window.nnw.csd:backdrop {
   box-shadow: 0 0 0 1px var(--nnw-window-rim),
-              0 6px 22px 0 var(--nnw-window-shadow-backdrop);
+              0 6px 22px 0 var(--nnw-window-shadow-backdrop),
+              0 12px 40px 2px transparent;
 }
 window.nnw.csd.maximized,
 window.nnw.csd.fullscreen,
@@ -638,7 +643,8 @@ popover.menu modelbutton > accelerator {
   margin-left: 24px;
   color: var(--nnw-label-secondary);
 }
-popover.menu modelbutton:hover > accelerator { color: var(--nnw-on-selection-secondary); }
+popover.menu modelbutton:hover > accelerator,
+popover.menu modelbutton:selected > accelerator { color: var(--nnw-on-selection-secondary); }
 /* Toggles and choices show a check mark when on and nothing when off,
  * in a column before the text, as AppKit menus do. */
 popover.menu check,

@@ -11,20 +11,34 @@
 //! (`crate::models`, `crate::network`, etc.) without a churn of
 //! search-and-replace through every `ui::*` file.
 
+/// On Windows, WebView2 stands in for WebKitGTK, under its name.
+#[cfg(windows)]
+extern crate wirespan_webview2 as webkit6;
+
+#[cfg(not(windows))]
+pub use wirespan_core::viaduct_import;
 pub use wirespan_core::{
     MemoryBreakdown, block_on_runtime, database, error, init_runtime, is_debug_mode, models,
     network, parser, paths, read_memory_mb, rss_breakdown, set_debug_mode, smart_feeds,
-    spawn_debug_memory_ticker, spawn_on_runtime, text, viaduct_import,
+    spawn_debug_memory_ticker, spawn_on_runtime, text,
 };
+
+// Links it into every program that has this library, for the functions at
+// the end of this file. Only `main.rs` allocates with it.
+use mimalloc as _;
 
 pub mod fonts;
 pub mod icons;
 pub mod launcher;
 pub mod nnw;
+pub mod notifications;
 pub mod preferences;
+pub mod sleep;
 pub mod theme;
 pub mod tray;
 pub mod ui;
+#[cfg(windows)]
+pub mod win32;
 
 /// v2.6.14: force mimalloc to return freed-but-cached pages to the
 /// OS. Called at the end of each refresh cycle so the per-cycle

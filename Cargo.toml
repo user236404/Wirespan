@@ -1,5 +1,5 @@
 [workspace]
-members = ["wirespan-core", "wirespan"]
+members = ["wirespan-core", "wirespan", "webview2"]
 default-members = ["wirespan"]
 resolver = "2"
 
@@ -14,7 +14,8 @@ repository = "https://github.com/user236404/Wirespan"
 tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.44", features = ["bundled", "collation", "functions"] }
 # default-features off: of reqwest's defaults only `system-proxy` is left out,
-# which reads the Windows and macOS proxy settings.
+# which reads the Windows and macOS proxy settings (on for Windows in
+# `wirespan-core`).
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "rustls", "gzip", "brotli", "charset", "http2"] }
 # escape-html buys the full HTML5 named-entity table, our stand-in for NNW's
 # RSParser XMLEntities (`text::decode_entities`). Before 0.43 that table had
@@ -34,7 +35,10 @@ jiff = { version = "1", features = ["serde"] }
 md-5 = "0.10"
 lru = "0.19"
 dom_smoothie = "0.20"
+# Linux only: the keyring and the background portal.
 oo7 = "0.6.0"
 ashpd = { version = "0.13", default-features = false, features = ["tokio", "background"] }
 gtk = { version = "0.11", package = "gtk4", features = ["v4_16"] }
 webkit6 = { version = "0.6", features = ["v2_42"] }
+# Windows only. The version webview2-com uses, so that there is one of it.
+windows = "0.62"

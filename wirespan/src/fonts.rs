@@ -63,6 +63,9 @@ pub fn install_bundled() -> Result<()> {
         }
     }
 
+    #[cfg(windows)]
+    register(&target_dir);
+
     // No `fc-cache` here. Running it blocked startup for about 2 s on
     // every launch that wrote a font (mostly sleeping, so the directory's
     // timestamp would move past the cache's), before GTK had shown
@@ -73,4 +76,27 @@ pub fn install_bundled() -> Result<()> {
         tracing::info!("Installed bundled fonts to {}", target_dir.display());
     }
     Ok(())
+}
+
+/// Windows' own font list has only what is installed for everyone, so the
+/// ones in our folder are added to what GTK sees.
+#[cfg(windows)]
+fn register(dir: &std::path::Path) {
+    use gtk::glib::translate::from_glib_none;
+    use pango::prelude::*;
+    unsafe extern "C" {
+        /// The font list GTK draws with, from Pango's part for Cairo.
+        fn pango_cairo_font_map_get_default() -> *mut pango::ffi::PangoFontMap;
+    }
+
+    // SAFETY: a plain call; the list stays Pango's.
+    let map: pango::FontMap = unsafe { from_glib_none(pango_cairo_font_map_get_default()) };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|extension| extension == "ttf")
+            && let Err(error) = map.add_font_file(&path)
+        {
+            tracing::warn!(?path, %error, "a font of our own can't be used");
+        }
+    }
 }

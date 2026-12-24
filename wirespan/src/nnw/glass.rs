@@ -14,7 +14,7 @@
 //! sheet thicker than the one to its left.
 //!
 //! A Linux app can't see behind its window, so this draws the same thing
-//! from the wallpaper itself: the picture GNOME or KDE shows, or one
+//! from the wallpaper itself: the picture GNOME, KDE or Windows shows, or one
 //! chosen in Preferences (the only way a Flatpak can see it). It is
 //! decoded small, blurred twice (lightly for the top light, broadly for
 //! the rest) and drawn under the sidebar, the toolbar band and the video
@@ -369,15 +369,18 @@ fn fills_screen(window: &gtk::Window) -> bool {
 
 // ---- Finding the wallpaper ----------------------------------------------
 
+#[cfg(not(windows))]
 const GNOME_BACKGROUND: &str = "org.gnome.desktop.background";
 
 /// GNOME's background settings, where the schema is installed.
+#[cfg(not(windows))]
 fn gnome_settings() -> Option<(gio::Settings, gio::SettingsSchema)> {
     let schema = gio::SettingsSchemaSource::default()?.lookup(GNOME_BACKGROUND, true)?;
     let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
     Some((settings, schema))
 }
 
+#[cfg(not(windows))]
 fn parse_color(text: &str) -> Option<[f32; 3]> {
     let rgba = gdk::RGBA::parse(text).ok()?;
     Some([rgba.red(), rgba.green(), rgba.blue()])
@@ -385,6 +388,7 @@ fn parse_color(text: &str) -> Option<[f32; 3]> {
 
 /// The picture GNOME shows (its dark-style one in dark mode), or its plain
 /// color where it shows none.
+#[cfg(not(windows))]
 fn gnome_wallpaper(
     settings: &gio::Settings,
     schema: &gio::SettingsSchema,
@@ -416,6 +420,7 @@ fn gnome_wallpaper(
 
 /// The first wallpaper image in Plasma's desktop config: the `Image=` of
 /// a `[...][Wallpaper][org.kde.image][General]` group.
+#[cfg(any(test, not(windows)))]
 fn kde_image(config: &str) -> Option<String> {
     let mut in_group = false;
     for line in config.lines().map(str::trim) {
@@ -433,6 +438,7 @@ fn kde_image(config: &str) -> Option<String> {
 
 /// A Plasma wallpaper package's largest picture, from its dark set in
 /// dark mode where it has one.
+#[cfg(not(windows))]
 fn kde_package_image(package: &Path, dark: bool) -> Option<PathBuf> {
     let contents = package.join("contents");
     let dark_set = contents.join("images_dark");
@@ -448,6 +454,7 @@ fn kde_package_image(package: &Path, dark: bool) -> Option<PathBuf> {
         .max_by_key(|path| std::fs::metadata(path).map_or(0, |m| m.len()))
 }
 
+#[cfg(not(windows))]
 fn kde_wallpaper(dark: bool) -> Option<Source> {
     let config = glib::user_config_dir().join("plasma-org.kde.plasma.desktop-appletsrc");
     let image = kde_image(&std::fs::read_to_string(config).ok()?)?;
@@ -461,6 +468,7 @@ fn kde_wallpaper(dark: bool) -> Option<Source> {
 }
 
 /// The desktop's own wallpaper, where it can be found.
+#[cfg(not(windows))]
 fn desktop_source(dark: bool) -> Option<Source> {
     let gnome = STATE
         .with_borrow(|state| state.desktop.clone())
@@ -468,6 +476,42 @@ fn desktop_source(dark: bool) -> Option<Source> {
     gnome
         .and_then(|(settings, schema)| gnome_wallpaper(&settings, &schema, dark))
         .or_else(|| kde_wallpaper(dark))
+}
+
+/// The picture Windows shows, or its plain color where it shows none.
+#[cfg(windows)]
+fn desktop_source(_dark: bool) -> Option<Source> {
+    use windows::Win32::Graphics::Gdi::{COLOR_DESKTOP, GetSysColor};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+
+    let mut path = [0u16; 1024];
+    // SAFETY: Windows writes at most that many characters.
+    let known = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            path.len() as u32,
+            Some(path.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    let length = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+    let path = PathBuf::from(String::from_utf16_lossy(&path[..length]));
+    if known.is_ok() && path.is_file() {
+        // 2 is "Stretch". The others cover the screen, nearly so or often.
+        let style = crate::win32::registry_text("Control Panel\\Desktop", "WallpaperStyle");
+        let fit = if style.as_deref() == Some("2") {
+            Fit::Stretch
+        } else {
+            Fit::Cover
+        };
+        return Some(Source::File(path, fit));
+    }
+    // SAFETY: a plain call.
+    let color = unsafe { GetSysColor(COLOR_DESKTOP) };
+    let part = |shift: u32| f32::from((color >> shift) as u8) / 255.0;
+    Some(Source::Color([part(0), part(8), part(16)]))
 }
 
 /// Where the light comes from now: the chosen picture, else the desktop's.
@@ -639,11 +683,17 @@ struct Layers {
     fit: Fit,
 }
 
+/// GNOME's background settings.
+#[cfg(not(windows))]
+type Desktop = (gio::Settings, gio::SettingsSchema);
+#[cfg(windows)]
+type Desktop = gio::FileMonitor;
+
 #[derive(Default)]
 struct State {
     started: bool,
-    /// GNOME's background settings, kept to hear when they change.
-    desktop: Option<(gio::Settings, gio::SettingsSchema)>,
+    /// Kept to hear when the desktop's wallpaper changes.
+    desktop: Option<Desktop>,
     /// What is showing, or loading.
     source: Option<Source>,
     wallpaper: Option<Rc<Wallpaper>>,
@@ -735,6 +785,18 @@ fn start() {
     if STATE.with_borrow(|state| state.started) {
         return;
     }
+    STATE.with_borrow_mut(|state| state.started = true);
+    follow_desktop();
+    if let Some(settings) = crate::preferences::settings() {
+        settings.connect_changed(Some(keys::GLASS), |_, _| refresh());
+        settings.connect_changed(Some(keys::GLASS_WALLPAPER), |_, _| refresh());
+    }
+    refresh();
+}
+
+/// Hear when the desktop's wallpaper changes.
+#[cfg(not(windows))]
+fn follow_desktop() {
     let desktop = gnome_settings();
     if let Some((settings, _)) = &desktop {
         settings.connect_changed(None, |_, key| {
@@ -743,15 +805,29 @@ fn start() {
             }
         });
     }
-    STATE.with_borrow_mut(|state| {
-        state.started = true;
-        state.desktop = desktop;
-    });
-    if let Some(settings) = crate::preferences::settings() {
-        settings.connect_changed(Some(keys::GLASS), |_, _| refresh());
-        settings.connect_changed(Some(keys::GLASS_WALLPAPER), |_, _| refresh());
+    STATE.with_borrow_mut(|state| state.desktop = desktop);
+}
+
+/// Windows writes the wallpaper it shows into one file, and that is what
+/// changes.
+#[cfg(windows)]
+fn follow_desktop() {
+    let Some(roaming) = std::env::var_os("APPDATA") else {
+        return;
+    };
+    let themes = Path::new(&roaming).join("Microsoft\\Windows\\Themes");
+    let shown = gio::File::for_path(themes.join("TranscodedWallpaper"));
+    match shown.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
+        Ok(monitor) => {
+            monitor.connect_changed(|_, _, _, event| {
+                if event == gio::FileMonitorEvent::ChangesDoneHint {
+                    refresh();
+                }
+            });
+            STATE.with_borrow_mut(|state| state.desktop = Some(monitor));
+        }
+        Err(error) => tracing::debug!(%error, "a new wallpaper won't be noticed"),
     }
-    refresh();
 }
 
 /// The textures for the current wallpaper in one scheme, made the first

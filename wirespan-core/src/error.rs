@@ -10,7 +10,11 @@ pub type Result<T> = std::result::Result<T, WirespanError>;
 
 #[derive(Debug, Error)]
 pub enum WirespanError {
-    #[error("$HOME is not set; cannot resolve XDG fallback path")]
+    #[cfg_attr(
+        not(windows),
+        error("$HOME is not set; cannot resolve XDG fallback path")
+    )]
+    #[cfg_attr(windows, error("%LOCALAPPDATA% is not set; no folder for the data"))]
     MissingHome,
 
     #[error("failed to create directory {path}: {source}")]
@@ -38,20 +42,28 @@ pub enum WirespanError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
+    #[cfg(not(windows))]
     #[error("the desktop's keyring failed: {0}")]
     Keyring(Box<oo7::dbus::Error>),
 
+    #[cfg(windows)]
+    #[error("Windows' Credential Manager failed: {0}")]
+    Keyring(#[from] windows::core::Error),
+
+    #[cfg(not(windows))]
     #[error("the background permission request failed: {0}")]
     Background(Box<ashpd::Error>),
 }
 
 // Boxed: both are large, and every `Result` would carry their size.
+#[cfg(not(windows))]
 impl From<oo7::dbus::Error> for WirespanError {
     fn from(err: oo7::dbus::Error) -> Self {
         WirespanError::Keyring(Box::new(err))
     }
 }
 
+#[cfg(not(windows))]
 impl From<ashpd::Error> for WirespanError {
     fn from(err: ashpd::Error) -> Self {
         WirespanError::Background(Box::new(err))

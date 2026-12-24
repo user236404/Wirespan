@@ -22,6 +22,7 @@ pub mod parser;
 pub mod paths;
 pub mod smart_feeds;
 pub mod text;
+#[cfg(not(windows))]
 pub mod viaduct_import;
 
 use std::sync::OnceLock;
@@ -95,6 +96,7 @@ pub struct MemoryBreakdown {
 /// Parse `/proc/self/smaps_rollup` into a `MemoryBreakdown`. Returns
 /// the default (all zeros) if the file can't be read — non-Linux
 /// hosts, sandbox lockdown, etc. Caller can log unconditionally.
+#[cfg(not(windows))]
 pub fn rss_breakdown() -> MemoryBreakdown {
     let Ok(rollup) = std::fs::read_to_string("/proc/self/smaps_rollup") else {
         return MemoryBreakdown::default();
@@ -124,6 +126,7 @@ pub fn rss_breakdown() -> MemoryBreakdown {
 /// Read VmRSS + VmHWM from `/proc/self/status`, both in MB. Returns
 /// `(0, 0)` if the file can't be read (non-Linux test sandboxes, etc.) so
 /// callers can log unconditionally without branching on `Option`.
+#[cfg(not(windows))]
 pub fn read_memory_mb() -> (u64, u64) {
     let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
         return (0, 0);
@@ -146,6 +149,50 @@ pub fn read_memory_mb() -> (u64, u64) {
         }
     }
     (rss_kb / 1024, hwm_kb / 1024)
+}
+
+/// This process's memory, as the Task Manager counts it.
+#[cfg(windows)]
+fn memory_counters() -> windows::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX2 {
+    use windows::Win32::System::ProcessStatus::*;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
+    let size = size_of_val(&counters) as u32;
+    // SAFETY: the struct may be passed as its first version, with its own size.
+    let read = unsafe {
+        GetProcessMemoryInfo(
+            windows::Win32::System::Threading::GetCurrentProcess(),
+            (&raw mut counters).cast(),
+            size,
+        )
+    };
+    if read.is_err() {
+        return Default::default();
+    }
+    counters
+}
+
+/// The same on Windows. Private memory counts as `anon_mb` and everything
+/// shared with other processes (libraries, mapped files) as `file_mb`.
+#[cfg(windows)]
+pub fn rss_breakdown() -> MemoryBreakdown {
+    let mb = |bytes: usize| bytes as u64 / (1024 * 1024);
+    let counters = memory_counters();
+    MemoryBreakdown {
+        rss_mb: mb(counters.WorkingSetSize),
+        anon_mb: mb(counters.PrivateWorkingSetSize),
+        file_mb: mb(counters
+            .WorkingSetSize
+            .saturating_sub(counters.PrivateWorkingSetSize)),
+        ..Default::default()
+    }
+}
+
+/// The memory in use and its peak, both in MB (the working set).
+#[cfg(windows)]
+pub fn read_memory_mb() -> (u64, u64) {
+    let mb = |bytes: usize| bytes as u64 / (1024 * 1024);
+    let counters = memory_counters();
+    (mb(counters.WorkingSetSize), mb(counters.PeakWorkingSetSize))
 }
 
 /// Global Tokio runtime handle. Initialized once by the binary (`main.rs`

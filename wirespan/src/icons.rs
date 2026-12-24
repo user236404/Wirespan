@@ -46,6 +46,15 @@ pub fn install_bundled() -> Result<()> {
     install_bundled_into(&crate::paths::icons_dir()?)
 }
 
+/// Have GTK look where [`install_bundled`] put them. On Linux it does, since
+/// that is every program's icon folder. Call it once GTK runs.
+#[cfg(windows)]
+pub fn add_to_search_path() {
+    if let (Some(display), Ok(dir)) = (gtk::gdk::Display::default(), crate::paths::icons_dir()) {
+        gtk::IconTheme::for_display(&display).add_search_path(dir);
+    }
+}
+
 fn install_bundled_into(dir: &std::path::Path) -> Result<()> {
     let target = dir.join("hicolor").join("scalable").join("apps");
     std::fs::create_dir_all(&target)?;

@@ -20,3 +20,28 @@
 code, pre {
 	font-family: ui-monospace, monospace;
 }
+
+/* The stylesheet leaves the background to the browser, and in dark mode
+ * they differ: WebKit has this gray, WebView2 (on Windows) nearly black. */
+@media (prefers-color-scheme: dark) {
+	body {
+		background-color: #1e1e1e;
+	}
+}
+
+/* Small capitals need a font that has them all. Inter has only a few, so
+ * the date came out in two sizes, on Windows in lower case. These are
+ * capitals of the size WebKit gives small ones; the line keeps its height. */
+.articleDateline, .articleDatelineTitle {
+	font-variant-caps: normal;
+}
+
+/* The page is in quirks mode, where a line is only as high as its text. */
+.articleDateline::before, .articleDatelineTitle::before {
+	content: "\200b";
+}
+
+.articleDateline a, .articleDatelineTitle a {
+	font-size: 0.7em;
+	text-transform: uppercase;
+}

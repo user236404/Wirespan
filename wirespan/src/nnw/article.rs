@@ -197,6 +197,14 @@ html { padding-top: 53px !important; scroll-padding-top: 53px; }
 ::-webkit-scrollbar-track:vertical { margin-top: 53px; }
 ";
 
+/// What WebView2 needs beyond WebKit: the page's scroll bar alone. It counts
+/// the last paragraph's margin as more than the body holds, so a body that
+/// scrolls got a bar of its own beside the page's.
+#[cfg(windows)]
+pub const ENGINE_CSS: &str = "\nbody { overflow: visible !important; }\n";
+#[cfg(not(windows))]
+pub const ENGINE_CSS: &str = "";
+
 /// CSS for `theme` that goes after its stylesheet: the font mapping, the
 /// theme's keyword fonts, then text size and line spacing scaled from the
 /// theme's own, written only when they differ from it. `font_scale` is

@@ -1867,13 +1867,14 @@ pub fn themed_page(
     let theme_extra = crate::nnw::article::theme_css(&theme, font_scale, line_height)
         + crate::nnw::article::TOOLBAR_INSET_CSS;
     let style = format!(
-        "{}{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
         accent_root_css,
         font_face_css(),
         theme.stylesheet,
         theme.dark_overlay.unwrap_or_default(),
         theme_extra,
         WIRESPAN_PANE_OVERRIDE_CSS,
+        crate::nnw::article::ENGINE_CSS,
         article_video::STYLE,
         user_font_css,
     );
@@ -2497,6 +2498,21 @@ mod tests {
             escape_html("a & b < c > d \"e\" 'f'"),
             "a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39;"
         );
+    }
+
+    #[test]
+    fn the_default_theme_has_the_windows_own_dark_background() {
+        // A browser's own dark background isn't the same everywhere.
+        let theme = theme_by_id("default");
+        let background = crate::nnw::palette::color("article-bg", true).expect("in the palette");
+        let hex = format!(
+            "#{:02x}{:02x}{:02x}",
+            (background.red() * 255.0).round() as u8,
+            (background.green() * 255.0).round() as u8,
+            (background.blue() * 255.0).round() as u8,
+        );
+        let css = theme.dark_overlay.expect("the Default theme has a sheet");
+        assert!(css.contains(&format!("background-color: {hex};")), "{hex}");
     }
 
     #[test]

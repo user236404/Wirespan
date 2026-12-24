@@ -80,11 +80,19 @@ impl ArticleNode {
         self.starred()
     }
 
-    pub fn set_status(&self, read: bool, starred: bool) {
-        if self.read() != read {
+    /// The read and starred flags as shown now.
+    pub fn status(&self) -> (bool, bool) {
+        (self.read(), self.starred())
+    }
+
+    /// Show the stored flags `(read, starred)`, which were asked for when
+    /// the row showed `before`. A flag that was changed since stays: the
+    /// stored one is older.
+    pub fn set_status(&self, before: (bool, bool), (read, starred): (bool, bool)) {
+        if self.read() == before.0 && self.read() != read {
             self.set_read(read);
         }
-        if self.starred() != starred {
+        if self.starred() == before.1 && self.starred() != starred {
             self.set_starred(starred);
         }
     }
@@ -152,6 +160,17 @@ pub(crate) fn title_text(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_flags_leave_a_newer_change_alone() {
+        let node: ArticleNode = glib::Object::new();
+        let before = node.status();
+        node.set_read(true);
+        node.set_status(before, (false, true));
+        assert_eq!(node.status(), (true, true));
+        node.set_status(node.status(), (false, false));
+        assert_eq!(node.status(), (false, false));
+    }
 
     #[test]
     fn preview_drops_tags_and_collapses_whitespace() {

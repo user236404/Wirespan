@@ -335,20 +335,6 @@ where
     (median(times), last.expect("runs > 0"))
 }
 
-fn vm_kb(field: &str) -> u64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines().find_map(|l| {
-                l.strip_prefix(field)
-                    .and_then(|r| r.strip_prefix(':'))
-                    .and_then(|r| r.split_whitespace().next())
-                    .and_then(|n| n.parse().ok())
-            })
-        })
-        .unwrap_or(0)
-}
-
 async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let (feeds, per_feed) = (feeds(), articles_per_feed());
     let runs = env_usize("PERF_RUNS", 7);
@@ -638,8 +624,7 @@ async fn bench(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let (h, reopen_ms) = open_account().await?;
     r.add("open again (next launch)", reopen_ms, String::new());
     drop(h);
-    let peak_mb = vm_kb("VmHWM") / 1024;
-    let rss_mb = vm_kb("VmRSS") / 1024;
+    let (rss_mb, peak_mb) = wirespan::read_memory_mb();
     r.add(
         "process memory",
         0.0,

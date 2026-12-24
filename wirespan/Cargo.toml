@@ -1,6 +1,6 @@
 [package]
 name = "wirespan"
-description = "A quiet, native news reader for Linux, with the look and feel of NetNewsWire."
+description = "A quiet, native news reader for Linux and Windows, with the look and feel of NetNewsWire."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,6 @@ default-run = "wirespan"
 [dependencies]
 wirespan-core = { path = "../wirespan-core" }
 gtk.workspace = true
-webkit6.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -23,7 +22,6 @@ tracing-subscriber.workspace = true
 url.workspace = true
 jiff.workspace = true
 dom_smoothie.workspace = true
-ksni = "0.3"
 # v2.6.12: replace glibc malloc with mimalloc for the binary. glibc
 # retains freed memory in per-thread arenas that don't return to the
 # OS, which on bursty refresh cycles drove our RSS to plateau ~50%
@@ -32,3 +30,32 @@ ksni = "0.3"
 # `wirespan-core` library inherits the consumer's allocator), so this
 # dep stays out of `wirespan-core`.
 mimalloc = "0.1"
+
+[target.'cfg(not(windows))'.dependencies]
+webkit6.workspace = true
+ksni = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+# WebView2 with the API of `webkit6`, whose name `lib.rs` gives it.
+wirespan-webview2 = { path = "../webview2" }
+# For fonts from a file, which Windows doesn't have to have installed.
+pango = { version = "0.22", features = ["v1_56"] }
+windows = { workspace = true, features = [
+  "Data_Xml_Dom",
+  "Foundation",
+  "Foundation_Collections",
+  "UI",
+  "UI_Notifications",
+  "UI_ViewManagement",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

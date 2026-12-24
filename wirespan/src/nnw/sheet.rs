@@ -80,6 +80,8 @@ impl Sheet {
         window.set_titlebar(Some(&no_titlebar()));
         window.add_css_class("nnw-sheet");
         crate::ui::close_on_escape(&window);
+        #[cfg(windows)]
+        crate::win32::follow_content(&window);
 
         Self {
             window,

@@ -463,6 +463,7 @@ fn more_menu(window: &WirespanWindow) -> gio::Menu {
 /// and lined up with the button's edge (`align`) rather than centered on
 /// it, so the gear's menu doesn't hang past the window's left side.
 fn menu_like(button: &gtk::MenuButton, align: gtk::Align) {
+    super::toolbar::no_help_tag_over_menu(button);
     if let Some(popover) = button.popover() {
         popover.set_has_arrow(false);
         popover.set_halign(align);

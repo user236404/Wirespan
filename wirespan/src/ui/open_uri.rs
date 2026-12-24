@@ -23,7 +23,8 @@ use crate::ui::window::WirespanWindow;
 ///   OpenURI portal, passing the window's handle.
 /// * If GIO knows no handler for the scheme (window managers without a
 ///   desktop's MIME setup, where only `$BROWSER` or `xdg-settings` name
-///   the browser), `xdg-open`, which looks in those places.
+///   the browser), `xdg-open`, which looks in those places. On Windows,
+///   the shell, which can also offer a choice of programs.
 /// * If that fails too, a toast shows `failure` instead of nothing
 ///   happening.
 pub fn open(widget: &impl IsA<gtk::Widget>, uri: &str, failure: &'static str) {
@@ -38,8 +39,8 @@ pub fn open(widget: &impl IsA<gtk::Widget>, uri: &str, failure: &'static str) {
         if dismissed(&error) {
             return;
         }
-        tracing::warn!(uri = %uri_owned, %error, "no default handler for the link; trying xdg-open");
-        xdg_open(&uri_owned, move |opened| {
+        tracing::warn!(uri = %uri_owned, %error, "no default handler for the link; trying the desktop's own way");
+        open_otherwise(&uri_owned, move |opened| {
             if !opened {
                 toast(&widget_weak, failure);
             }
@@ -54,8 +55,30 @@ fn dismissed(error: &glib::Error) -> bool {
         || error.matches(gtk::DialogError::Cancelled)
 }
 
+/// Have Windows open `uri` and report whether it took it.
+#[cfg(windows)]
+fn open_otherwise(uri: &str, done: impl FnOnce(bool) + 'static) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
+    // SAFETY: a plain call.
+    let answer = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(uri),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // As a number, for compatibility with 16-bit Windows: above 32 is well.
+    done(answer.0 as usize > 32);
+}
+
 /// Run `xdg-open uri` and report whether it succeeded.
-fn xdg_open(uri: &str, done: impl FnOnce(bool) + 'static) {
+#[cfg(not(windows))]
+fn open_otherwise(uri: &str, done: impl FnOnce(bool) + 'static) {
     let argv = [std::ffi::OsStr::new("xdg-open"), std::ffi::OsStr::new(uri)];
     let process = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
         Ok(process) => process,

@@ -233,6 +233,7 @@ text > placeholder { color: var(--nnw-search-placeholder); }
 progressbar > trough,
 progressbar > trough > progress {
   min-height: 4px;
+  margin: 0;
   border: none;
   border-radius: 999px;
   background-image: none;

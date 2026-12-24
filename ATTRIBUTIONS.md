@@ -69,6 +69,11 @@ follow its outline: `wirespan/src/ui/rows.rs`, `wirespan/src/nnw/alert.rs` and
 The program also uses GTK 4, WebKitGTK, GStreamer and GLib from the system or
 the Flatpak runtime. They are under the LGPL and are not part of this project.
 
+On Windows the libraries come with the program, as [MSYS2](https://www.msys2.org)
+builds them; `licenses/libraries/` beside it names each with its license. The
+installer and the portable version are made with
+[Inno Setup](https://jrsoftware.org) by Jordan Russell and Martijn Laan.
+
 ## Pictures in the README
 
 The window shows made-up feeds. The photographs in them are free to use: the

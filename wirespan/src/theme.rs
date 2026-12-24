@@ -4,8 +4,12 @@
 
 //! Whether the app is dark or light. The look itself is `nnw/style.rs`.
 
+#[cfg(not(windows))]
 mod portal;
+mod scheme;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(test)]
-pub(crate) use portal::tell_gtk;
-pub use portal::{connect_dark_changed, init, is_dark, system_is_dark};
+pub(crate) use scheme::tell_gtk;
+pub use scheme::{connect_dark_changed, init, is_dark, system_is_dark};
