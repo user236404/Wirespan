@@ -3658,9 +3658,9 @@ SOFTWARE.
 
 ## MIT License
 
-- wirespan-webview2 1.0.2 <https://github.com/user236404/Wirespan>
-- wirespan 1.0.2 <https://github.com/user236404/Wirespan>
-- wirespan-core 1.0.2 <https://github.com/user236404/Wirespan>
+- wirespan-webview2 1.1.0 <https://github.com/user236404/Wirespan>
+- wirespan 1.1.0 <https://github.com/user236404/Wirespan>
+- wirespan-core 1.1.0 <https://github.com/user236404/Wirespan>
 - brotli-decompressor 6.4.2 <https://github.com/dropbox/rust-brotli-decompressor>
 - javascriptcore6-sys 0.6.0 <https://gitlab.gnome.org/World/Rust/webkit6-rs>
 - javascriptcore6 0.6.0 <https://gitlab.gnome.org/World/Rust/webkit6-rs>

@@ -46,6 +46,16 @@
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-23">
+      <description>
+        <ul>
+          <li>Wirespan also runs on Windows</li>
+          <li>The date in the Default article theme has letters of one size</li>
+          <li>An article opened from a notification is marked as read</li>
+          <li>A click on the magnifying glass in the search field starts the search</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.2" date="2026-12-23">
       <description>
         <ul>

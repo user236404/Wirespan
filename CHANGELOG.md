@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (23 December 2026)
 
 - **Wirespan runs on Windows.** Everything is there: the look, videos in the
   article, the tray icon, notifications and the dark mode that follows the system.
   Articles are drawn by WebView2, which is part of Windows 11. There's an installer
   and a portable version, which is one file and keeps your feeds in a folder beside
-  it, each for ARM and for Intel and AMD. The README says how to make them.
+  it, each for Intel and AMD and for ARM. Neither is signed yet, so Windows may
+  warn you when you open one.
 - **Fixed:** the date in the Default article theme had letters of two sizes, and an
   article opened from a notification could keep its unread dot. A click on the
   magnifying glass in the search field starts the search; what you typed after it

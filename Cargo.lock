@@ -3701,7 +3701,7 @@ dependencies = [
 
 [[package]]
 name = "wirespan"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "ammonia",
  "dom_smoothie",
@@ -3726,7 +3726,7 @@ dependencies = [
 
 [[package]]
 name = "wirespan-core"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "ashpd",
  "crossbeam-channel",
@@ -3749,7 +3749,7 @@ dependencies = [
 
 [[package]]
 name = "wirespan-webview2"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "gtk4",
  "serde_json",

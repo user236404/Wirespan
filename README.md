@@ -28,7 +28,7 @@
 <tr>
 <td width="33%" valign="top"><b>Feels familiar</b><br>Feeds, headlines and the article, side by side, with the shortcuts NetNewsWire readers already know.</td>
 <td width="33%" valign="top"><b>Keeps to itself</b><br>No account needed. Your feeds live on your computer, and articles open with their scripts switched off.</td>
-<td width="33%" valign="top"><b>Properly native</b><br>It isn’t a website in a window. It runs on GNOME, Hyprland and other Wayland desktops.</td>
+<td width="33%" valign="top"><b>Properly native</b><br>It isn’t a website in a window. It runs on GNOME, Hyprland and other Wayland desktops, and on Windows 11.</td>
 </tr>
 </table>
 
@@ -61,9 +61,10 @@ play in the article are all built in.
 
 ## Install
 
-There is a Flatpak, which works on most distributions and brings everything it
-needs, and there are packages for Fedora, Ubuntu, Debian and Arch Linux. For
-anything else there is a plain archive.
+For Linux there is a Flatpak, which works on most distributions and brings
+everything it needs, and there are packages for Fedora, Ubuntu, Debian and Arch
+Linux. For any other distribution there is a plain archive. For
+[Windows](#windows) there is an installer and a portable version.
 
 ### Flatpak
 
@@ -128,6 +129,27 @@ That puts it in `~/.local`, for you alone. For everyone on the computer, run
 `sudo ./wirespan-*/install.sh /usr/local`. To take it out again, add `--remove`
 after `install.sh`.
 
+### Windows
+
+From the [latest release](../../releases/latest), download one of these for
+Windows 11:
+
+| | Intel and AMD | ARM |
+|---|---|---|
+| Installer | `Wirespan-x86_64-setup.exe` | `Wirespan-aarch64-setup.exe` |
+| Portable | `Wirespan-x86_64-portable.exe` | `Wirespan-aarch64-portable.exe` |
+
+The installer needs no administrator. If you take Wirespan out again, your feeds
+stay, in `%LOCALAPPDATA%\wirespan`.
+
+The portable version is one file that runs from anywhere, such as a USB stick. It
+keeps everything in the folder `Wirespan Data` beside it, so move the two together.
+Only the login of a sync account stays on the computer.
+
+They aren't signed yet, so Windows may warn you when you open one. Windows can't
+snap Wirespan's window to half of the screen, as GTK doesn't support that, and a
+screen reader can't read the article yet.
+
 ### More
 
 <details>
@@ -174,18 +196,8 @@ scripts/package-windows.sh       # or make the two downloads; needs Inno Setup 6
 ```
 
 [Inno Setup](https://jrsoftware.org) comes with `winget install JRSoftware.InnoSetup`.
-The script makes:
-
-- `Wirespan-<arch>-setup.exe`, an installer. It needs no administrator, and
-  taking Wirespan out again keeps your feeds, which are in `%LOCALAPPDATA%\wirespan`.
-- `Wirespan-<arch>-portable.exe`, one file that runs from anywhere, such as a USB
-  stick. It keeps everything in `Wirespan Data` beside it, so move the two
-  together. Only the login of a sync account stays on the computer.
-
-Neither is signed yet, so Windows warns when you open one that you downloaded.
-Articles are shown with WebView2, which is part of Windows 11.
-Windows can't snap Wirespan's window to half of the screen, as GTK doesn't
-support that, and a screen reader can't read the article yet.
+The script makes the installer and the portable version for the processor of the
+shell. Articles are shown with WebView2, which is part of Windows 11.
 
 </details>
 
