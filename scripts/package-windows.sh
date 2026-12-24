@@ -34,7 +34,8 @@ fi
 mkdir -p "$stage"
 
 cargo build --release --locked --package wirespan --bin wirespan
-target=$(cygpath -u "${CARGO_TARGET_DIR:-target}")
+# With CARGO_BUILD_TARGET, cargo builds for that in a folder of its own.
+target=$(cygpath -u "${CARGO_TARGET_DIR:-target}")${CARGO_BUILD_TARGET:+/$CARGO_BUILD_TARGET}
 cp "$target/release/wirespan.exe" "$stage/"
 llvm-strip --strip-unneeded "$stage/wirespan.exe"
 

@@ -160,7 +160,8 @@ For distribution packages there is a Meson build (`meson setup builddir`).
 
 <br>
 
-Windows 11 on ARM is what this was tested on. You need [MSYS2](https://www.msys2.org)
+Both versions, for ARM and for Intel and AMD, were tested on Windows 11 on ARM,
+which runs either. You need [MSYS2](https://www.msys2.org)
 and, from [rustup.rs](https://rustup.rs), Rust with the default host
 `aarch64-pc-windows-gnullvm` (`x86_64-pc-windows-gnullvm` for Intel and AMD). Then,
 in MSYS2's CLANGARM64 shell (CLANG64 for Intel and AMD):
